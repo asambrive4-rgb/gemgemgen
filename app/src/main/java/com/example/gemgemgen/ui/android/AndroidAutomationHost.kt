@@ -35,8 +35,6 @@ import com.example.gemgemgen.automation.domain.WildcardTokenAutocomplete
 import com.example.gemgemgen.automation.ui.AutomationViewModel
 import com.example.gemgemgen.ui.AutomationApp
 import com.example.gemgemgen.ui.MainTab
-import com.example.gemgemgen.wildcard.domain.WildcardFolderAccessPolicy
-import com.example.gemgemgen.wildcard.domain.WildcardFolderAction
 import com.example.gemgemgen.wildcard.domain.WildcardTextFile
 import com.example.gemgemgen.wildcard.ui.WildcardScreen
 import com.example.gemgemgen.wildcard.ui.WildcardScreenActions
@@ -52,7 +50,6 @@ fun AndroidAutomationHost(container: AndroidAppContainer) {
     val windowInfo = LocalWindowInfo.current
     val platformNavigator = remember(context) { AndroidHostPlatformNavigator(context) }
     val wildcardFolderRepository = container.wildcardFolderRepository
-    val wildcardDirectStorage = container.wildcardDirectStorage
     val clearInputFocus = remember(focusManager) {
         { focusManager.clearFocus(force = true) }
     }
@@ -108,38 +105,13 @@ fun AndroidAutomationHost(container: AndroidAppContainer) {
         wildcardFolderLauncher.launch(initialUri)
     }
 
-    fun openWildcardStorageSettings() {
-        platformNavigator.openAllFilesAccessSettings()
-    }
-
-    fun selectSafWildcardFolder() {
+    fun selectWildcardFolder() {
         val initializedVm = getInitializedWildcardViewModel()
         if (initializedVm != null && !initializedVm.requestFolderSelection()) {
             selectedTab = MainTab.WILDCARD
             return
         }
         launchWildcardFolderPicker()
-    }
-
-    fun selectWildcardFolder() {
-        when (
-            WildcardFolderAccessPolicy.decideAction(
-                hasAllFilesAccess = mainUiState.environmentStatus.hasAllFilesAccess,
-                isWildcardDirectoryAccessible = mainUiState.environmentStatus.isWildcardDirectoryAccessible
-            )
-        ) {
-            WildcardFolderAction.OpenDirectFolder -> {
-                val initializedVm = getInitializedWildcardViewModel()
-                if (initializedVm != null && !initializedVm.requestFolderSelection()) return
-                runCatching { wildcardDirectStorage.ensureFolder() }
-                initializedVm?.onFolderChanged()
-                selectedTab = MainTab.WILDCARD
-                automationViewModel.refreshStatus()
-                automationViewModel.refreshAutocompleteCandidates()
-            }
-            WildcardFolderAction.OpenStorageSettings -> openWildcardStorageSettings()
-            WildcardFolderAction.LaunchSafPicker -> selectSafWildcardFolder()
-        }
     }
 
     fun trimInactiveTabs(exceptTab: MainTab? = null) {
@@ -295,8 +267,6 @@ fun AndroidAutomationHost(container: AndroidAppContainer) {
                 platformNavigator = platformNavigator,
                 clearInputFocus = clearInputFocus,
                 selectWildcardFolder = ::selectWildcardFolder,
-                selectSafWildcardFolder = ::selectSafWildcardFolder,
-                openWildcardStorageSettings = ::openWildcardStorageSettings,
                 runAutomation = ::runAutomation,
                 selectAutomationMode = ::selectAutomationMode,
                 editSuggestionCandidate = ::editSuggestionCandidate
@@ -348,8 +318,6 @@ private fun createAutomationActions(
     platformNavigator: AndroidHostPlatformNavigator,
     clearInputFocus: () -> Unit,
     selectWildcardFolder: () -> Unit,
-    selectSafWildcardFolder: () -> Unit,
-    openWildcardStorageSettings: () -> Unit,
     runAutomation: () -> Unit,
     selectAutomationMode: (AutomationMode) -> Unit,
     editSuggestionCandidate: (WildcardTokenAutocomplete.Candidate) -> Unit
@@ -372,14 +340,6 @@ private fun createAutomationActions(
 
     override fun onSelectWildcardFolder() {
         selectWildcardFolder()
-    }
-
-    override fun onSelectSafWildcardFolder() {
-        selectSafWildcardFolder()
-    }
-
-    override fun onOpenWildcardStorageSettings() {
-        openWildcardStorageSettings()
     }
 
     override fun onOpenAccessibilitySettings() {

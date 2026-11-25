@@ -175,7 +175,6 @@ data class AutomationUiState(
 
     val selfCloseBlockReason: SelfAppControlBlockReason?
         get() = AutomationExecutionPolicy.selfAppBlockReason(
-            isAccessibilityServiceEnabled = environmentStatus.isAccessibilityServiceEnabled,
             isAutomationRunning = isRunning || isVariationRunning,
             isClosingInProgress = isMaintenanceBusy
         )

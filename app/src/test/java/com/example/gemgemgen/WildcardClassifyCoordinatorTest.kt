@@ -239,6 +239,44 @@ class WildcardClassifyCoordinatorTest {
         assertEquals("", host.uiState.classify.classifyCriteria)
     }
 
+    @Test
+    fun classifyActions_whileFileOperationInProgress_showFeedbackInsteadOfSilentDrop() {
+        val host = FakeHost(editingText = "red\nblue", isFileOperationInProgress = true)
+        val coordinator = createCoordinator(host = host)
+        val expected = "파일 작업이 진행 중입니다. 잠시만 기다려주세요."
+
+        coordinator.requestClassify()
+        assertEquals(expected, host.lastError)
+        assertFalse(host.uiState.classify.showClassifyCriteriaDialog)
+
+        host.uiState = host.uiState.copy(
+            error = "",
+            classify = host.uiState.classify.copy(
+                showClassifyCriteriaDialog = true,
+                classifyCriteria = "색상별"
+            )
+        )
+        coordinator.runClassify()
+        assertEquals(expected, host.lastError)
+        assertFalse(host.uiState.classify.isClassifying)
+
+        host.uiState = host.uiState.copy(
+            error = "",
+            classify = host.uiState.classify.copy(
+                classifySaveEntries = listOf(
+                    com.example.gemgemgen.wildcard.domain.WildcardClassifySaveEntry(
+                        groupName = "색상",
+                        fileNameInput = "color",
+                        items = listOf("red", "blue")
+                    )
+                )
+            )
+        )
+        coordinator.saveClassifyResult()
+        assertEquals(expected, host.lastError)
+        assertFalse(host.filesSavedCalled)
+    }
+
     private fun createCoordinator(
         host: FakeHost,
         aiResponseText: String = "",

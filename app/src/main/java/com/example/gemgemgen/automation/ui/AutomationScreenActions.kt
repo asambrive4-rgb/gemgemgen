@@ -119,8 +119,6 @@ interface AutomationScreenActions {
     fun onSelectThemePalette(palette: AppThemePalette) {}
     fun onSelectThemeMode(mode: AppThemeMode) {}
     fun onSelectWildcardFolder() {}
-    fun onSelectSafWildcardFolder() {}
-    fun onOpenWildcardStorageSettings() {}
     fun onOpenAccessibilitySettings() {}
     fun onClearFocus() {}
     fun onToggleCopyPromptOnStart(enabled: Boolean) {}

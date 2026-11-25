@@ -54,9 +54,9 @@ class AutomationUiTextTest {
             )
         )
         assertEquals(
-            "접근성 서비스를 먼저 켜주세요.",
+            "앱 종료가 이미 진행 중입니다.",
             AutomationUiText.selfAppTerminateUnavailableMessage(
-                SelfAppControlBlockReason.AccessibilityDisabled
+                SelfAppControlBlockReason.AlreadyInProgress
             )
         )
     }

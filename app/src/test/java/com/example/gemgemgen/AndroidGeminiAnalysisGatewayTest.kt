@@ -4,7 +4,16 @@ package com.example.gemgemgen
 import com.example.gemgemgen.analysis.android.AndroidGeminiAnalysisGateway
 import com.example.gemgemgen.analysis.android.extractJsonErrorMessage
 import com.example.gemgemgen.core.credential.domain.AnalysisException
+import com.example.gemgemgen.core.credential.domain.AnalysisPromptPayload
+import com.example.gemgemgen.core.credential.domain.AnalysisProvider
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -158,5 +167,39 @@ class AndroidGeminiAnalysisGatewayTest {
             "Bad request",
             extractJsonErrorMessage("""{"error": "Bad request"}""", json)
         )
+    }
+
+    @Test
+    fun `analyze는 주입된 ioDispatcher로 디스패치하고 CancellationException을 그대로 전파한다`() {
+        val dispatcher = object : CoroutineDispatcher() {
+            var dispatchCount = 0
+                private set
+
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                dispatchCount++
+                context.cancel(CancellationException("cancelled-on-gemini-io"))
+                block.run()
+            }
+        }
+        val customGateway = AndroidGeminiAnalysisGateway(ioDispatcher = dispatcher)
+        val payload = AnalysisPromptPayload(
+            systemInstruction = "system",
+            userPrompt = "user",
+            responseSchema = buildJsonObject {}
+        )
+
+        val ex = assertThrows(CancellationException::class.java) {
+            runBlocking {
+                customGateway.analyze(
+                    apiKey = "test-key",
+                    modelId = "gemini-3.7-flash",
+                    payload = payload,
+                    provider = AnalysisProvider.GEMINI
+                )
+            }
+        }
+
+        assertEquals(1, dispatcher.dispatchCount)
+        assertEquals("cancelled-on-gemini-io", ex.message)
     }
 }

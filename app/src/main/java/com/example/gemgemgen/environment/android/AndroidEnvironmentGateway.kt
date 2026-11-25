@@ -19,9 +19,6 @@ import com.example.gemgemgen.environment.usecase.EnvironmentGateway
 import com.example.gemgemgen.wildcard.android.AndroidWildcardDirectStorage
 import com.example.gemgemgen.wildcard.android.AndroidWildcardFolderAccessChecker
 import com.example.gemgemgen.wildcard.android.AndroidWildcardFolderRepository
-import java.io.File
-
-private fun AndroidWildcardDirectStorage.folderFile(): File = File(folderPath())
 
 class AndroidEnvironmentGateway(
     context: Context
@@ -31,8 +28,7 @@ class AndroidEnvironmentGateway(
 
     override fun check(): EnvironmentReport {
         val wildcardFolderUri = AndroidWildcardFolderRepository.getFolderUri(appContext)
-        val hasAllFilesAccess = AndroidWildcardDirectStorage.hasAllFilesAccess()
-        val shouldUseDirect = hasAllFilesAccess || wildcardFolderUri == null
+        val shouldUseDirect = wildcardFolderUri == null
         val directFolder = if (shouldUseDirect) {
             runCatching { wildcardDirectStorage.ensureFolder() }.getOrNull()
         } else {
@@ -71,8 +67,7 @@ class AndroidEnvironmentGateway(
                     AndroidWildcardFolderAccessChecker.canWriteFolder(appContext, wildcardFolderUri)
                 },
                 hasOverlayPermission = hasOverlay,
-                hasNotificationPermission = hasNotification,
-                hasAllFilesAccess = hasAllFilesAccess
+                hasNotificationPermission = hasNotification
             ),
             setupInfo = EnvironmentSetupInfo(
                 wildcardDirectoryPath = if (shouldUseDirect) {

@@ -113,6 +113,7 @@ class WildcardClassifyCoordinator(
         val state = currentState()
         if (!state.canRequestClassify) {
             when {
+                state.isFileOperationInProgress -> showError(WILDCARD_FILE_OPERATION_IN_PROGRESS_MESSAGE)
                 state.editor.selectedFile == null -> showError("먼저 txt 파일을 선택해주세요.")
                 state.selectableLines.isEmpty() -> showError("분류할 줄이 없습니다.")
                 !state.canModifyFiles -> showError("파일을 저장하려면 wildcard 폴더를 다시 선택해주세요.")
@@ -182,8 +183,9 @@ class WildcardClassifyCoordinator(
     override fun runClassify() {
         val state = currentState()
         if (!state.canRunClassify) {
-            if (state.classify.classifyCriteria.isBlank()) {
-                showError("분류 기준을 입력해주세요.")
+            when {
+                state.isFileOperationInProgress -> showError(WILDCARD_FILE_OPERATION_IN_PROGRESS_MESSAGE)
+                state.classify.classifyCriteria.isBlank() -> showError("분류 기준을 입력해주세요.")
             }
             return
         }
@@ -270,7 +272,11 @@ class WildcardClassifyCoordinator(
             showError("저장할 그룹이 없습니다.")
             return
         }
-        if (state.isFileOperationInProgress || state.classify.isClassifying) return
+        if (state.isFileOperationInProgress) {
+            showError(WILDCARD_FILE_OPERATION_IN_PROGRESS_MESSAGE)
+            return
+        }
+        if (state.classify.isClassifying) return
         if (!state.canModifyFiles) {
             showError("파일을 저장하려면 wildcard 폴더를 다시 선택해주세요.")
             return

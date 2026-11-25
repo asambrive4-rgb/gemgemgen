@@ -20,7 +20,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.gemgemgen.core.credential.domain.AnalysisProvider
 import com.example.gemgemgen.ui.rememberSyncedTextFieldState
-import com.example.gemgemgen.ui.theme.AppConfirmDialogContent
 import com.example.gemgemgen.ui.theme.AppDialogHostShell
 import com.example.gemgemgen.ui.theme.AppTheme
 import com.example.gemgemgen.ui.theme.NeuButton
@@ -98,6 +97,7 @@ fun deriveActiveWildcardDialog(uiState: WildcardUiState): WildcardDialogType {
 @Composable
 internal fun WildcardDialogHost(
     activeDialog: WildcardDialogType,
+    isFileOperationInProgress: Boolean = false,
     actions: WildcardScreenActions
 ) {
     if (activeDialog is WildcardDialogType.None) return
@@ -131,6 +131,7 @@ internal fun WildcardDialogHost(
                 placeholder = "예: hair",
                 error = targetDialog.error,
                 confirmLabel = "생성",
+                isFileOperationInProgress = isFileOperationInProgress,
                 onFileNameChange = actions::onNewFileNameChange,
                 onConfirm = actions::createNewFile,
                 onDismiss = actions::dismissNewFileDialog
@@ -142,6 +143,7 @@ internal fun WildcardDialogHost(
                 placeholder = "예: hair_short",
                 error = targetDialog.error,
                 confirmLabel = "생성",
+                isFileOperationInProgress = isFileOperationInProgress,
                 onFileNameChange = actions::onDeriveFileNameChange,
                 onConfirm = actions::confirmDeriveFile,
                 onDismiss = actions::dismissDeriveFileDialog
@@ -152,22 +154,32 @@ internal fun WildcardDialogHost(
                 placeholder = "예: new_hair",
                 error = targetDialog.error,
                 confirmLabel = "변경",
+                isFileOperationInProgress = isFileOperationInProgress,
                 onFileNameChange = actions::onRenameFileNameChange,
                 onConfirm = actions::renameSelectedFile,
                 onDismiss = actions::dismissRenameDialog
             )
-            is WildcardDialogType.DeleteConfirm -> AppConfirmDialogContent(
+            is WildcardDialogType.DeleteConfirm -> NeuConfigDialogContent(
                 title = "파일 삭제",
-                message = "${targetDialog.fileName} 파일을 삭제할까요?",
+                subtitle = "${targetDialog.fileName} 파일을 삭제할까요?",
                 confirmLabel = "삭제",
+                confirmEnabled = !isFileOperationInProgress,
+                useNeuButtons = true,
                 onConfirm = actions::confirmDeleteSelectedFile,
                 onDismiss = actions::dismissDeleteConfirm
+            ) {}
+            WildcardDialogType.UnsavedChanges -> UnsavedChangesContent(
+                actions = actions,
+                isFileOperationInProgress = isFileOperationInProgress
             )
-            WildcardDialogType.UnsavedChanges -> UnsavedChangesContent(actions)
             WildcardDialogType.ClassifyLoading -> ClassifyLoadingContent()
             is WildcardDialogType.ClassifyCriteria -> ClassifyCriteriaContent(targetDialog, actions.classify)
             is WildcardDialogType.ClassifyPreview -> ClassifyPreviewContent(targetDialog, actions.classify)
-            is WildcardDialogType.ClassifyOverwrite -> ClassifyOverwriteContent(targetDialog, actions.classify)
+            is WildcardDialogType.ClassifyOverwrite -> ClassifyOverwriteContent(
+                dialog = targetDialog,
+                actions = actions.classify,
+                isFileOperationInProgress = isFileOperationInProgress
+            )
         }
     }
 }
@@ -180,6 +192,7 @@ private fun FileNameInputDialogContent(
     error: String,
     confirmLabel: String,
     description: String? = null,
+    isFileOperationInProgress: Boolean = false,
     onFileNameChange: (String) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
@@ -189,7 +202,7 @@ private fun FileNameInputDialogContent(
         onValueChange = onFileNameChange,
         resetKey = title
     )
-    val canConfirm = fileNameState.text.isNotBlank()
+    val canConfirm = fileNameState.text.isNotBlank() && !isFileOperationInProgress
     NeuConfigDialogContent(
         title = title,
         subtitle = description,
@@ -228,7 +241,8 @@ private fun FileNameInputDialogContent(
 
 @Composable
 private fun UnsavedChangesContent(
-    actions: WildcardScreenActions
+    actions: WildcardScreenActions,
+    isFileOperationInProgress: Boolean = false
 ) {
     Column(
         modifier = Modifier
@@ -257,6 +271,7 @@ private fun UnsavedChangesContent(
             ) {
                 NeuButton(
                     onClick = actions::onConfirmPendingDiscard,
+                    enabled = !isFileOperationInProgress,
                     isPrimary = false,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f),
@@ -270,6 +285,7 @@ private fun UnsavedChangesContent(
                 }
                 NeuButton(
                     onClick = actions::onConfirmPendingSave,
+                    enabled = !isFileOperationInProgress,
                     isPrimary = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f),

@@ -10,13 +10,19 @@ import com.example.gemgemgen.analysis.usecase.GrokQuotaInfo
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * xAI device-code OAuth (progrok / Hermes / OpenClaw 계열 public client).
  */
-class AndroidGrokOAuthGateway : GrokAuthGateway {
+class AndroidGrokOAuthGateway(
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+) : GrokAuthGateway {
 
     override suspend fun startDeviceLogin(): GrokDeviceLoginChallenge =
         executeWithNetworkErrorHandling("Grok 로그인") {
@@ -106,9 +112,16 @@ class AndroidGrokOAuthGateway : GrokAuthGateway {
             )
         }
 
-    private inline fun <T> executeWithNetworkErrorHandling(serviceName: String, block: () -> T): T {
-        return try {
+    internal suspend fun <T> executeWithNetworkErrorHandling(
+        serviceName: String,
+        serverLabel: String = "xAI 인증 서버",
+        timeoutMillis: Int = READ_TIMEOUT_MS,
+        block: () -> T
+    ): T = withContext(ioDispatcher) {
+        try {
             block()
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: AnalysisException) {
             throw error
         } catch (error: Exception) {
@@ -116,8 +129,8 @@ class AndroidGrokOAuthGateway : GrokAuthGateway {
                 formatAnalysisNetworkError(
                     error = error,
                     serviceName = serviceName,
-                    serverLabel = "xAI 인증 서버",
-                    timeoutMillis = READ_TIMEOUT_MS
+                    serverLabel = serverLabel,
+                    timeoutMillis = timeoutMillis
                 )
             )
         }
@@ -236,8 +249,12 @@ class AndroidGrokOAuthGateway : GrokAuthGateway {
         return this[key]?.jsonPrimitive?.content
     }
 
-    override suspend fun fetchQuota(accessToken: String): GrokQuotaInfo {
-        return try {
+    override suspend fun fetchQuota(accessToken: String): GrokQuotaInfo =
+        executeWithNetworkErrorHandling(
+            serviceName = "Grok 크레딧 조회",
+            serverLabel = "Grok 서버",
+            timeoutMillis = BILLING_TIMEOUT_MS
+        ) {
             val connection = (URL(BILLING_URL).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = BILLING_TIMEOUT_MS
@@ -265,19 +282,7 @@ class AndroidGrokOAuthGateway : GrokAuthGateway {
             GrokQuotaInfo(
                 remainingPercent = GrokQuotaPolicy.remainingPercent(used = used, limit = limit)
             )
-        } catch (error: AnalysisException) {
-            throw error
-        } catch (error: Exception) {
-            throw AnalysisException(
-                formatAnalysisNetworkError(
-                    error = error,
-                    serviceName = "Grok 크레딧 조회",
-                    serverLabel = "Grok 서버",
-                    timeoutMillis = BILLING_TIMEOUT_MS
-                )
-            )
         }
-    }
 
     private fun kotlinx.serialization.json.JsonObject.valNumber(): Long? {
         val raw = this["val"]?.jsonPrimitive?.content ?: return null

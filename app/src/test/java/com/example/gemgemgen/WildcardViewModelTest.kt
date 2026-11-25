@@ -1,4 +1,4 @@
-// 역할: 와일드카드 뷰모델의 파일 탐색, 편집, 자동완성 칩 대상 파일 직행 오픈, 화면 액션 인터페이스 및 폴더 관리 이벤트 흐름을 검증합니다.
+// 역할: 와일드카드 뷰모델의 파일 탐색, 편집, 중복 파일 작업 피드백, 자동완성 칩 대상 파일 직행 오픈, 화면 액션 인터페이스 및 폴더 관리 이벤트 흐름을 검증합니다.
 package com.example.gemgemgen
 
 import com.example.gemgemgen.analysis.usecase.*
@@ -12,8 +12,11 @@ import com.example.gemgemgen.core.ClipboardGateway
 import com.example.gemgemgen.wildcard.domain.*
 import com.example.gemgemgen.wildcard.ui.*
 import com.example.gemgemgen.wildcard.usecase.*
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
+import kotlin.coroutines.CoroutineContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -517,15 +520,132 @@ class WildcardViewModelTest {
         assertEquals("hair.txt", (pending as WildcardPendingAction.OpenFile).file.fileName)
     }
 
+    @Test
+    fun duplicateFileOperations_whileInProgress_showFeedbackAndDisableActions() {
+        val manualIo = ManualDispatcher()
+        val fileManager = FakeWildcardFileManager(
+            "color.txt" to "blue",
+            "hair.txt" to "black hair"
+        )
+        val viewModel = viewModel(
+            fileManager = fileManager,
+            clipboardText = "silver",
+            ioDispatcher = manualIo
+        )
+        manualIo.runAll()
+        assertEquals("color.txt", viewModel.uiState.value.editor.selectedFile?.fileName)
+        val hairFile = viewModel.uiState.value.files.first { it.fileName == "hair.txt" }
+
+        // 저장 작업 시작 -> manualIo에 보류되어 isFileOperationInProgress == true 유지
+        viewModel.onTextChange("navy blue")
+        viewModel.onSaveFile()
+        assertTrue(viewModel.uiState.value.isFileOperationInProgress)
+        assertFalse(viewModel.uiState.value.canSave)
+        assertFalse(viewModel.uiState.value.canCreateFile)
+        assertFalse(viewModel.uiState.value.canDelete)
+        assertFalse(viewModel.uiState.value.canEditText)
+        assertFalse(viewModel.uiState.value.canPaste)
+        assertFalse(viewModel.uiState.value.canCopy)
+        assertFalse(viewModel.uiState.value.canEnterLineSelectionMode)
+        assertFalse(viewModel.uiState.value.canRequestClassify)
+
+        val expected = "파일 작업이 진행 중입니다. 잠시만 기다려주세요."
+
+        // 중복 저장 요청
+        viewModel.onSaveFile()
+        assertEquals(expected, viewModel.uiState.value.error)
+
+        // 파일 전환 요청
+        viewModel.selectFile(hairFile)
+        assertEquals(expected, viewModel.uiState.value.error)
+        assertEquals("color.txt", viewModel.uiState.value.editor.selectedFile?.fileName)
+
+        // 새 파일 / 이름 수정 / 삭제 / 폴더 선택 / 새로고침 / 자동완성 직행 요청
+        viewModel.requestNewFile()
+        assertEquals(expected, viewModel.uiState.value.error)
+        assertFalse(viewModel.uiState.value.showNewFileDialog)
+
+        viewModel.requestRenameSelectedFile()
+        assertEquals(expected, viewModel.uiState.value.error)
+        assertFalse(viewModel.uiState.value.showRenameDialog)
+
+        viewModel.requestDeleteSelectedFile()
+        assertEquals(expected, viewModel.uiState.value.error)
+        assertFalse(viewModel.uiState.value.showDeleteConfirm)
+
+        assertFalse(viewModel.requestFolderSelection())
+        assertEquals(expected, viewModel.uiState.value.error)
+
+        viewModel.refreshFiles()
+        assertEquals(expected, viewModel.uiState.value.error)
+
+        viewModel.selectFileForAutocomplete(tokenOrEmpty = "__hair__", categoryOrEmpty = "")
+        assertEquals(expected, viewModel.uiState.value.error)
+
+        // 클립보드/줄 선택 진입 요청
+        viewModel.pasteFromClipboard()
+        assertEquals(expected, viewModel.uiState.value.error)
+
+        viewModel.copyToClipboard()
+        assertEquals(expected, viewModel.uiState.value.error)
+
+        viewModel.undoClipboardEdit()
+        assertEquals(expected, viewModel.uiState.value.error)
+
+        viewModel.enterLineSelectionMode()
+        assertEquals(expected, viewModel.uiState.value.error)
+        assertFalse(viewModel.uiState.value.isLineSelectionMode)
+
+        // 진행 중이던 저장 작업 완료 시 플래그와 경고 자동 해제
+        manualIo.runAll()
+        assertFalse(viewModel.uiState.value.isFileOperationInProgress)
+        assertEquals("", viewModel.uiState.value.error)
+        assertEquals("color.txt 저장 완료", viewModel.uiState.value.message)
+        assertEquals("navy blue", fileManager.contentOf("color.txt"))
+    }
+
+    @Test
+    fun confirmPendingWithDiscard_whileInProgress_preservesPendingActionAndShowsFeedback() {
+        val manualIo = ManualDispatcher()
+        val fileManager = FakeWildcardFileManager(
+            "color.txt" to "blue",
+            "hair.txt" to "black hair"
+        )
+        val viewModel = viewModel(
+            fileManager = fileManager,
+            ioDispatcher = manualIo
+        )
+        manualIo.runAll()
+        val hairFile = viewModel.uiState.value.files.first { it.fileName == "hair.txt" }
+
+        viewModel.onTextChange("navy blue")
+        viewModel.selectFile(hairFile)
+        assertTrue(viewModel.uiState.value.pendingAction is WildcardPendingAction.OpenFile)
+
+        // 저장 확인으로 파일 작업 시작 (보류 상태)
+        assertTrue(viewModel.confirmPendingWithSave())
+        assertTrue(viewModel.uiState.value.isFileOperationInProgress)
+
+        // 작업 진행 중 변경 취소 중복 호출 -> 보류 액션을 잃지 않고 안내 메시지 노출
+        assertFalse(viewModel.confirmPendingWithDiscard())
+        assertEquals("파일 작업이 진행 중입니다. 잠시만 기다려주세요.", viewModel.uiState.value.error)
+        assertTrue(viewModel.uiState.value.pendingAction is WildcardPendingAction.OpenFile)
+
+        manualIo.runAll()
+        assertFalse(viewModel.uiState.value.isFileOperationInProgress)
+        assertEquals("hair.txt", viewModel.uiState.value.editor.selectedFile?.fileName)
+    }
+
     private fun viewModel(
         fileManager: FakeWildcardFileManager = FakeWildcardFileManager(),
         clipboardText: String = "",
         clipboardGateway: FakeClipboardGateway = FakeClipboardGateway(clipboardText),
         canModifyFiles: Boolean = true,
-        folderRepository: WildcardFolderRepository? = null
+        folderRepository: WildcardFolderRepository? = null,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined
     ): WildcardViewModel {
         val folderRepo = folderRepository ?: FakeWildcardFolderRepository()
-        val dispatchers = AppDispatchers(io = Dispatchers.Unconfined)
+        val dispatchers = AppDispatchers(io = ioDispatcher)
         val fakeAiGateway = AnalysisAiGateway { _, _, _, _ -> "" }
         val fakeKeyRepo = object : GeminiApiKeyRepository {
             override fun listKeys(): List<GeminiApiKeyRecord> = emptyList()
@@ -666,5 +786,19 @@ class WildcardViewModelTest {
         }
 
         override fun getFolderUri(): String? = storedFolderUri
+    }
+
+    private class ManualDispatcher : CoroutineDispatcher() {
+        private val queue = ArrayDeque<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            queue.addLast(block)
+        }
+
+        fun runAll() {
+            while (queue.isNotEmpty()) {
+                queue.removeFirst().run()
+            }
+        }
     }
 }

@@ -77,8 +77,6 @@ object AutomationUiText {
                 "자동화 중에는 앱을 종료할 수 없습니다."
             SelfAppControlBlockReason.AlreadyInProgress ->
                 "앱 종료가 이미 진행 중입니다."
-            SelfAppControlBlockReason.AccessibilityDisabled ->
-                "접근성 서비스를 먼저 켜주세요."
             null -> "앱 종료를 지금 실행할 수 없습니다."
         }
     }

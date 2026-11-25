@@ -12,8 +12,7 @@ data class EnvironmentStatus(
     val isWildcardDirectoryAccessible: Boolean = false,
     val isWildcardDirectoryWritable: Boolean = false,
     val hasOverlayPermission: Boolean = false,
-    val hasNotificationPermission: Boolean = false,
-    val hasAllFilesAccess: Boolean = false
+    val hasNotificationPermission: Boolean = false
 ) {
     fun isReadyFor(targetApp: AutomationTargetApp): Boolean {
         return isTargetAppInstalled(targetApp) &&
@@ -44,4 +43,3 @@ data class EnvironmentReport(
     val status: EnvironmentStatus = EnvironmentStatus(),
     val setupInfo: EnvironmentSetupInfo = EnvironmentSetupInfo()
 )
-

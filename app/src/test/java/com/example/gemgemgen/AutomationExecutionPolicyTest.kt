@@ -238,10 +238,9 @@ class AutomationExecutionPolicyTest {
     }
 
     @Test
-    fun canCloseSelfApp_doesNotRequireGeminiInstallation() {
+    fun canCloseSelfApp_doesNotRequireGeminiInstallationOrAccessibility() {
         assertTrue(
             AutomationExecutionPolicy.canCloseSelfApp(
-                isAccessibilityServiceEnabled = true,
                 isAutomationRunning = false,
                 isClosingInProgress = false
             )
@@ -249,17 +248,15 @@ class AutomationExecutionPolicyTest {
 
         assertFalse(
             AutomationExecutionPolicy.canCloseSelfApp(
-                isAccessibilityServiceEnabled = false,
-                isAutomationRunning = false,
-                isClosingInProgress = false
-            )
-        )
-
-        assertFalse(
-            AutomationExecutionPolicy.canCloseSelfApp(
-                isAccessibilityServiceEnabled = true,
                 isAutomationRunning = true,
                 isClosingInProgress = false
+            )
+        )
+
+        assertFalse(
+            AutomationExecutionPolicy.canCloseSelfApp(
+                isAutomationRunning = false,
+                isClosingInProgress = true
             )
         )
     }

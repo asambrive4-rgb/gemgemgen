@@ -48,7 +48,8 @@ internal fun LineSelectionList(
     lines: List<String>,
     selectedIndices: Set<Int>,
     onToggle: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     if (lines.isEmpty()) {
         Box(
@@ -78,13 +79,14 @@ internal fun LineSelectionList(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { onToggle(index) }
+                    .clickable(enabled = enabled) { onToggle(index) }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Checkbox(
                     checked = checked,
-                    onCheckedChange = { onToggle(index) }
+                    onCheckedChange = { onToggle(index) },
+                    enabled = enabled
                 )
                 Text(
                     text = line,

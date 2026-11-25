@@ -7,7 +7,6 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
-import androidx.core.net.toUri
 import com.example.gemgemgen.core.AppDefaults
 import com.example.gemgemgen.ui.MainActivity
 
@@ -16,19 +15,6 @@ import com.example.gemgemgen.ui.MainActivity
  * 액티비티 포그라운드 전환 및 외부 브라우저 호출 등 OS 세부사항(Details)을 격리하는 플랫폼 어댑터.
  */
 class AndroidHostPlatformNavigator(private val context: Context) {
-
-    /** 안드로이드 11+ 전체 파일 접근 권한 설정 화면으로 이동 */
-    fun openAllFilesAccessSettings() {
-        val appSettingsIntent = Intent(
-            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-            "package:${context.packageName}".toUri()
-        )
-        try {
-            context.startActivity(appSettingsIntent)
-        } catch (_: ActivityNotFoundException) {
-            context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-        }
-    }
 
     /** 다른 앱 위에 표시(오버레이) 권한 안내 및 설정 화면 이동 */
     fun openOverlayPermissionSettings() {

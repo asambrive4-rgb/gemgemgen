@@ -4,6 +4,9 @@ package com.example.gemgemgen.wildcard.ui
 import com.example.gemgemgen.wildcard.domain.WildcardEditorSession
 import com.example.gemgemgen.wildcard.domain.WildcardTextFile
 
+internal const val WILDCARD_FILE_OPERATION_IN_PROGRESS_MESSAGE =
+    "파일 작업이 진행 중입니다. 잠시만 기다려주세요."
+
 data class WildcardFileUiItem(
     val file: WildcardTextFile,
     val displayName: String,

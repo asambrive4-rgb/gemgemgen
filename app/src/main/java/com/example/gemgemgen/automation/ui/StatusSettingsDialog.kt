@@ -623,19 +623,10 @@ private fun StatusSettingsDialogContent(
 
             if (!status.isWildcardDirectoryAccessible) {
                 Text(
-                    text = "Android 14 이상에서는 시스템 파일 선택기가 Download/Documents 하위 폴더를 차단할 수 있습니다. 기존 경로를 사용하려면 공유 저장소 접근을 허용하세요.",
+                    text = "와일드카드 폴더에 접근할 수 없습니다. 아래 버튼으로 폴더를 다시 선택해 주세요.",
                     style = MaterialTheme.typography.bodySmall,
                     color = AppTheme.colors.textSecondary
                 )
-                Button(
-                    onClick = { actions.onOpenWildcardStorageSettings() },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AppTheme.colors.primary,
-                        contentColor = AppTheme.colors.onPrimary
-                    )
-                ) {
-                    Text("공유 저장소 접근 설정")
-                }
             }
 
             if (!status.isAccessibilityServiceEnabled) {
@@ -656,13 +647,6 @@ private fun StatusSettingsDialogContent(
                 border = BorderStroke(1.dp, AppTheme.colors.primary.copy(alpha = 0.5f))
             ) {
                 Text("wildcard 폴더 선택")
-            }
-            NeuPillButton(
-                onClick = { actions.onSelectSafWildcardFolder() },
-                contentColor = AppTheme.colors.primary,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Text("SAF로 허용된 다른 폴더 선택")
             }
 
             if (!status.hasWriteSecureSettingsPermission && setupInfo.adbGrantCommand.isNotBlank()) {

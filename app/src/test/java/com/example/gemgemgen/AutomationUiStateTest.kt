@@ -162,14 +162,14 @@ class AutomationUiStateTest {
     }
 
     @Test
-    fun canCloseSelfApp_requiresAccessibilityAndIdleState_withoutGeminiInstall() {
+    fun canCloseSelfApp_requiresIdleState_withoutAccessibilityOrGeminiInstall() {
         assertTrue(
             AutomationUiState(
                 environmentStatus = readyEnvironment().copy(isGeminiInstalled = false)
             ).canCloseSelfApp
         )
 
-        assertFalse(
+        assertTrue(
             AutomationUiState(
                 environmentStatus = readyEnvironment().copy(isAccessibilityServiceEnabled = false)
             ).canCloseSelfApp

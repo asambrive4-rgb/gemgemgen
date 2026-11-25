@@ -99,7 +99,8 @@ class WildcardViewModel(
 
     override fun enterLineSelectionMode() {
         val state = uiState.value
-        if (state.isFileOperationInProgress || state.isLineSelectionMode) return
+        if (state.isFileOperationInProgress) return notifyFileOperationInProgress()
+        if (state.isLineSelectionMode) return
         state.editor.selectedFile ?: return showError("먼저 txt 파일을 선택하거나 새로 만들어주세요.")
         _uiState.update {
             it.copy(isLineSelectionMode = true, selectedLineIndices = emptySet(), message = "", error = "")
@@ -122,7 +123,8 @@ class WildcardViewModel(
 
     override fun toggleLineSelection(index: Int) {
         val state = uiState.value
-        if (!state.isLineSelectionMode || state.isFileOperationInProgress || index !in state.selectableLines.indices) return
+        if (!state.isLineSelectionMode || index !in state.selectableLines.indices) return
+        if (state.isFileOperationInProgress) return notifyFileOperationInProgress()
         _uiState.update {
             val next = if (index in it.selectedLineIndices) it.selectedLineIndices - index else it.selectedLineIndices + index
             it.copy(selectedLineIndices = next, message = "", error = "")
@@ -131,19 +133,22 @@ class WildcardViewModel(
 
     override fun selectAllLines() {
         val state = uiState.value
-        if (!state.isLineSelectionMode || state.isFileOperationInProgress || state.selectableLines.isEmpty()) return
+        if (!state.isLineSelectionMode || state.selectableLines.isEmpty()) return
+        if (state.isFileOperationInProgress) return notifyFileOperationInProgress()
         _uiState.update { it.copy(selectedLineIndices = state.selectableLines.indices.toSet(), message = "", error = "") }
     }
 
     override fun deselectAllLines() {
         val state = uiState.value
-        if (!state.isLineSelectionMode || state.isFileOperationInProgress) return
+        if (!state.isLineSelectionMode) return
+        if (state.isFileOperationInProgress) return notifyFileOperationInProgress()
         _uiState.update { it.copy(selectedLineIndices = emptySet(), message = "", error = "") }
     }
 
     override fun composeDynamicPromptToClipboard() {
         val state = uiState.value
-        if (state.isFileOperationInProgress || !state.isLineSelectionMode) return
+        if (!state.isLineSelectionMode) return
+        if (state.isFileOperationInProgress) return notifyFileOperationInProgress()
         when (val result = WildcardDynamicPromptComposer.composeFromIndices(state.selectableLines, state.selectedLineIndices)) {
             WildcardDynamicPromptComposer.ComposeResult.NoSelection -> showError("한 줄 이상 선택하세요.")
             is WildcardDynamicPromptComposer.ComposeResult.InvalidCharacters -> showError("| 또는 <> 가 있는 줄은 다이나믹에 넣을 수 없습니다.")
@@ -160,7 +165,8 @@ class WildcardViewModel(
 
     override fun requestDeriveFile() {
         val state = uiState.value
-        if (state.isFileOperationInProgress || !state.isLineSelectionMode) return
+        if (!state.isLineSelectionMode) return
+        if (state.isFileOperationInProgress) return notifyFileOperationInProgress()
         if (!state.canModifyFiles) return showError("새 파일을 만들려면 wildcard 폴더를 다시 선택해주세요.")
         if (state.selectedLineIndices.isEmpty()) return showError("한 줄 이상 선택하세요.")
         _uiState.update { it.copy(showDeriveFileDialog = true, deriveFileName = "", error = "") }
@@ -293,7 +299,10 @@ class WildcardViewModel(
 
     fun requestFolderSelection(): Boolean {
         val state = uiState.value
-        if (state.isFileOperationInProgress) return false
+        if (state.isFileOperationInProgress) {
+            notifyFileOperationInProgress()
+            return false
+        }
         if (!state.editor.hasUnsavedChanges) return true
 
         _uiState.update {
@@ -304,7 +313,8 @@ class WildcardViewModel(
 
     override fun selectFile(file: WildcardTextFile) {
         val state = uiState.value
-        if (state.isFileOperationInProgress || state.editor.selectedFile?.id == file.id) return
+        if (state.editor.selectedFile?.id == file.id) return
+        if (state.isFileOperationInProgress) return notifyFileOperationInProgress()
         if (state.editor.hasUnsavedChanges) {
             _uiState.update {
                 it.copy(pendingAction = WildcardPendingAction.OpenFile(file), message = "", error = "")
@@ -324,7 +334,7 @@ class WildcardViewModel(
         categoryOrEmpty: String
     ) {
         val state = uiState.value
-        if (state.isFileOperationInProgress) return
+        if (state.isFileOperationInProgress) return notifyFileOperationInProgress()
 
         fun matchesTarget(file: WildcardTextFile): Boolean {
             if (categoryOrEmpty.isNotBlank()) {
@@ -375,7 +385,7 @@ class WildcardViewModel(
 
     override fun requestNewFile() {
         val state = uiState.value
-        if (state.isFileOperationInProgress) return
+        if (state.isFileOperationInProgress) return notifyFileOperationInProgress()
         if (!state.canModifyFiles) return showError("새 파일을 만들려면 wildcard 폴더를 다시 선택해주세요.")
         if (state.editor.hasUnsavedChanges) {
             _uiState.update {
@@ -417,7 +427,7 @@ class WildcardViewModel(
 
     override fun requestRenameSelectedFile() {
         val state = uiState.value
-        if (state.isFileOperationInProgress) return
+        if (state.isFileOperationInProgress) return notifyFileOperationInProgress()
         if (!state.canModifyFiles) return showError("파일 이름을 수정하려면 wildcard 폴더를 다시 선택해주세요.")
         val file = state.editor.selectedFile ?: return showError("수정할 파일을 선택해주세요.")
         val baseName = file.fileName.removeSuffix(".txt")
@@ -482,7 +492,7 @@ class WildcardViewModel(
 
     override fun requestDeleteSelectedFile() {
         val state = uiState.value
-        if (state.isFileOperationInProgress) return
+        if (state.isFileOperationInProgress) return notifyFileOperationInProgress()
         if (!state.canModifyFiles) return showError("파일을 삭제하려면 wildcard 폴더를 다시 선택해주세요.")
         if (state.editor.selectedFile == null) return showError("삭제할 파일을 선택해주세요.")
         _uiState.update { it.copy(showDeleteConfirm = true, message = "", error = "") }
@@ -544,7 +554,8 @@ class WildcardViewModel(
     private fun pasteInternal(
         editAction: (currentText: String, undoStack: List<String>, pastedText: String) -> WildcardTextEditResult
     ) {
-        if (uiState.value.isFileOperationInProgress || !ensureCanModifyFiles() || !ensureFileSelected()) return
+        if (uiState.value.isFileOperationInProgress) return notifyFileOperationInProgress()
+        if (!ensureCanModifyFiles() || !ensureFileSelected()) return
         val pastedText = clipboardGateway.readText()
         if (pastedText.isEmpty()) return showError("클립보드가 비어 있습니다.")
         val editor = uiState.value.editor
@@ -553,14 +564,14 @@ class WildcardViewModel(
     }
 
     override fun copyToClipboard() {
-        if (uiState.value.isFileOperationInProgress) return
+        if (uiState.value.isFileOperationInProgress) return notifyFileOperationInProgress()
         val text = uiState.value.editor.editingText.takeIf { it.isNotEmpty() } ?: return showError("복사할 내용이 없습니다.")
         clipboardGateway.writeText(text)
         showMessage("클립보드에 복사했습니다.")
     }
 
     override fun undoClipboardEdit() {
-        if (uiState.value.isFileOperationInProgress) return
+        if (uiState.value.isFileOperationInProgress) return notifyFileOperationInProgress()
         val result = WildcardTextEditPolicy.undo(uiState.value.editor.undoStack) ?: return showError("되돌릴 붙여넣기 기록이 없습니다.")
         _uiState.update {
             it.copy(editor = it.editor.apply(result), message = "붙여넣기 전 상태로 되돌렸습니다.", error = "")
@@ -577,6 +588,10 @@ class WildcardViewModel(
 
     fun confirmPendingWithDiscard(onSelectFolder: () -> Unit = {}): Boolean {
         val action = uiState.value.pendingAction ?: return false
+        if (uiState.value.isFileOperationInProgress) {
+            notifyFileOperationInProgress()
+            return false
+        }
         clearPendingAction()
         return runPendingAction(action, onSelectFolder)
     }
@@ -585,7 +600,10 @@ class WildcardViewModel(
 
     private fun saveCurrent(afterSave: (suspend () -> Unit)?): Boolean {
         val state = uiState.value
-        if (state.isFileOperationInProgress) return false
+        if (state.isFileOperationInProgress) {
+            notifyFileOperationInProgress()
+            return false
+        }
         if (!state.canModifyFiles) {
             showError("파일을 편집하려면 wildcard 폴더를 다시 선택해주세요.")
             return false
@@ -668,9 +686,16 @@ class WildcardViewModel(
         }
 
     private fun beginFileOperation(): Boolean {
-        if (uiState.value.isFileOperationInProgress) return false
+        if (uiState.value.isFileOperationInProgress) {
+            notifyFileOperationInProgress()
+            return false
+        }
         _uiState.update { it.copy(isFileOperationInProgress = true) }
         return true
+    }
+
+    private fun notifyFileOperationInProgress() {
+        showError(WILDCARD_FILE_OPERATION_IN_PROGRESS_MESSAGE)
     }
 
     private fun endFileOperation() {

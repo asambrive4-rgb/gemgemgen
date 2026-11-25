@@ -933,7 +933,7 @@ class AutomationViewModelTest {
     }
 
     @Test
-    fun terminateSelfApp_requiresAccessibilityAndDoesNotCallCloser() {
+    fun terminateSelfApp_succeedsWithoutAccessibilityService() {
         val closer = FakeGeminiAppCloser(CloseGeminiAppResult.Success(closedCount = 1))
         val viewModel = viewModel(
             environmentStatusReader = FakeEnvironmentStatusReader(
@@ -944,8 +944,8 @@ class AutomationViewModelTest {
 
         viewModel.terminateSelfApp()
 
-        assertEquals(0, closer.closeCount)
-        assertTrue(viewModel.uiState.value.maintenanceMessage.contains("접근성"))
+        assertEquals(1, closer.closeCount)
+        assertEquals("앱을 종료했습니다.", viewModel.uiState.value.maintenanceMessage)
     }
 
     @Test

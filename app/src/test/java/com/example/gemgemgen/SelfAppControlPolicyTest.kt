@@ -11,17 +11,15 @@ import org.junit.Test
 
 class SelfAppControlPolicyTest {
     @Test
-    fun canClose_whenAccessibleAndIdle() {
+    fun canClose_whenIdleWithoutRequiringAccessibility() {
         assertTrue(
             AutomationExecutionPolicy.canCloseSelfApp(
-                isAccessibilityServiceEnabled = true,
                 isAutomationRunning = false,
                 isClosingInProgress = false
             )
         )
         assertNull(
             AutomationExecutionPolicy.selfAppBlockReason(
-                isAccessibilityServiceEnabled = true,
                 isAutomationRunning = false,
                 isClosingInProgress = false
             )
@@ -33,7 +31,6 @@ class SelfAppControlPolicyTest {
         assertEquals(
             SelfAppControlBlockReason.AutomationRunning,
             AutomationExecutionPolicy.selfAppBlockReason(
-                isAccessibilityServiceEnabled = false,
                 isAutomationRunning = true,
                 isClosingInProgress = true
             )
@@ -45,24 +42,14 @@ class SelfAppControlPolicyTest {
         assertEquals(
             SelfAppControlBlockReason.AlreadyInProgress,
             AutomationExecutionPolicy.selfAppBlockReason(
-                isAccessibilityServiceEnabled = true,
                 isAutomationRunning = false,
                 isClosingInProgress = true
             )
         )
-        assertEquals(
-            SelfAppControlBlockReason.AccessibilityDisabled,
-            AutomationExecutionPolicy.selfAppBlockReason(
-                isAccessibilityServiceEnabled = false,
-                isAutomationRunning = false,
-                isClosingInProgress = false
-            )
-        )
         assertFalse(
             AutomationExecutionPolicy.canCloseSelfApp(
-                isAccessibilityServiceEnabled = false,
                 isAutomationRunning = false,
-                isClosingInProgress = false
+                isClosingInProgress = true
             )
         )
     }

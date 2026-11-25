@@ -312,12 +312,14 @@ internal fun ClassifyPreviewContent(
 @Composable
 internal fun ClassifyOverwriteContent(
     dialog: WildcardDialogType.ClassifyOverwrite,
-    actions: WildcardClassifyActions
+    actions: WildcardClassifyActions,
+    isFileOperationInProgress: Boolean = false
 ) {
     NeuConfigDialogContent(
         title = "파일 덮어쓰기",
         subtitle = "같은 이름의 파일이 있습니다. 덮어쓸까요?",
         confirmLabel = "덮어쓰기",
+        confirmEnabled = !isFileOperationInProgress,
         useNeuButtons = true,
         onConfirm = actions::confirmClassifyOverwrite,
         onDismiss = actions::dismissClassifyOverwrite

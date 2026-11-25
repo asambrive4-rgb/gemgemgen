@@ -7,6 +7,10 @@ import com.example.gemgemgen.core.credential.usecase.AnalysisAiGateway
 import com.example.gemgemgen.core.credential.domain.AnalysisException
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -19,15 +23,17 @@ import kotlinx.serialization.json.jsonPrimitive
  * Grok chat completions 경로. OAuth access token을 apiKey 자리에 받는다.
  * 구조화 출력은 기존 파서가 기대하는 JSON 텍스트를 시스템 지시로 강제한다.
  */
-class AndroidGrokAnalysisGateway : AnalysisAiGateway {
+class AndroidGrokAnalysisGateway(
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+) : AnalysisAiGateway {
 
     override suspend fun analyze(
         apiKey: String,
         modelId: String,
         payload: AnalysisPromptPayload,
         provider: AnalysisProvider
-    ): String {
-        return complete(
+    ): String = withContext(ioDispatcher) {
+        complete(
             accessToken = apiKey,
             modelId = modelId,
             systemInstruction = payload.systemInstruction,
@@ -110,6 +116,8 @@ class AndroidGrokAnalysisGateway : AnalysisAiGateway {
             }
 
             stripCodeFence(extractMessageText(responseText))
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: AnalysisException) {
             throw error
         } catch (error: Exception) {

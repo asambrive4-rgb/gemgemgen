@@ -1,4 +1,4 @@
-// 역할: Scoped Storage(앱 전용 외부 문서), SAF 및 All-Files 직접 접근 방식을 지원하여 와일드카드 파일 입출력 및 단기 캐시(TTL)를 관리합니다.
+// 역할: Scoped Storage(앱 전용 외부 문서/내부 저장소) 및 SAF 방식으로 와일드카드 파일 입출력 및 단기 캐시(TTL)를 관리합니다.
 package com.example.gemgemgen.wildcard.android
 
 import android.content.Context
@@ -50,7 +50,6 @@ class AndroidWildcardFileRepository(
     private val directStorage = AndroidWildcardDirectStorage(context)
 
     private fun shouldUseDirectStorage(): Boolean {
-        if (AndroidWildcardDirectStorage.hasAllFilesAccess()) return true
         return AndroidWildcardFolderRepository.getFolderUri(context) == null
     }
 
@@ -229,9 +228,9 @@ internal fun validateWildcardFileName(fileName: String) {
 }
 
 /**
- * Scoped Storage 및 Direct shared-storage 어댑터.
- * Android 10+ 앱 전용 외부 문서(Scoped Storage)를 기본 지원하며,
- * 전체 파일 접근 권한(MANAGE_EXTERNAL_STORAGE)이 허용된 경우 공용 공유 저장소 후보도 함께 탐색합니다.
+ * Scoped Storage 앱 전용 저장소 어댑터.
+ * Android 10+ 앱 전용 외부 문서 디렉토리(Scoped Storage)를 기본 사용하며,
+ * 외부 저장소 미마운트 시 앱 전용 외부 루트 및 내부 저장소로 안전하게 폴백합니다.
  */
 internal class AndroidWildcardDirectStorage(
     private val context: Context
@@ -341,41 +340,11 @@ internal class AndroidWildcardDirectStorage(
     }
 
     private fun candidateFolders(): List<File> {
-        val candidates = mutableListOf<File>()
-
-        // 1. Scoped Storage 표준: 앱 전용 외부 문서 디렉토리 (권한 없이도 Android 10+ 상시 안전하게 읽기/쓰기 보장)
-        context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)?.let { docDir ->
-            candidates += File(docDir, AppDefaults.WILDCARD_SUBDIRECTORY)
-        }
-        context.getExternalFilesDir(null)?.let { filesDir ->
-            candidates += File(filesDir, AppDefaults.WILDCARD_SUBDIRECTORY)
-        }
-
-        // 2. 전체 파일 접근 권한(MANAGE_EXTERNAL_STORAGE) 보유 시 공용 공유 저장소 후보 지원 (기존 사용자 하위 호환)
-        if (hasAllFilesAccess()) {
-            @Suppress("DEPRECATION")
-            runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS) }
-                .getOrNull()?.let { publicDocs ->
-                    candidates += File(publicDocs, AppDefaults.WILDCARD_SUBDIRECTORY)
-                }
-            @Suppress("DEPRECATION")
-            runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) }
-                .getOrNull()?.let { publicDownloads ->
-                    candidates += File(publicDownloads, AppDefaults.WILDCARD_SUBDIRECTORY)
-                }
-            @Suppress("DEPRECATION")
-            runCatching { Environment.getExternalStorageDirectory() }
-                .getOrNull()?.let { externalRoot ->
-                    candidates += AppDefaults.WILDCARD_DIRECTORY_CANDIDATES.map { relativePath ->
-                        File(externalRoot, relativePath)
-                    }
-                }
-        }
-
-        // 3. 최후의 내부 저장소 안전 Fallback
-        candidates += File(context.filesDir, AppDefaults.WILDCARD_SUBDIRECTORY)
-
-        return candidates.distinct()
+        return resolveScopedWildcardFolders(
+            externalDocumentsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),
+            externalFilesDir = context.getExternalFilesDir(null),
+            internalFilesDir = context.filesDir
+        )
     }
 
     private fun directFolder(): File {
@@ -385,12 +354,7 @@ internal class AndroidWildcardDirectStorage(
                 return cached
             }
         }
-        val candidates = candidateFolders()
-        val matched = candidates.firstOrNull { candidate ->
-            candidate.isDirectory && candidate.listFiles { f ->
-                f.isFile && f.name.endsWith(".txt", ignoreCase = true)
-            }?.isNotEmpty() == true
-        } ?: candidates.firstOrNull { it.isDirectory } ?: candidates.first()
+        val matched = selectWildcardFolder(candidateFolders())
 
         cachedFolder = matched
         cachedFolderAtMs = now
@@ -421,13 +385,25 @@ internal class AndroidWildcardDirectStorage(
             cachedFiles = null
             cachedFilesAtMs = 0L
         }
-
-        fun hasAllFilesAccess(): Boolean {
-            return try {
-                Environment.isExternalStorageManager()
-            } catch (_: RuntimeException) {
-                false
-            }
-        }
     }
+}
+
+internal fun resolveScopedWildcardFolders(
+    externalDocumentsDir: File?,
+    externalFilesDir: File?,
+    internalFilesDir: File
+): List<File> {
+    val candidates = mutableListOf<File>()
+    externalDocumentsDir?.let { candidates += File(it, AppDefaults.WILDCARD_SUBDIRECTORY) }
+    externalFilesDir?.let { candidates += File(it, AppDefaults.WILDCARD_SUBDIRECTORY) }
+    candidates += File(internalFilesDir, AppDefaults.WILDCARD_SUBDIRECTORY)
+    return candidates.distinct()
+}
+
+internal fun selectWildcardFolder(candidates: List<File>): File {
+    return candidates.firstOrNull { candidate ->
+        candidate.isDirectory && candidate.listFiles { file ->
+            file.isFile && file.name.endsWith(".txt", ignoreCase = true)
+        }?.isNotEmpty() == true
+    } ?: candidates.firstOrNull { it.isDirectory } ?: candidates.first()
 }

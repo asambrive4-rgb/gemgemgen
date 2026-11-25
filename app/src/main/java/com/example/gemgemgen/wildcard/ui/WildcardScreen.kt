@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -120,6 +121,7 @@ internal fun WildcardScreen(
             FileTabsSection(
                 fileItems = fileItems,
                 onFileClick = actions::selectFile,
+                isFileOperationInProgress = uiState.isFileOperationInProgress,
                 canCreateFile = uiState.canCreateFile,
                 canDelete = uiState.canDelete,
                 onRequestNewFile = actions::requestNewFile,
@@ -169,6 +171,7 @@ internal fun WildcardScreen(
                             val isLinked = uiState.isCurrentFileLinkedToAutocomplete
                             NeuPillButton(
                                 onClick = { actions.toggleAutocompleteLink(selectedFile) },
+                                enabled = !uiState.isFileOperationInProgress,
                                 isHighlighted = isLinked,
                                 containerColor = if (isLinked) {
                                     AppTheme.colors.wildcardItemPrimary.copy(alpha = 0.15f)
@@ -254,6 +257,7 @@ internal fun WildcardScreen(
                             lines = uiState.selectableLines,
                             selectedIndices = uiState.selectedLineIndices,
                             onToggle = actions::toggleLineSelection,
+                            enabled = !uiState.isFileOperationInProgress,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
@@ -317,6 +321,7 @@ internal fun WildcardScreen(
     if (activeDialog !is WildcardDialogType.None) {
         WildcardDialogHost(
             activeDialog = activeDialog,
+            isFileOperationInProgress = uiState.isFileOperationInProgress,
             actions = actions
         )
     }
@@ -327,6 +332,7 @@ internal fun WildcardScreen(
 private fun FileTabsSection(
     fileItems: List<WildcardFileUiItem>,
     onFileClick: (WildcardTextFile) -> Unit,
+    isFileOperationInProgress: Boolean,
     canCreateFile: Boolean,
     canDelete: Boolean,
     onRequestNewFile: () -> Unit,
@@ -388,6 +394,13 @@ private fun FileTabsSection(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold
                     )
+                    if (isFileOperationInProgress) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = AppTheme.colors.primary
+                        )
+                    }
                     Icon(
                         imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                         contentDescription = if (isExpanded) "접기" else "펼치기",
@@ -488,6 +501,7 @@ private fun FileTabsSection(
                                         modifier = Modifier.size(18.dp)
                                     )
                                 },
+                                enabled = !isFileOperationInProgress,
                                 onClick = {
                                     isMoreMenuOpen = false
                                     onSelectFolder()
@@ -509,6 +523,7 @@ private fun FileTabsSection(
                                         modifier = Modifier.size(18.dp)
                                     )
                                 },
+                                enabled = !isFileOperationInProgress,
                                 onClick = {
                                     isMoreMenuOpen = false
                                     onRefresh()
@@ -614,6 +629,7 @@ private fun FileTabsSection(
                                     text = label,
                                     selected = item.isSelected,
                                     onClick = { onFileClick(item.file) },
+                                    enabled = !isFileOperationInProgress,
                                     shape = RoundedCornerShape(14.dp)
                                 )
                             }
@@ -636,6 +652,7 @@ private fun FileTabsSection(
                             text = label,
                             selected = item.isSelected,
                             onClick = { onFileClick(item.file) },
+                            enabled = !isFileOperationInProgress,
                             shape = RoundedCornerShape(14.dp)
                         )
                     }

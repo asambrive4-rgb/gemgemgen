@@ -15,8 +15,7 @@ enum class GeminiAppControlBlockReason {
 
 enum class SelfAppControlBlockReason {
     AutomationRunning,
-    AlreadyInProgress,
-    AccessibilityDisabled
+    AlreadyInProgress
 }
 
 /**
@@ -218,25 +217,22 @@ object AutomationExecutionPolicy {
 
     /**
      * 자기 앱(GemGemGen) 종료 허용 여부를 판정합니다.
+     * 안드로이드 공식 Activity/Task 종료 API를 사용하므로 접근성 서비스 활성화가 필요하지 않습니다.
      */
     fun canCloseSelfApp(
-        isAccessibilityServiceEnabled: Boolean,
         isAutomationRunning: Boolean,
         isClosingInProgress: Boolean
     ): Boolean = selfAppBlockReason(
-        isAccessibilityServiceEnabled = isAccessibilityServiceEnabled,
         isAutomationRunning = isAutomationRunning,
         isClosingInProgress = isClosingInProgress
     ) == null
 
     fun selfAppBlockReason(
-        isAccessibilityServiceEnabled: Boolean,
         isAutomationRunning: Boolean,
         isClosingInProgress: Boolean
     ): SelfAppControlBlockReason? = when {
         isAutomationRunning -> SelfAppControlBlockReason.AutomationRunning
         isClosingInProgress -> SelfAppControlBlockReason.AlreadyInProgress
-        !isAccessibilityServiceEnabled -> SelfAppControlBlockReason.AccessibilityDisabled
         else -> null
     }
 
