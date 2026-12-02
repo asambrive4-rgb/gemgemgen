@@ -1,8 +1,9 @@
-// 역할: 실제 로컬 TCP 루프백 소켓을 통해 핑 스냅샷, 관찰 구독, detachOnDisconnect 실행, 실시간 반복 횟수 변경 및 중지 통신을 검증합니다.
+// 역할: 실제 로컬 TCP 루프백 소켓을 통해 핑 스냅샷, 관찰 구독, detachOnDisconnect 실행, 실시간 반복 횟수 변경, 중지, 메모리 정리 및 Gemini 계정 전환 통신을 검증합니다.
 package com.example.gemgemgen.pcsender
 
 import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.domain.AutomationTargetApp
+import com.example.gemgemgen.automation.domain.RemoteActionResult
 import com.example.gemgemgen.pcsender.infra.TcpReceiverTransportGateway
 import com.example.gemgemgen.remote.domain.RemoteAutomationRequest
 import com.example.gemgemgen.remote.protocol.RemoteAutomationProtocol
@@ -88,6 +89,28 @@ class TcpReceiverTransportIntegrationTest {
                                     )
                                 )
                             }
+                            is RemoteProtocolMessage.CleanMemoryRequest -> {
+                                val ok = msg.senderId == "pc-1"
+                                writer.println(
+                                    RemoteAutomationProtocol.encode(
+                                        RemoteProtocolMessage.CleanMemoryResult(
+                                            success = ok,
+                                            message = if (ok) "정리 완료" else "접근성 서비스가 꺼져 있습니다."
+                                        )
+                                    )
+                                )
+                            }
+                            is RemoteProtocolMessage.SwitchAccountRequest -> {
+                                val ok = msg.email == "user@gmail.com"
+                                writer.println(
+                                    RemoteAutomationProtocol.encode(
+                                        RemoteProtocolMessage.SwitchAccountResult(
+                                            success = ok,
+                                            message = if (ok) "'${msg.alias}' 전환 완료" else "계정을 찾지 못했습니다."
+                                        )
+                                    )
+                                )
+                            }
                             else -> Unit
                         }
                     }
@@ -136,6 +159,17 @@ class TcpReceiverTransportIntegrationTest {
                 }
             }
             assertTrue(receivedMessages.any { it is RemoteProtocolMessage.UpdateRepeatCountRequest && it.repeatCount == 7 })
+
+            assertEquals(RemoteActionResult.Success, gateway.cleanMemory("127.0.0.1", port, "pc-1"))
+            val cleanFail = gateway.cleanMemory("127.0.0.1", port, "pc-other")
+            assertTrue(cleanFail is RemoteActionResult.Failure && cleanFail.message.contains("접근성"))
+
+            assertEquals(
+                RemoteActionResult.Success,
+                gateway.switchGeminiAccount("127.0.0.1", port, "pc-1", "user@gmail.com", "본계정")
+            )
+            val switchFail = gateway.switchGeminiAccount("127.0.0.1", port, "pc-1", "missing@gmail.com", "없는계정")
+            assertTrue(switchFail is RemoteActionResult.Failure && switchFail.message.contains("찾지 못했습니다"))
         } finally {
             server.close()
             serverThread.join(1000)

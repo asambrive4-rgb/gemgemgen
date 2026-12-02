@@ -363,6 +363,7 @@ class RemoteAutomationReceiverService : Service() {
                         receiverName = compactDeviceName(),
                         onStateChange = { emitSessionState(session, it) }
                     )
+                    // execute()는 콜백 기반으로 즉시 반환되므로 activeSession 정리와 runStream 종료는 emitSessionState()가 담당합니다.
                 } catch (_: CancellationException) {
                     emitSessionState(session, AutomationRunState.Stopped)
                 } catch (error: Exception) {
@@ -372,13 +373,6 @@ class RemoteAutomationReceiverService : Service() {
                             error.message ?: "${compactDeviceName()}에서 자동화를 시작하지 못했습니다."
                         )
                     )
-                } finally {
-                    withContext(NonCancellable) {
-                        synchronized(sessionLock) {
-                            if (activeSession === session) activeSession = null
-                        }
-                        session.runStream.close()
-                    }
                 }
             }
             session.executionJob = job
@@ -399,7 +393,20 @@ class RemoteAutomationReceiverService : Service() {
         }
         try {
             while (true) {
-                val result = session.runStream.receiveCatching()
+                val result = withTimeoutOrNull(OBSERVER_HEARTBEAT_MS) {
+                    session.runStream.receiveCatching()
+                }
+                if (result == null) {
+                    if (!writeHeartbeat(writer)) {
+                        if (!session.detachOnDisconnect) {
+                            RemoteAutomationStateHub.update {
+                                it.copy(message = "송신 기기와의 연결이 끊겨 자동화를 중단했습니다.")
+                            }
+                        }
+                        break
+                    }
+                    continue
+                }
                 if (result.isClosed) break
                 val update = result.getOrNull() ?: break
                 if (!writeUpdate(writer, update)) {
@@ -531,6 +538,7 @@ class RemoteAutomationReceiverService : Service() {
             synchronized(sessionLock) {
                 if (activeSession === session) activeSession = null
             }
+            session.runStream.close()
         }
     }
 
@@ -752,6 +760,11 @@ class RemoteAutomationReceiverService : Service() {
         update: RemoteProtocolMessage.StateUpdate
     ): Boolean {
         writer.println(RemoteAutomationProtocol.encode(update))
+        return !writer.checkError()
+    }
+
+    private fun writeHeartbeat(writer: PrintWriter): Boolean {
+        writer.println(RemoteAutomationProtocol.encode(buildPingResult()))
         return !writer.checkError()
     }
 

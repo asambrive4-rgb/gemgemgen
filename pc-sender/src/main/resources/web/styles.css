@@ -217,9 +217,14 @@ button, input, textarea {
 }
 
 .main-stack {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.prompt-card {
+  flex: 1;
 }
 
 .clean-card {
@@ -562,11 +567,14 @@ button:disabled {
 
 .prompt-editor-wrap {
   width: 100%;
+  flex: 1;
+  display: flex;
 }
 
 .inset-textarea {
   width: 100%;
-  min-height: 164px;
+  flex: 1;
+  min-height: clamp(260px, 38vh, 480px);
   resize: vertical;
   border: 1.5px solid transparent;
   border-radius: 14px;
@@ -773,6 +781,441 @@ button:disabled {
   to { transform: rotate(360deg); }
 }
 
+.quick-tools-card {
+  gap: 8px;
+  padding: 12px 14px;
+}
+
+.quick-tools-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.quick-tool-btn {
+  border: 0;
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  transition: background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+.quick-tool-btn.neutral {
+  background: var(--inset);
+  color: var(--text-primary);
+}
+
+.quick-tool-btn.neutral:hover:not(:disabled) {
+  background: var(--inset-hover);
+}
+
+.quick-tool-btn.scheduled,
+.quick-tool-btn.soft {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.tool-badge {
+  background: var(--card);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.maintenance-status-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 2px 2px 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.status-dot.scheduled { background: var(--primary); }
+
+.maintenance-status-text {
+  color: var(--text-secondary);
+  font-weight: 600;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.maintenance-status-text.error { color: var(--error); }
+.maintenance-status-text.success { color: var(--accent); }
+.maintenance-status-text.running,
+.maintenance-status-text.scheduled { color: var(--primary); }
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  z-index: 60;
+}
+
+.modal-sheet {
+  width: 100%;
+  max-width: 560px;
+  max-height: calc(100vh - 28px);
+  background: var(--card);
+  border-radius: 24px;
+  padding: 18px;
+  box-shadow: var(--shadow-dock);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.modal-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  flex: 1;
+}
+
+.modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.modal-title-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.modal-subtitle {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.modal-close-btn {
+  border: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  background: var(--inset);
+  color: var(--text-primary);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.modal-close-btn:hover {
+  background: var(--inset-hover);
+}
+
+.accounts-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.accounts-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.accounts-toolbar .primary-chip-btn,
+.accounts-toolbar .neutral-chip-btn {
+  height: 36px;
+  padding: 0 12px;
+}
+
+.import-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.inline-feedback {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.inline-feedback.success { color: var(--accent); }
+.inline-feedback.error { color: var(--error); }
+
+.modal-status-banner {
+  border-radius: 12px;
+  padding: 9px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.modal-status-banner.info {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.modal-status-banner.success {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.modal-status-banner.warning {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.modal-status-banner.error {
+  background: var(--error-soft);
+  color: var(--error);
+}
+
+.pill-track.full-width {
+  display: flex;
+  width: 100%;
+}
+
+.pill-track.full-width .segment-pill {
+  flex: 1;
+}
+
+.accounts-inset-bed {
+  background: var(--inset);
+  border-radius: 16px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  min-height: 180px;
+  max-height: 46vh;
+}
+
+.accounts-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 4px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.accounts-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-primary);
+}
+
+.accounts-section-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--primary);
+}
+
+.accounts-section-dot.exhausted {
+  background: var(--error);
+}
+
+.account-card {
+  background: var(--card);
+  border: 1.5px solid transparent;
+  border-radius: 16px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: var(--shadow-card);
+}
+
+.account-card.active {
+  border-color: var(--accent);
+}
+
+.account-card.exhausted {
+  opacity: 0.78;
+}
+
+.account-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.account-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.account-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.account-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.account-email {
+  font-size: 12px;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.account-pill {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.account-pill.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.account-pill.exhausted {
+  background: var(--error-soft);
+  color: var(--error);
+}
+
+.account-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.account-action-btn {
+  border: 0;
+  min-height: 36px;
+  padding: 0 11px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--inset);
+  color: var(--text-secondary);
+  transition: background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+.account-action-btn:hover:not(:disabled) {
+  background: var(--inset-hover);
+  color: var(--text-primary);
+}
+
+.account-action-btn.switch {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.account-action-btn.switch:hover:not(:disabled) {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.account-action-btn.danger:hover:not(:disabled),
+.account-action-btn.danger-solid {
+  background: var(--error-soft);
+  color: var(--error);
+}
+
+.account-confirm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--error-soft);
+  color: var(--error);
+  border-radius: 11px;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.account-confirm-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.account-form {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.form-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.form-input {
+  flex: none;
+  width: 100%;
+  height: 40px;
+  background: var(--inset);
+}
+
+.form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.form-action-btn {
+  height: 40px;
+  padding: 0 18px;
+  font-size: 13px;
+}
+
 @media (max-width: 420px) {
   .app-shell {
     padding: 10px 10px 136px;
@@ -786,5 +1229,14 @@ button:disabled {
   .floating-dock {
     width: calc(100% - 20px);
     bottom: 10px;
+  }
+
+  .modal-backdrop {
+    padding: 10px;
+  }
+
+  .modal-sheet {
+    padding: 14px;
+    border-radius: 20px;
   }
 }

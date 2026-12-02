@@ -1,4 +1,4 @@
-// 역할: PC 송신기 상태 스냅샷, 수신 기기 목록 모델, 알림, UI 설정 및 로컬 영속 상태 모델을 정의합니다.
+// 역할: PC 송신기 상태 스냅샷, 수신 기기 목록, 원격 유지보수 상태, 알림, UI 설정 및 로컬 영속 상태(Gemini 계정 목록 포함) 모델을 정의합니다.
 package com.example.gemgemgen.pcsender.domain
 
 import com.example.gemgemgen.automation.domain.AutomationTargetApp
@@ -86,6 +86,35 @@ data class RunStateDto(
 )
 
 @Serializable
+enum class MaintenanceOperation {
+    NONE,
+    CLEAN_MEMORY,
+    SWITCH_ACCOUNT
+}
+
+@Serializable
+enum class MaintenanceOutcome {
+    IDLE,
+    RUNNING,
+    SCHEDULED,
+    SUCCESS,
+    FAILURE
+}
+
+@Serializable
+data class MaintenanceStateDto(
+    val operation: MaintenanceOperation = MaintenanceOperation.NONE,
+    val outcome: MaintenanceOutcome = MaintenanceOutcome.IDLE,
+    val isBusy: Boolean = false,
+    val isMemoryCleanupScheduled: Boolean = false,
+    val targetDeviceId: String? = null,
+    val targetAccountId: String? = null,
+    val targetAccountLabel: String = "",
+    val message: String = "",
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
 data class PcSenderSnapshot(
     val devices: List<ReceiverDevice> = emptyList(),
     val selectedDeviceId: String? = null,
@@ -99,7 +128,10 @@ data class PcSenderSnapshot(
     val notice: SenderNotice? = null,
     val isRefreshing: Boolean = false,
     val preferences: UiPreferences = UiPreferences(),
-    val metadata: SharedUiMetadata = SharedUiMetadata()
+    val metadata: SharedUiMetadata = SharedUiMetadata(),
+    val maintenance: MaintenanceStateDto = MaintenanceStateDto(),
+    val geminiAccounts: List<PcGeminiAccount> = emptyList(),
+    val activeGeminiAccountId: String? = null
 )
 
 @Serializable
@@ -118,5 +150,8 @@ data class PersistedPcState(
     val senderId: String = "",
     val lastSelectedDeviceId: String? = null,
     val savedDevices: List<SavedDeviceRecord> = emptyList(),
-    val preferences: UiPreferences = UiPreferences()
+    val preferences: UiPreferences = UiPreferences(),
+    val geminiAccounts: List<PcGeminiAccount> = emptyList(),
+    val activeGeminiAccountIdByDevice: Map<String, String> = emptyMap(),
+    val lastActiveGeminiAccountId: String? = null
 )

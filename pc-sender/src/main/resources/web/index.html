@@ -79,7 +79,7 @@
         <div id="device-list" class="device-list" role="radiogroup" aria-label="수신 기기 목록"></div>
       </section>
 
-      <section class="clean-card" aria-labelledby="prompt-heading">
+      <section class="clean-card prompt-card" aria-labelledby="prompt-heading">
         <div class="card-header prompt-header">
           <h2 id="prompt-heading" class="card-title">프롬프트 작성</h2>
           <div class="prompt-header-meta">
@@ -97,7 +97,7 @@
           <textarea
             id="prompt-input"
             class="inset-textarea"
-            rows="6"
+            rows="12"
             placeholder="수신 기기에 보낼 프롬프트를 입력하세요. (Ctrl+Enter로 바로 시작)"
           ></textarea>
         </div>
@@ -106,6 +106,26 @@
           <span><kbd>Ctrl</kbd>+<kbd>Enter</kbd> 시작</span>
           <span><kbd>Esc</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd> 중지</span>
           <span><kbd>Alt</kbd>+<kbd>↑</kbd><kbd>↓</kbd> 반복 횟수</span>
+        </div>
+      </section>
+
+      <section class="clean-card quick-tools-card" aria-label="원격 유지보수">
+        <div class="quick-tools-row">
+          <button id="clean-memory-btn" type="button" class="quick-tool-btn neutral" disabled>
+            <span id="clean-memory-spinner" class="btn-spinner hidden" aria-hidden="true"></span>
+            <span id="clean-memory-label">메모리 정리</span>
+          </button>
+
+          <button id="open-accounts-btn" type="button" class="quick-tool-btn neutral">
+            <span id="switch-account-spinner" class="btn-spinner hidden" aria-hidden="true"></span>
+            <span id="open-accounts-label">계정 전환</span>
+            <span id="active-account-badge" class="tool-badge hidden"></span>
+          </button>
+        </div>
+
+        <div id="maintenance-status-row" class="maintenance-status-row hidden" role="status">
+          <span id="maintenance-status-dot" class="status-dot idle" aria-hidden="true"></span>
+          <span id="maintenance-status-text" class="maintenance-status-text"></span>
         </div>
       </section>
     </main>
@@ -140,6 +160,121 @@
         <span id="dock-status-text" class="dock-status-text">수신 기기를 선택하면 시작할 수 있습니다.</span>
       </div>
     </footer>
+  </div>
+
+  <div
+    id="accounts-modal"
+    class="modal-backdrop hidden"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="accounts-modal-title"
+  >
+    <div class="modal-sheet">
+      <div id="accounts-list-view" class="modal-stage">
+        <div class="modal-header">
+          <div class="modal-title-col">
+            <h2 id="accounts-modal-title" class="card-title">Gemini 계정 관리</h2>
+            <p id="accounts-device-hint" class="modal-subtitle">수신 기기를 연결하면 원격 전환할 수 있습니다.</p>
+          </div>
+          <button id="accounts-close-btn" type="button" class="modal-close-btn" aria-label="창 닫기">×</button>
+        </div>
+
+        <div class="accounts-toolbar">
+          <button id="open-add-account-btn" type="button" class="primary-chip-btn">+ 계정 추가</button>
+          <div class="accounts-toolbar-right">
+            <button id="export-accounts-btn" type="button" class="neutral-chip-btn">내보내기</button>
+            <button id="toggle-import-btn" type="button" class="neutral-chip-btn" aria-expanded="false">가져오기</button>
+          </div>
+        </div>
+
+        <div id="accounts-import-panel" class="manual-drawer hidden">
+          <div class="import-mode-row">
+            <div id="import-mode-group" class="pill-track" role="radiogroup" aria-label="가져오기 방식">
+              <button type="button" class="segment-pill active" data-import-mode="MERGE" role="radio" aria-checked="true">
+                기존 목록에 병합
+              </button>
+              <button type="button" class="segment-pill" data-import-mode="REPLACE" role="radio" aria-checked="false">
+                전체 덮어쓰기
+              </button>
+            </div>
+            <button id="choose-import-file-btn" type="button" class="soft-chip-btn">JSON 파일 선택</button>
+            <input id="accounts-import-file" type="file" accept=".json,application/json" class="hidden">
+          </div>
+          <p class="helper-hint">내보낸 JSON 파일을 선택하면 즉시 검증 후 안전하게 반영합니다.</p>
+          <p id="accounts-import-feedback" class="inline-feedback hidden"></p>
+        </div>
+
+        <div id="accounts-modal-status" class="modal-status-banner hidden" role="status"></div>
+
+        <div id="account-group-tabs" class="pill-track full-width" role="tablist" aria-label="계정 그룹">
+          <button id="tab-group-main" type="button" class="segment-pill active" data-group="MAIN" role="tab" aria-selected="true">
+            메인 (0)
+          </button>
+          <button id="tab-group-sub" type="button" class="segment-pill" data-group="SUB" role="tab" aria-selected="false">
+            서브 (0)
+          </button>
+        </div>
+
+        <div id="accounts-list-container" class="accounts-inset-bed"></div>
+      </div>
+
+      <div id="accounts-form-view" class="modal-stage hidden">
+        <div class="modal-header">
+          <div class="modal-title-col">
+            <h2 id="account-form-title" class="card-title">계정 추가</h2>
+            <p class="modal-subtitle">PC에 로컬 저장되며 JSON으로 백업할 수 있습니다.</p>
+          </div>
+          <button id="account-form-back-btn" type="button" class="neutral-chip-btn">← 목록</button>
+        </div>
+
+        <form id="account-form" class="account-form" novalidate>
+          <div class="form-field">
+            <span class="form-label">그룹 분류</span>
+            <div id="form-group-selector" class="pill-track" role="radiogroup" aria-label="계정 그룹 선택">
+              <button type="button" class="segment-pill active" data-form-group="MAIN" role="radio" aria-checked="true">
+                메인
+              </button>
+              <button type="button" class="segment-pill" data-form-group="SUB" role="radio" aria-checked="false">
+                서브
+              </button>
+            </div>
+          </div>
+
+          <label class="form-field" for="account-alias-input">
+            <span class="form-label">별칭</span>
+            <input
+              id="account-alias-input"
+              type="text"
+              class="inset-input form-input"
+              maxlength="60"
+              placeholder="예: 개인 본계정, 작업용 1"
+              autocomplete="off"
+            >
+          </label>
+
+          <label class="form-field" for="account-email-input">
+            <span class="form-label">Google 이메일</span>
+            <input
+              id="account-email-input"
+              type="email"
+              class="inset-input form-input"
+              maxlength="120"
+              placeholder="예: example@gmail.com"
+              autocomplete="off"
+              spellcheck="false"
+            >
+          </label>
+
+          <p class="helper-hint">수신 기기 Gemini 앱에 로그인된 Google 이메일을 입력하면 가장 정확하게 전환됩니다.</p>
+          <p id="account-form-error" class="inline-error hidden"></p>
+
+          <div class="form-actions">
+            <button id="account-form-cancel-btn" type="button" class="neutral-chip-btn form-action-btn">취소</button>
+            <button id="account-form-submit-btn" type="submit" class="primary-chip-btn form-action-btn">저장</button>
+          </div>
+        </form>
+      </div>
+    </div>
   </div>
 
   <script src="/app.js"></script>

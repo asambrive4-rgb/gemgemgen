@@ -63,7 +63,7 @@ interface ReceiverTransportGateway {
         repeatCount: Int
     ): Result<Unit>
 
-    // 2단계(원격 유지보수) 확장을 위한 사전 예약 포트
+    // 원격 유지보수 (수신 기기 메모리 정리 · Gemini 계정 전환)
     suspend fun cleanMemory(
         host: String,
         port: Int,

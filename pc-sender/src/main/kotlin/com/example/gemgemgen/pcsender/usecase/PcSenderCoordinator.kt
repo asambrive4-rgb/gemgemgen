@@ -1,4 +1,4 @@
-// 역할: PC 송신기의 기기 탐색·선택·전환, 수동 주소 연결, 지속 관찰 구독(새로고침 복구·선점 감지), 자동화 시작·중지·실시간 횟수 변경 및 로컬 설정 저장을 조율합니다.
+// 역할: PC 송신기의 기기 탐색·선택·전환, 수동 주소 연결, 지속 관찰 구독, 자동화 제어, 원격 메모리 정리(예약 포함), 원격 Gemini 계정 전환, PC 계정 목록 저장 및 JSON 내보내기·가져오기를 조율합니다.
 package com.example.gemgemgen.pcsender.usecase
 
 import com.example.gemgemgen.automation.domain.AutomationRunState
@@ -7,11 +7,19 @@ import com.example.gemgemgen.automation.domain.RemoteActionResult
 import com.example.gemgemgen.automation.domain.RepeatCountParser
 import com.example.gemgemgen.automation.domain.isTerminal
 import com.example.gemgemgen.core.SharedDefaults
+import com.example.gemgemgen.pcsender.domain.AccountImportMode
+import com.example.gemgemgen.pcsender.domain.AccountImportParseResult
 import com.example.gemgemgen.pcsender.domain.DeviceConnectionStatus
 import com.example.gemgemgen.pcsender.domain.DeviceSource
+import com.example.gemgemgen.pcsender.domain.MaintenanceOperation
+import com.example.gemgemgen.pcsender.domain.MaintenanceOutcome
+import com.example.gemgemgen.pcsender.domain.MaintenanceStateDto
 import com.example.gemgemgen.pcsender.domain.ManualAddressParseResult
 import com.example.gemgemgen.pcsender.domain.ManualAddressParser
 import com.example.gemgemgen.pcsender.domain.NoticeKind
+import com.example.gemgemgen.pcsender.domain.PcGeminiAccount
+import com.example.gemgemgen.pcsender.domain.PcGeminiAccountGroup
+import com.example.gemgemgen.pcsender.domain.PcGeminiAccountPolicy
 import com.example.gemgemgen.pcsender.domain.PersistedPcState
 import com.example.gemgemgen.pcsender.domain.PcSenderSnapshot
 import com.example.gemgemgen.pcsender.domain.ReceiverDevice
@@ -65,6 +73,7 @@ class PcSenderCoordinator(
     private var started = false
     private val devices = LinkedHashMap<String, ReceiverDevice>()
     private val terminalRequestIds = LinkedHashSet<String>()
+    private val accountBook = PcGeminiAccountBook()
 
     suspend fun start() {
         val initialSavedDevices: List<ReceiverDevice>
@@ -87,6 +96,12 @@ class PcSenderCoordinator(
                     lastSeenMs = saved.lastSeenMs
                 )
             }
+            accountBook.restore(
+                savedAccounts = persisted.geminiAccounts,
+                savedActiveByDevice = persisted.activeGeminiAccountIdByDevice,
+                savedLastActiveId = persisted.lastActiveGeminiAccountId
+            )
+
             initialSavedDevices = devices.values.toList()
             _snapshot.value = PcSenderSnapshot(
                 devices = sortedDevicesLocked(),
@@ -97,7 +112,9 @@ class PcSenderCoordinator(
                 } else {
                     "저장된 수신 기기의 연결 상태를 확인하는 중입니다..."
                 },
-                preferences = persisted.preferences
+                preferences = persisted.preferences,
+                geminiAccounts = accountBook.allAccounts(),
+                activeGeminiAccountId = accountBook.resolveActiveAccountId(null)
             )
             persistLocked()
         }
@@ -151,7 +168,14 @@ class PcSenderCoordinator(
                     else -> device
                 }
             }
-            _snapshot.value = _snapshot.value.copy(
+            val snap = _snapshot.value
+            val isSameDevice = snap.selectedDeviceId == deviceId
+            val nextMaintenance = when {
+                isSameDevice -> snap.maintenance
+                snap.maintenance.isBusy -> snap.maintenance
+                else -> MaintenanceStateDto()
+            }
+            _snapshot.value = snap.copy(
                 devices = sortedDevicesLocked(),
                 selectedDeviceId = deviceId,
                 connectionStatus = DeviceConnectionStatus.CONNECTING,
@@ -160,7 +184,9 @@ class PcSenderCoordinator(
                 automationState = RunStateDto(),
                 activeTargetApp = null,
                 activeRepeatCount = null,
-                activeFlowImageCount = null
+                activeFlowImageCount = null,
+                maintenance = nextMaintenance,
+                activeGeminiAccountId = accountBook.resolveActiveAccountId(deviceId)
             )
             persistLocked()
             true
@@ -218,11 +244,18 @@ class PcSenderCoordinator(
         stateMutex.withLock {
             val target = devices.remove(deviceId)
                 ?: return RemoteActionResult.Failure("목록에 없는 기기입니다.")
+            accountBook.removeDeviceMapping(deviceId)
             if (_snapshot.value.selectedDeviceId == deviceId) {
                 shouldCancelObserver = true
                 lastSelectedDeviceId = null
                 lastStartedRequestId = null
-                _snapshot.value = _snapshot.value.copy(
+                val snap = _snapshot.value
+                val nextMaintenance = if (snap.maintenance.isBusy && snap.maintenance.targetDeviceId != deviceId) {
+                    snap.maintenance
+                } else {
+                    MaintenanceStateDto()
+                }
+                _snapshot.value = snap.copy(
                     selectedDeviceId = null,
                     connectionStatus = DeviceConnectionStatus.OFFLINE,
                     connectionMessage = "${target.displayName} 목록에서 제거됨",
@@ -230,7 +263,9 @@ class PcSenderCoordinator(
                     automationState = RunStateDto(),
                     activeTargetApp = null,
                     activeRepeatCount = null,
-                    activeFlowImageCount = null
+                    activeFlowImageCount = null,
+                    maintenance = nextMaintenance,
+                    activeGeminiAccountId = accountBook.resolveActiveAccountId(null)
                 )
             }
             _snapshot.value = _snapshot.value.copy(devices = sortedDevicesLocked())
@@ -265,6 +300,9 @@ class PcSenderCoordinator(
             if (snap.connectionStatus != DeviceConnectionStatus.CONNECTED) {
                 return RemoteActionResult.Failure("${targetDevice.displayName}에 연결되지 않았습니다. 연결 상태를 확인해주세요.")
             }
+            if (snap.maintenance.isBusy) {
+                return RemoteActionResult.Failure("원격 유지보수 작업이 끝난 뒤 자동화를 시작해주세요.")
+            }
 
             val reqId = idGenerator()
             lastStartedRequestId = reqId
@@ -273,6 +311,11 @@ class PcSenderCoordinator(
                 repeatCountText = normalizedRepeat.toString(),
                 flowImageCount = safeFlowCount
             )
+            val clearedMaintenance = if (snap.maintenance.isMemoryCleanupScheduled) {
+                MaintenanceStateDto()
+            } else {
+                snap.maintenance
+            }
             _snapshot.value = snap.copy(
                 activeRequestId = reqId,
                 automationState = RunStateDto(
@@ -283,7 +326,8 @@ class PcSenderCoordinator(
                 activeTargetApp = targetApp.storageValue,
                 activeRepeatCount = normalizedRepeat,
                 activeFlowImageCount = safeFlowCount,
-                preferences = updatedPrefs
+                preferences = updatedPrefs,
+                maintenance = clearedMaintenance
             )
             persistLocked()
             Triple(targetDevice, senderId, reqId)
@@ -393,6 +437,296 @@ class PcSenderCoordinator(
         stateMutex.withLock {
             _snapshot.value = _snapshot.value.copy(notice = null)
         }
+    }
+
+    suspend fun requestCleanMemory(): RemoteActionResult {
+        val dispatchTarget = stateMutex.withLock {
+            val snap = _snapshot.value
+            val selectedId = snap.selectedDeviceId
+                ?: return RemoteActionResult.Failure("연결된 수신 기기가 없습니다. 수신 기기를 먼저 선택·연결해주세요.")
+            val device = devices[selectedId]
+                ?: return RemoteActionResult.Failure("선택한 수신 기기를 찾을 수 없습니다.")
+            if (snap.connectionStatus != DeviceConnectionStatus.CONNECTED) {
+                return RemoteActionResult.Failure("${device.displayName}에 연결되지 않았습니다. 연결 상태를 확인해주세요.")
+            }
+            if (snap.maintenance.isBusy) {
+                val busyMsg = if (snap.maintenance.operation == MaintenanceOperation.CLEAN_MEMORY) {
+                    "메모리 정리가 이미 진행 중입니다."
+                } else {
+                    "계정 전환이 진행 중입니다. 완료 후 다시 시도해주세요."
+                }
+                return RemoteActionResult.Failure(busyMsg)
+            }
+
+            if (snap.automationState.kind == "running") {
+                val nextScheduled = !snap.maintenance.isMemoryCleanupScheduled
+                _snapshot.value = snap.copy(
+                    maintenance = MaintenanceStateDto(
+                        operation = MaintenanceOperation.CLEAN_MEMORY,
+                        outcome = if (nextScheduled) MaintenanceOutcome.SCHEDULED else MaintenanceOutcome.IDLE,
+                        isBusy = false,
+                        isMemoryCleanupScheduled = nextScheduled,
+                        targetDeviceId = device.id,
+                        message = if (nextScheduled) {
+                            "자동화가 끝나면 ${device.displayName} 메모리를 자동 정리합니다."
+                        } else {
+                            "메모리 정리 예약을 취소했습니다."
+                        },
+                        updatedAtMs = clock()
+                    )
+                )
+                return RemoteActionResult.Success
+            }
+
+            _snapshot.value = snap.copy(
+                maintenance = MaintenanceStateDto(
+                    operation = MaintenanceOperation.CLEAN_MEMORY,
+                    outcome = MaintenanceOutcome.RUNNING,
+                    isBusy = true,
+                    isMemoryCleanupScheduled = false,
+                    targetDeviceId = device.id,
+                    message = "${device.displayName} 메모리 정리 중...",
+                    updatedAtMs = clock()
+                )
+            )
+            device to senderId
+        }
+
+        val (device, currentSenderId) = dispatchTarget
+        scope.launch {
+            runCleanMemory(device, currentSenderId)
+        }
+        return RemoteActionResult.Success
+    }
+
+    suspend fun requestSwitchGeminiAccount(accountId: String): RemoteActionResult {
+        val dispatchTarget = stateMutex.withLock {
+            val account = accountBook.findById(accountId)
+                ?: return RemoteActionResult.Failure("전환할 Gemini 계정을 찾을 수 없습니다.")
+            val snap = _snapshot.value
+            val selectedId = snap.selectedDeviceId
+                ?: return RemoteActionResult.Failure("연결된 수신 기기가 없습니다. 수신 기기를 먼저 선택·연결해주세요.")
+            val device = devices[selectedId]
+                ?: return RemoteActionResult.Failure("선택한 수신 기기를 찾을 수 없습니다.")
+            if (snap.connectionStatus != DeviceConnectionStatus.CONNECTED) {
+                return RemoteActionResult.Failure("${device.displayName}에 연결되지 않았습니다. 연결 상태를 확인해주세요.")
+            }
+            if (snap.automationState.kind == "running") {
+                return RemoteActionResult.Failure("자동화가 실행 중입니다. 자동화를 중지하거나 끝난 뒤 계정 전환을 시도해주세요.")
+            }
+            if (snap.maintenance.isBusy) {
+                val busyMsg = if (snap.maintenance.operation == MaintenanceOperation.SWITCH_ACCOUNT) {
+                    "계정 전환이 이미 진행 중입니다."
+                } else {
+                    "메모리 정리가 진행 중입니다. 완료 후 다시 시도해주세요."
+                }
+                return RemoteActionResult.Failure(busyMsg)
+            }
+
+            _snapshot.value = snap.copy(
+                maintenance = MaintenanceStateDto(
+                    operation = MaintenanceOperation.SWITCH_ACCOUNT,
+                    outcome = MaintenanceOutcome.RUNNING,
+                    isBusy = true,
+                    isMemoryCleanupScheduled = false,
+                    targetDeviceId = device.id,
+                    targetAccountId = account.id,
+                    targetAccountLabel = account.displayLabel,
+                    message = "${device.displayName} Gemini 계정을 '${account.displayLabel}'(으)로 전환 중...",
+                    updatedAtMs = clock()
+                )
+            )
+            Triple(device, senderId, account)
+        }
+
+        val (device, currentSenderId, account) = dispatchTarget
+        scope.launch {
+            runSwitchGeminiAccount(device, currentSenderId, account)
+        }
+        return RemoteActionResult.Success
+    }
+
+    suspend fun addGeminiAccount(
+        alias: String,
+        email: String,
+        group: PcGeminiAccountGroup
+    ): RemoteActionResult = stateMutex.withLock {
+        accountBook.add(alias, email, group, clock(), idGenerator).also {
+            if (it is RemoteActionResult.Success) publishAccountsLocked()
+        }
+    }
+
+    suspend fun updateGeminiAccount(
+        accountId: String,
+        alias: String,
+        email: String,
+        group: PcGeminiAccountGroup
+    ): RemoteActionResult = stateMutex.withLock {
+        accountBook.update(accountId, alias, email, group).also {
+            if (it is RemoteActionResult.Success) publishAccountsLocked()
+        }
+    }
+
+    suspend fun removeGeminiAccount(accountId: String): RemoteActionResult = stateMutex.withLock {
+        accountBook.remove(accountId).also {
+            if (it is RemoteActionResult.Success) publishAccountsLocked()
+        }
+    }
+
+    suspend fun toggleGeminiAccountExhausted(
+        accountId: String,
+        isExhausted: Boolean
+    ): RemoteActionResult = stateMutex.withLock {
+        accountBook.toggleExhausted(accountId, isExhausted).also {
+            if (it is RemoteActionResult.Success) publishAccountsLocked()
+        }
+    }
+
+    suspend fun moveGeminiAccountGroup(
+        accountId: String,
+        group: PcGeminiAccountGroup
+    ): RemoteActionResult = stateMutex.withLock {
+        accountBook.moveGroup(accountId, group).also {
+            if (it is RemoteActionResult.Success) publishAccountsLocked()
+        }
+    }
+
+    suspend fun exportGeminiAccountsJson(): String = stateMutex.withLock {
+        accountBook.exportJson(clock())
+    }
+
+    suspend fun importGeminiAccountsJson(
+        rawJson: String,
+        mode: AccountImportMode
+    ): Pair<Boolean, String> {
+        val parsed = when (val result = PcGeminiAccountPolicy.parseImportJson(rawJson)) {
+            is AccountImportParseResult.Failure -> return false to result.message
+            is AccountImportParseResult.Success -> result.accounts
+        }
+        stateMutex.withLock {
+            val outcome = accountBook.applyImport(
+                imported = parsed,
+                mode = mode,
+                nowMs = clock(),
+                idGenerator = idGenerator
+            )
+            publishAccountsLocked()
+            val message = when (mode) {
+                AccountImportMode.REPLACE ->
+                    "계정 목록을 덮어썼습니다. (총 ${outcome.totalCount}개)"
+                AccountImportMode.MERGE ->
+                    "계정 목록을 병합했습니다. (추가 ${outcome.addedCount}개 · 갱신 ${outcome.updatedCount}개 · 총 ${outcome.totalCount}개)"
+            }
+            return true to message
+        }
+    }
+
+    private suspend fun runCleanMemory(device: ReceiverDevice, currentSenderId: String) {
+        val result = transport.cleanMemory(
+            host = device.host,
+            port = device.port,
+            senderId = currentSenderId
+        )
+        stateMutex.withLock {
+            val snap = _snapshot.value
+            if (snap.selectedDeviceId != device.id && snap.selectedDeviceId != null) {
+                if (snap.maintenance.targetDeviceId == device.id && snap.maintenance.isBusy) {
+                    _snapshot.value = snap.copy(maintenance = MaintenanceStateDto())
+                }
+                return
+            }
+            val nextMaintenance = when (result) {
+                RemoteActionResult.Success -> MaintenanceStateDto(
+                    operation = MaintenanceOperation.CLEAN_MEMORY,
+                    outcome = MaintenanceOutcome.SUCCESS,
+                    isBusy = false,
+                    isMemoryCleanupScheduled = false,
+                    targetDeviceId = device.id,
+                    message = "${device.displayName} 메모리를 정리했습니다.",
+                    updatedAtMs = clock()
+                )
+                is RemoteActionResult.Failure -> MaintenanceStateDto(
+                    operation = MaintenanceOperation.CLEAN_MEMORY,
+                    outcome = MaintenanceOutcome.FAILURE,
+                    isBusy = false,
+                    isMemoryCleanupScheduled = false,
+                    targetDeviceId = device.id,
+                    message = result.message,
+                    updatedAtMs = clock()
+                )
+            }
+            _snapshot.value = snap.copy(maintenance = nextMaintenance)
+        }
+    }
+
+    private suspend fun runSwitchGeminiAccount(
+        device: ReceiverDevice,
+        currentSenderId: String,
+        account: PcGeminiAccount
+    ) {
+        val result = transport.switchGeminiAccount(
+            host = device.host,
+            port = device.port,
+            senderId = currentSenderId,
+            email = account.email,
+            alias = account.displayLabel
+        )
+        stateMutex.withLock {
+            if (result is RemoteActionResult.Success && accountBook.recordActiveForDevice(device.id, account.id)) {
+                persistLocked()
+            }
+            val snap = _snapshot.value
+            val nextActiveId = accountBook.resolveActiveAccountId(snap.selectedDeviceId)
+            if (snap.selectedDeviceId != device.id && snap.selectedDeviceId != null) {
+                val nextMaintenance = if (snap.maintenance.targetDeviceId == device.id && snap.maintenance.isBusy) {
+                    MaintenanceStateDto()
+                } else {
+                    snap.maintenance
+                }
+                _snapshot.value = snap.copy(
+                    maintenance = nextMaintenance,
+                    activeGeminiAccountId = nextActiveId
+                )
+                return
+            }
+            val nextMaintenance = when (result) {
+                RemoteActionResult.Success -> MaintenanceStateDto(
+                    operation = MaintenanceOperation.SWITCH_ACCOUNT,
+                    outcome = MaintenanceOutcome.SUCCESS,
+                    isBusy = false,
+                    isMemoryCleanupScheduled = false,
+                    targetDeviceId = device.id,
+                    targetAccountId = account.id,
+                    targetAccountLabel = account.displayLabel,
+                    message = "${device.displayName} Gemini 계정을 '${account.displayLabel}'(으)로 전환했습니다. (수신 기기 Gemini 화면에서 확인)",
+                    updatedAtMs = clock()
+                )
+                is RemoteActionResult.Failure -> MaintenanceStateDto(
+                    operation = MaintenanceOperation.SWITCH_ACCOUNT,
+                    outcome = MaintenanceOutcome.FAILURE,
+                    isBusy = false,
+                    isMemoryCleanupScheduled = false,
+                    targetDeviceId = device.id,
+                    targetAccountId = account.id,
+                    targetAccountLabel = account.displayLabel,
+                    message = result.message,
+                    updatedAtMs = clock()
+                )
+            }
+            _snapshot.value = snap.copy(
+                maintenance = nextMaintenance,
+                activeGeminiAccountId = nextActiveId
+            )
+        }
+    }
+
+    private fun publishAccountsLocked() {
+        val snap = _snapshot.value
+        _snapshot.value = snap.copy(
+            geminiAccounts = accountBook.allAccounts(),
+            activeGeminiAccountId = accountBook.resolveActiveAccountId(snap.selectedDeviceId)
+        )
+        persistLocked()
     }
 
     private suspend fun probeSavedDevices(targets: List<ReceiverDevice>) {
@@ -584,18 +918,20 @@ class PcSenderCoordinator(
         generation: Long,
         ping: RemoteProtocolMessage.PingResult
     ) {
+        var scheduledCleanupTarget: Pair<ReceiverDevice, String>? = null
         stateMutex.withLock {
             if (_snapshot.value.selectedDeviceId != deviceId || observerGeneration != generation) return
             val existing = devices[deviceId] ?: return
             val displayName = formatCompactRemoteDeviceName(ping.deviceName, fallback = existing.displayName)
             val isRunning = ping.activeState is AutomationRunState.Running
-            devices[deviceId] = existing.copy(
+            val updatedDevice = existing.copy(
                 rawName = ping.deviceName.ifBlank { existing.rawName },
                 displayName = displayName,
                 status = DeviceConnectionStatus.CONNECTED,
                 isRunning = isRunning,
                 lastSeenMs = clock()
             )
+            devices[deviceId] = updatedDevice
             var notice = _snapshot.value.notice
             val activeReq = ping.activeRequestId
             if (isRunning &&
@@ -615,6 +951,19 @@ class PcSenderCoordinator(
             val shouldPreserveTerminal = !isRunning &&
                 currentSnap.automationState.kind in listOf("success", "stopped", "failure") &&
                 currentSnap.activeRequestId == null
+            var nextMaintenance = currentSnap.maintenance
+            if (!isRunning &&
+                currentSnap.maintenance.isMemoryCleanupScheduled &&
+                currentSnap.maintenance.targetDeviceId == deviceId
+            ) {
+                val outcome = resolveScheduledCleanupOnTerminalLocked(
+                    device = updatedDevice,
+                    terminalState = ping.activeState,
+                    preempted = false
+                )
+                nextMaintenance = outcome.first
+                scheduledCleanupTarget = outcome.second
+            }
             _snapshot.value = currentSnap.copy(
                 devices = sortedDevicesLocked(),
                 connectionStatus = DeviceConnectionStatus.CONNECTED,
@@ -624,8 +973,12 @@ class PcSenderCoordinator(
                 activeTargetApp = if (isRunning) ping.activeTargetApp?.storageValue else null,
                 activeRepeatCount = if (isRunning) ping.activeRepeatCount else null,
                 activeFlowImageCount = if (isRunning) ping.activeFlowImageCount else null,
-                notice = notice
+                notice = notice,
+                maintenance = nextMaintenance
             )
+        }
+        scheduledCleanupTarget?.let { (dev, sId) ->
+            scope.launch { runCleanMemory(dev, sId) }
         }
     }
 
@@ -634,11 +987,26 @@ class PcSenderCoordinator(
             if (_snapshot.value.selectedDeviceId != deviceId || observerGeneration != generation) return
             val existing = devices[deviceId] ?: return
             devices[deviceId] = existing.copy(status = DeviceConnectionStatus.OFFLINE, isRunning = false)
-            _snapshot.value = _snapshot.value.copy(
+            val snap = _snapshot.value
+            val nextMaintenance = if (snap.maintenance.isMemoryCleanupScheduled && snap.maintenance.targetDeviceId == deviceId) {
+                MaintenanceStateDto(
+                    operation = MaintenanceOperation.CLEAN_MEMORY,
+                    outcome = MaintenanceOutcome.IDLE,
+                    isBusy = false,
+                    isMemoryCleanupScheduled = false,
+                    targetDeviceId = deviceId,
+                    message = "${existing.displayName} 연결이 끊어져 메모리 정리 예약이 해제되었습니다.",
+                    updatedAtMs = clock()
+                )
+            } else {
+                snap.maintenance
+            }
+            _snapshot.value = snap.copy(
                 devices = sortedDevicesLocked(),
                 connectionStatus = DeviceConnectionStatus.OFFLINE,
                 connectionMessage = "${existing.displayName} 연결 끊김 · 수신 모드와 Wi-Fi를 확인해주세요.",
-                activeRequestId = null
+                activeRequestId = null,
+                maintenance = nextMaintenance
             )
         }
     }
@@ -657,6 +1025,7 @@ class PcSenderCoordinator(
     }
 
     private suspend fun applyStateUpdate(deviceId: String, update: RemoteProtocolMessage.StateUpdate) {
+        var scheduledCleanupTarget: Pair<ReceiverDevice, String>? = null
         stateMutex.withLock {
             if (_snapshot.value.selectedDeviceId != deviceId) return
             val snap = _snapshot.value
@@ -708,12 +1077,35 @@ class PcSenderCoordinator(
                 lastStartedRequestId = null
             }
 
-            devices[deviceId]?.let { existing ->
-                devices[deviceId] = existing.copy(
+            val updatedDevice = devices[deviceId]?.let { existing ->
+                existing.copy(
                     isRunning = isRunningNow,
                     status = DeviceConnectionStatus.CONNECTED,
                     lastSeenMs = clock()
-                )
+                ).also { devices[deviceId] = it }
+            }
+
+            var nextMaintenance = snap.maintenance
+            if (snap.maintenance.isMemoryCleanupScheduled && snap.maintenance.targetDeviceId == deviceId) {
+                if (isTerminal && updatedDevice != null) {
+                    val outcome = resolveScheduledCleanupOnTerminalLocked(
+                        device = updatedDevice,
+                        terminalState = update.state,
+                        preempted = preemptedByReason || preemptedByOtherStart
+                    )
+                    nextMaintenance = outcome.first
+                    scheduledCleanupTarget = outcome.second
+                } else if (preemptedByOtherStart) {
+                    nextMaintenance = MaintenanceStateDto(
+                        operation = MaintenanceOperation.CLEAN_MEMORY,
+                        outcome = MaintenanceOutcome.IDLE,
+                        isBusy = false,
+                        isMemoryCleanupScheduled = false,
+                        targetDeviceId = deviceId,
+                        message = "다른 송신기의 새 작업이 시작되어 메모리 정리 예약이 해제되었습니다.",
+                        updatedAtMs = clock()
+                    )
+                }
             }
 
             _snapshot.value = snap.copy(
@@ -736,8 +1128,47 @@ class PcSenderCoordinator(
                 } else {
                     null
                 },
-                notice = notice
+                notice = notice,
+                maintenance = nextMaintenance
             )
+        }
+        scheduledCleanupTarget?.let { (dev, sId) ->
+            scope.launch { runCleanMemory(dev, sId) }
+        }
+    }
+
+    private fun resolveScheduledCleanupOnTerminalLocked(
+        device: ReceiverDevice,
+        terminalState: AutomationRunState,
+        preempted: Boolean
+    ): Pair<MaintenanceStateDto, Pair<ReceiverDevice, String>?> {
+        val shouldExecute = (terminalState == AutomationRunState.Success ||
+            terminalState is AutomationRunState.Failure) && !preempted
+        return if (shouldExecute) {
+            MaintenanceStateDto(
+                operation = MaintenanceOperation.CLEAN_MEMORY,
+                outcome = MaintenanceOutcome.RUNNING,
+                isBusy = true,
+                isMemoryCleanupScheduled = false,
+                targetDeviceId = device.id,
+                message = "자동화 완료 후 ${device.displayName} 메모리를 자동 정리하는 중...",
+                updatedAtMs = clock()
+            ) to (device to senderId)
+        } else {
+            val reasonMessage = if (preempted) {
+                "다른 송신기의 작업으로 메모리 정리 예약이 해제되었습니다."
+            } else {
+                "자동화가 종료되어 메모리 정리 예약이 해제되었습니다."
+            }
+            MaintenanceStateDto(
+                operation = MaintenanceOperation.CLEAN_MEMORY,
+                outcome = MaintenanceOutcome.IDLE,
+                isBusy = false,
+                isMemoryCleanupScheduled = false,
+                targetDeviceId = device.id,
+                message = reasonMessage,
+                updatedAtMs = clock()
+            ) to null
         }
     }
 
@@ -790,7 +1221,10 @@ class PcSenderCoordinator(
                     lastSeenMs = it.lastSeenMs
                 )
             },
-            preferences = _snapshot.value.preferences
+            preferences = _snapshot.value.preferences,
+            geminiAccounts = accountBook.allAccounts(),
+            activeGeminiAccountIdByDevice = accountBook.activeByDeviceMap(),
+            lastActiveGeminiAccountId = accountBook.lastActiveId()
         )
         runCatching { configStore.save(state) }
     }

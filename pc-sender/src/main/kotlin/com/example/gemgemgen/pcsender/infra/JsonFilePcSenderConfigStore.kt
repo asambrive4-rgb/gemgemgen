@@ -1,4 +1,4 @@
-// 역할: PC 송신기의 마지막 선택 기기, 수동 기기 목록, UI 설정을 로컬 JSON 파일로 원자적으로 읽고 저장합니다.
+// 역할: PC 송신기의 마지막 선택 기기, 수동 기기 목록, UI 설정 및 Gemini 계정 목록을 로컬 JSON 파일로 원자적으로 읽고 저장합니다.
 package com.example.gemgemgen.pcsender.infra
 
 import com.example.gemgemgen.pcsender.domain.PersistedPcState
