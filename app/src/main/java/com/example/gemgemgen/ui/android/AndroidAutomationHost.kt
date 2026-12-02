@@ -222,6 +222,7 @@ fun AndroidAutomationHost(container: AndroidAppContainer) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 if (hasResumedOnce) {
                     automationViewModel.refreshStatus()
+                    automationViewModel.onForegroundResumed()
                 } else {
                     hasResumedOnce = true
                 }

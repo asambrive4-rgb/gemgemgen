@@ -11,6 +11,7 @@ import com.example.gemgemgen.wildcard.domain.WildcardClassifyResponseParser
 import com.example.gemgemgen.wildcard.domain.WildcardClassifyResult
 import com.example.gemgemgen.wildcard.domain.WildcardClassifyResultPolicy
 import com.example.gemgemgen.wildcard.domain.WildcardFileParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 
 class ClassifyWildcardLinesUseCase(
@@ -46,6 +47,7 @@ class ClassifyWildcardLinesUseCase(
         val rawGroups = try {
             WildcardClassifyResponseParser.parseGroups(responseText)
         } catch (error: RuntimeException) {
+            if (error is CancellationException) throw error
             throw AnalysisException(error.message ?: "분류 결과를 해석하지 못했습니다.")
         }
 

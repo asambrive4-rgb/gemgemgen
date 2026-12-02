@@ -1,9 +1,10 @@
-﻿// 역할: 화면 최하단 통합 안내 문구의 우선순위 결정 로직을 검증합니다.
+// 역할: 화면 최하단 통합 안내 문구의 우선순위 결정 로직을 검증합니다.
 package com.example.gemgemgen.automation.ui
 
 import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.domain.AutomationMode
 import com.example.gemgemgen.remote.domain.RemoteAutomationStatus
+import com.example.gemgemgen.remote.domain.formatCompactRemoteDeviceName
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -67,6 +68,7 @@ class AutomationFooterStatusTest {
         assertNotNull(result)
         assertEquals("S25 FE를 찾는 중입니다.", result?.text)
         assertFalse(result?.isError ?: true)
+        assertTrue(result?.isRemoteConnectionStatus ?: false)
     }
 
     @Test
@@ -79,5 +81,13 @@ class AutomationFooterStatusTest {
         )
 
         assertNull(result)
+    }
+
+    @Test
+    fun formatCompactRemoteDeviceName_stripsAppAndGalaxyPrefixes() {
+        assertEquals("S25 FE", formatCompactRemoteDeviceName("GemGemGen Galaxy S25 FE"))
+        assertEquals("내 폰", formatCompactRemoteDeviceName("GemGemGen 내 폰"))
+        assertEquals("연결됨", formatCompactRemoteDeviceName("GemGemGen "))
+        assertEquals("연결됨", formatCompactRemoteDeviceName(""))
     }
 }

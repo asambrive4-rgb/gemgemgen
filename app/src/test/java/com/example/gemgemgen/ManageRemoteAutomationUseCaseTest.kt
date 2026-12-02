@@ -198,6 +198,16 @@ class ManageRemoteAutomationUseCaseTest {
         assertEquals(true, gateway.closeCalled)
     }
 
+    @Test
+    fun onForegroundResumed_delegatesToGateway() {
+        val gateway = FakeRemoteAutomationGateway()
+        val useCase = ManageRemoteAutomationUseCase(gateway)
+
+        useCase.onForegroundResumed()
+
+        assertEquals(true, gateway.foregroundResumedCalled)
+    }
+
     private class FakeRemoteAutomationGateway(
         initialStatus: RemoteAutomationStatus = RemoteAutomationStatus(),
         private val holdSend: Boolean = false
@@ -208,10 +218,15 @@ class ManageRemoteAutomationUseCaseTest {
         var forceStoppedRequestId: String? = null
         var disconnectCalled = false
         var retryConnectionCalled = false
+        var foregroundResumedCalled = false
         var closeCalled = false
 
         override fun selectMode(mode: AutomationMode) {
             status.value = status.value.copy(mode = mode)
+        }
+
+        override fun onForegroundResumed() {
+            foregroundResumedCalled = true
         }
 
         override suspend fun disconnect(): RemoteActionResult {

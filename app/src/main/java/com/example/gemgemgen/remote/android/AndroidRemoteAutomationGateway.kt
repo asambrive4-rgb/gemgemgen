@@ -1,31 +1,46 @@
-// 역할: RemoteServiceDiscovery 탐색 및 소켓 통신을 통해 원격 수신 기기를 발견 즉시 자동 연결하고, 새로고침 및 생명주기 종료 시 자원을 회수하며 진행 상태를 상태 허브로 전파합니다.
+// 역할: RemoteServiceDiscovery 탐색, 고속 TCP 핑 프로브, Wi-Fi 변동·포그라운드 복귀 자동 복구 및 소켓 통신을 통해 원격 수신 기기를 발견 즉시 자동 연결하고, 새로고침 및 생명주기 종료 시 자원을 회수하며 진행 상태를 상태 허브로 전파합니다.
 package com.example.gemgemgen.remote.android
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
-import com.example.gemgemgen.automation.domain.AutomationRunState
-import com.example.gemgemgen.automation.domain.isTerminal
 import com.example.gemgemgen.automation.domain.AutomationMode
+import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.domain.RemoteActionResult
+import com.example.gemgemgen.automation.domain.isTerminal
 import com.example.gemgemgen.remote.domain.RemoteAutomationRequest
+import com.example.gemgemgen.remote.protocol.RemoteAutomationProtocol
+import com.example.gemgemgen.remote.protocol.RemoteProtocolMessage
 import com.example.gemgemgen.remote.usecase.RemoteAutomationGateway
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.io.OutputStreamWriter
 import java.io.PrintWriter
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway {
     private val appContext = context.applicationContext
-    private val store = RemoteAutomationStore(appContext)
+    private val store = RemoteAutomationStore.getInstance(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val discovery = RemoteServiceDiscovery(
         context = appContext,
@@ -37,6 +52,13 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
     @Volatile private var endpoint: RemoteEndpoint? = null
     @Volatile private var activeRequestId: String? = null
     @Volatile private var activeSocket: Socket? = null
+    @Volatile private var pendingReconnect: Boolean = false
+    @Volatile private var isManualRetryInProgress: Boolean = false
+    @Volatile private var lastAutoRecoverElapsedMs: Long = 0L
+    private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var lastWifiIpv4: String? = null
+    @Volatile private var wasWifiLost: Boolean = false
+    private var autoRecoverJob: Job? = null
 
     override val status = RemoteAutomationStateHub.status
 
@@ -52,6 +74,7 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
 
     override fun selectMode(mode: AutomationMode) {
         store.saveMode(mode)
+        val wifiReady = isWifiConnected()
         RemoteAutomationStateHub.update {
             it.copy(
                 mode = mode,
@@ -60,11 +83,19 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
                 isPaired = false,
                 connectionMessage = when (mode) {
                     AutomationMode.NORMAL -> ""
-                    AutomationMode.SENDER -> "S25 FE를 찾는 중입니다."
+                    AutomationMode.SENDER -> if (wifiReady) {
+                        "S25 FE를 찾는 중입니다."
+                    } else {
+                        "Wi-Fi에 연결되어 있지 않습니다."
+                    }
                     AutomationMode.RECEIVER -> ""
                 },
                 message = when (mode) {
-                    AutomationMode.RECEIVER -> "수신 대기를 시작하는 중입니다."
+                    AutomationMode.RECEIVER -> if (wifiReady) {
+                        "수신 대기를 시작하는 중입니다."
+                    } else {
+                        "Wi-Fi에 연결되어 있지 않습니다."
+                    }
                     else -> ""
                 },
                 automationState = AutomationRunState.Idle
@@ -73,16 +104,34 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
 
         when (mode) {
             AutomationMode.NORMAL -> {
+                unregisterWifiCallback()
+                autoRecoverJob?.cancel()
+                autoRecoverJob = null
+                pendingReconnect = false
                 discovery.stop()
                 endpoint = null
                 appContext.stopService(RemoteAutomationReceiverService.intent(appContext))
             }
             AutomationMode.SENDER -> {
                 store.saveUserDisconnected(false)
+                pendingReconnect = true
                 appContext.stopService(RemoteAutomationReceiverService.intent(appContext))
+                registerWifiCallback()
                 discovery.start()
+                if (wifiReady) {
+                    scope.launch(Dispatchers.IO) {
+                        val saved = store.lastEndpoint()?.toRemoteEndpointOrNull()
+                        if (saved != null) {
+                            probeAndConnect(saved.address, saved.port, reconnect = true)
+                        }
+                    }
+                }
             }
             AutomationMode.RECEIVER -> {
+                unregisterWifiCallback()
+                autoRecoverJob?.cancel()
+                autoRecoverJob = null
+                pendingReconnect = false
                 discovery.stop()
                 endpoint = null
                 ContextCompat.startForegroundService(
@@ -90,6 +139,21 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
                     RemoteAutomationReceiverService.intent(appContext)
                 )
             }
+        }
+    }
+
+    override fun onForegroundResumed() {
+        val current = status.value
+        if (current.mode != AutomationMode.SENDER) return
+        if (current.canSend || store.isUserDisconnected()) return
+        if (current.automationState is AutomationRunState.Running) return
+        if (isManualRetryInProgress || !isWifiConnected()) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastAutoRecoverElapsedMs < FOREGROUND_RECOVER_COOLDOWN_MS) return
+        lastAutoRecoverElapsedMs = now
+        autoRecoverJob?.cancel()
+        autoRecoverJob = scope.launch(Dispatchers.IO) {
+            triggerFastRecoverAndRestart()
         }
     }
 
@@ -149,27 +213,124 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
         val currentStatus = status.value
         when (currentStatus.mode) {
             AutomationMode.SENDER -> {
-                abortActiveRequestForRefresh()
-                store.saveUserDisconnected(false)
-                discovery.stop()
-                endpoint = null
-                RemoteAutomationStateHub.update {
-                    it.copy(
-                        isPaired = false,
-                        discoveredDeviceName = "",
-                        automationState = AutomationRunState.Idle,
-                        connectionMessage = "S25 FE를 다시 찾는 중입니다."
-                    )
+                if (!isWifiConnected()) {
+                    RemoteAutomationStateHub.update {
+                        if (it.mode == AutomationMode.SENDER) {
+                            it.copy(
+                                isPaired = false,
+                                discoveredDeviceName = "",
+                                connectionMessage = "Wi-Fi에 연결되어 있지 않습니다."
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                    return@withContext RemoteActionResult.Failure("Wi-Fi에 연결되어 있지 않습니다.")
                 }
-                discovery.start()
-                RemoteActionResult.Success
+
+                isManualRetryInProgress = true
+                autoRecoverJob?.cancel()
+                try {
+                    val candidate = endpoint ?: store.lastEndpoint()?.toRemoteEndpointOrNull()
+                    abortActiveRequestForRefresh()
+                    store.saveUserDisconnected(false)
+                    pendingReconnect = true
+                    endpoint = null
+                    RemoteAutomationStateHub.update {
+                        it.copy(
+                            isPaired = false,
+                            discoveredDeviceName = "",
+                            automationState = AutomationRunState.Idle,
+                            connectionMessage = "S25 FE를 찾는 중..."
+                        )
+                    }
+
+                    coroutineScope {
+                        val probeJob = candidate?.let { target ->
+                            launch {
+                                probeAndConnect(
+                                    host = target.address,
+                                    port = target.port,
+                                    reconnect = true
+                                )
+                            }
+                        }
+                        launch {
+                            discovery.restart()
+                        }
+                        withTimeoutOrNull(SENDER_RETRY_TIMEOUT_MS) {
+                            status.first { it.canSend || it.mode != AutomationMode.SENDER }
+                        }
+                        probeJob?.cancel()
+                    }
+
+                    if (status.value.canSend) {
+                        pendingReconnect = false
+                        RemoteActionResult.Success
+                    } else {
+                        RemoteAutomationStateHub.update {
+                            if (!it.canSend && it.mode == AutomationMode.SENDER) {
+                                it.copy(connectionMessage = "S25 FE를 찾지 못했습니다.")
+                            } else {
+                                it
+                            }
+                        }
+                        RemoteActionResult.Failure(
+                            "같은 Wi-Fi에서 S25 FE를 찾지 못했습니다. 수신 모드를 확인해주세요."
+                        )
+                    }
+                } finally {
+                    isManualRetryInProgress = false
+                }
             }
             AutomationMode.RECEIVER -> {
-                store.saveUserDisconnected(false)
-                val intent = RemoteAutomationReceiverService.intent(appContext)
-                    .setAction(RemoteAutomationReceiverService.ACTION_REREGISTER)
-                appContext.startService(intent)
-                RemoteActionResult.Success
+                if (!isWifiConnected()) {
+                    RemoteAutomationStateHub.update {
+                        if (it.mode == AutomationMode.RECEIVER) {
+                            it.copy(
+                                isPaired = false,
+                                message = "Wi-Fi에 연결되어 있지 않습니다."
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                    return@withContext RemoteActionResult.Failure("Wi-Fi에 연결되어 있지 않습니다.")
+                }
+
+                isManualRetryInProgress = true
+                try {
+                    store.saveUserDisconnected(false)
+                    RemoteAutomationStateHub.update {
+                        it.copy(
+                            isPaired = false,
+                            automationState = AutomationRunState.Idle,
+                            message = "Wi-Fi 수신 연결을 새로고침하는 중..."
+                        )
+                    }
+                    val intent = RemoteAutomationReceiverService.intent(appContext)
+                        .setAction(RemoteAutomationReceiverService.ACTION_REREGISTER)
+                    ContextCompat.startForegroundService(appContext, intent)
+                    withTimeoutOrNull(RECEIVER_RETRY_TIMEOUT_MS) {
+                        status.first {
+                            it.mode != AutomationMode.RECEIVER ||
+                                (it.isReceiverRunning && it.isPaired)
+                        }
+                    }
+                    val latest = status.value
+                    if (latest.mode == AutomationMode.RECEIVER &&
+                        latest.isReceiverRunning &&
+                        latest.isPaired
+                    ) {
+                        RemoteActionResult.Success
+                    } else {
+                        RemoteActionResult.Failure(
+                            "수신 대기 새로고침에 실패했습니다. Wi-Fi를 확인해주세요."
+                        )
+                    }
+                } finally {
+                    isManualRetryInProgress = false
+                }
             }
             AutomationMode.NORMAL -> {
                 RemoteActionResult.Failure("원격 모드가 아닙니다.")
@@ -195,8 +356,8 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
                 return@withContext
             }
             socket.use {
-                val writer = PrintWriter(socket.getOutputStream(), true)
-                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                val writer = PrintWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8), true)
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
                 writer.println(
                     RemoteAutomationProtocol.encode(
                         RemoteProtocolMessage.RunRequest(
@@ -371,9 +532,11 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
         readResponse: Boolean = true
     ): Result<String?> = runCatching {
         openSocket(target, timeoutMillis = timeoutMillis).use { socket ->
-            PrintWriter(socket.getOutputStream(), true).println(RemoteAutomationProtocol.encode(request))
+            PrintWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8), true).println(
+                RemoteAutomationProtocol.encode(request)
+            )
             if (readResponse) {
-                BufferedReader(InputStreamReader(socket.getInputStream())).readLine()
+                BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8)).readLine()
             } else {
                 null
             }
@@ -431,17 +594,53 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
 
     private fun onServiceResolved(resolved: RemoteEndpoint) {
         if (resolved.receiverId == store.installationId()) return
+        resolved.address.hostAddress?.let { host ->
+            store.saveLastEndpoint(
+                SavedRemoteEndpoint(
+                    receiverId = resolved.receiverId,
+                    name = resolved.name,
+                    host = host,
+                    port = resolved.port
+                )
+            )
+        }
         endpoint = resolved
         val isUserDisconnected = store.isUserDisconnected()
+        val wantsReconnect = pendingReconnect && !isUserDisconnected
+        if (!resolved.isPaired && wantsReconnect) {
+            RemoteAutomationStateHub.update {
+                if (it.mode == AutomationMode.SENDER) {
+                    it.copy(
+                        discoveredDeviceName = resolved.name,
+                        isPaired = false,
+                        connectionMessage = "${resolved.name} 연결 중..."
+                    )
+                } else {
+                    it
+                }
+            }
+            scope.launch(Dispatchers.IO) {
+                probeAndConnect(
+                    host = resolved.address,
+                    port = resolved.port,
+                    reconnect = true
+                )
+            }
+            return
+        }
+
         val isPaired = !isUserDisconnected && resolved.isPaired
+        if (isPaired) {
+            pendingReconnect = false
+        }
         RemoteAutomationStateHub.update {
             it.copy(
                 discoveredDeviceName = resolved.name,
                 isPaired = isPaired,
                 connectionMessage = when {
                     isPaired -> "${resolved.name} 연결됨"
-                    !resolved.isPaired -> "${resolved.name} 연결이 해제되었습니다."
-                    else -> "${resolved.name} 발견됨 · 설정에서 연결 새로고침을 눌러주세요."
+                    !resolved.isPaired -> "${resolved.name} 발견됨 · 재연결을 눌러주세요."
+                    else -> "${resolved.name} 발견됨 · 재연결을 눌러주세요."
                 }
             )
         }
@@ -455,7 +654,11 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
             it.copy(
                 discoveredDeviceName = "",
                 isPaired = false,
-                connectionMessage = "S25 FE를 찾지 못했습니다. 수신 모드와 Wi-Fi를 확인해주세요."
+                connectionMessage = if (isWifiConnected()) {
+                    "S25 FE를 찾지 못했습니다. 수신 모드와 Wi-Fi를 확인해주세요."
+                } else {
+                    "Wi-Fi에 연결되어 있지 않습니다."
+                }
             )
         }
     }
@@ -464,21 +667,228 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
         RemoteAutomationStateHub.update { it.copy(connectionMessage = message) }
     }
 
+    private suspend fun triggerFastRecoverAndRestart() {
+        if (!isWifiConnected() || store.isUserDisconnected()) return
+        val candidate = endpoint ?: store.lastEndpoint()?.toRemoteEndpointOrNull()
+        coroutineScope {
+            if (candidate != null) {
+                launch {
+                    probeAndConnect(
+                        host = candidate.address,
+                        port = candidate.port,
+                        reconnect = true
+                    )
+                }
+            }
+            launch {
+                discovery.restart()
+            }
+        }
+    }
+
+    private fun probeAndConnect(
+        host: InetAddress,
+        port: Int,
+        reconnect: Boolean
+    ): Boolean {
+        val resultLine = runCatching {
+            openSocket(
+                host = host,
+                port = port,
+                connectTimeoutMillis = RemoteAutomationProtocol.FAST_PROBE_TIMEOUT_MS,
+                readTimeoutMillis = RemoteAutomationProtocol.FAST_PROBE_TIMEOUT_MS
+            ).use { socket ->
+                PrintWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8), true).println(
+                    RemoteAutomationProtocol.encode(
+                        RemoteProtocolMessage.PingRequest(
+                            senderId = store.installationId(),
+                            reconnect = reconnect
+                        )
+                    )
+                )
+                BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8)).readLine()
+            }
+        }.getOrNull() ?: return false
+
+        val pingResult = RemoteAutomationProtocol.decode(resultLine) as? RemoteProtocolMessage.PingResult
+            ?: return false
+        if (!pingResult.ready || pingResult.receiverId.isBlank() || pingResult.receiverId == store.installationId()) {
+            return false
+        }
+
+        val resolvedName = pingResult.deviceName.ifBlank { "S25 FE" }
+        val resolved = RemoteEndpoint(
+            receiverId = pingResult.receiverId,
+            name = resolvedName,
+            address = host,
+            port = port,
+            isPaired = true
+        )
+        endpoint = resolved
+        pendingReconnect = false
+        host.hostAddress?.let { ip ->
+            store.saveLastEndpoint(
+                SavedRemoteEndpoint(
+                    receiverId = resolved.receiverId,
+                    name = resolved.name,
+                    host = ip,
+                    port = resolved.port
+                )
+            )
+        }
+        RemoteAutomationStateHub.update {
+            if (it.mode == AutomationMode.SENDER) {
+                it.copy(
+                    discoveredDeviceName = resolved.name,
+                    isPaired = true,
+                    connectionMessage = "${resolved.name} 연결됨"
+                )
+            } else {
+                it
+            }
+        }
+        return true
+    }
+
+    private fun isWifiConnected(): Boolean {
+        val connectivity = appContext.getSystemService(ConnectivityManager::class.java) ?: return false
+        val network = connectivity.activeNetwork ?: return false
+        val capabilities = connectivity.getNetworkCapabilities(network) ?: return false
+        return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }
+
+    private fun registerWifiCallback() {
+        if (wifiNetworkCallback != null) return
+        val connectivity = appContext.getSystemService(ConnectivityManager::class.java) ?: return
+        lastWifiIpv4 = extractCurrentWifiIpv4(connectivity)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val ipv4 = extractIpv4FromLinkProperties(connectivity.getLinkProperties(network))
+                handleWifiNetworkChanged(ipv4)
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                val ipv4 = extractIpv4FromLinkProperties(linkProperties)
+                handleWifiNetworkChanged(ipv4)
+            }
+
+            override fun onLost(network: Network) {
+                if (!isWifiConnected()) {
+                    wasWifiLost = true
+                    lastWifiIpv4 = null
+                    endpoint = null
+                    autoRecoverJob?.cancel()
+                    RemoteAutomationStateHub.update {
+                        if (it.mode == AutomationMode.SENDER) {
+                            it.copy(
+                                discoveredDeviceName = "",
+                                isPaired = false,
+                                connectionMessage = "Wi-Fi에 연결되어 있지 않습니다."
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                }
+            }
+        }
+        wifiNetworkCallback = callback
+        runCatching {
+            val request = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            connectivity.registerNetworkCallback(request, callback)
+        }.onFailure {
+            wifiNetworkCallback = null
+        }
+    }
+
+    private fun unregisterWifiCallback() {
+        val callback = wifiNetworkCallback ?: return
+        wifiNetworkCallback = null
+        val connectivity = appContext.getSystemService(ConnectivityManager::class.java) ?: return
+        runCatching { connectivity.unregisterNetworkCallback(callback) }
+    }
+
+    private fun handleWifiNetworkChanged(ipv4: String?) {
+        val changed = wasWifiLost || (ipv4 != null && ipv4 != lastWifiIpv4)
+        if (ipv4 != null) {
+            lastWifiIpv4 = ipv4
+        }
+        if (!changed) return
+        wasWifiLost = false
+        val current = status.value
+        if (current.mode != AutomationMode.SENDER || store.isUserDisconnected()) return
+        if (current.automationState is AutomationRunState.Running) return
+        autoRecoverJob?.cancel()
+        autoRecoverJob = scope.launch(Dispatchers.IO) {
+            delay(WIFI_RECOVER_DEBOUNCE_MS)
+            if (!isManualRetryInProgress &&
+                status.value.mode == AutomationMode.SENDER &&
+                !store.isUserDisconnected() &&
+                isWifiConnected()
+            ) {
+                lastAutoRecoverElapsedMs = SystemClock.elapsedRealtime()
+                triggerFastRecoverAndRestart()
+            }
+        }
+    }
+
+    private fun extractCurrentWifiIpv4(connectivity: ConnectivityManager): String? {
+        val network = connectivity.activeNetwork ?: return null
+        val capabilities = connectivity.getNetworkCapabilities(network) ?: return null
+        if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return null
+        return extractIpv4FromLinkProperties(connectivity.getLinkProperties(network))
+    }
+
+    private fun extractIpv4FromLinkProperties(linkProperties: LinkProperties?): String? {
+        return linkProperties?.linkAddresses
+            ?.firstOrNull { it.address is Inet4Address }
+            ?.address
+            ?.hostAddress
+    }
+
+    private fun SavedRemoteEndpoint.toRemoteEndpointOrNull(): RemoteEndpoint? {
+        val addr = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return null
+        return RemoteEndpoint(
+            receiverId = receiverId,
+            name = name,
+            address = addr,
+            port = port,
+            isPaired = true
+        )
+    }
+
     private fun openSocket(
         target: RemoteEndpoint,
         timeoutMillis: Int = RemoteAutomationProtocol.SOCKET_TIMEOUT_MS
+    ): Socket = openSocket(
+        host = target.address,
+        port = target.port,
+        connectTimeoutMillis = RemoteAutomationProtocol.SOCKET_TIMEOUT_MS,
+        readTimeoutMillis = timeoutMillis
+    )
+
+    private fun openSocket(
+        host: InetAddress,
+        port: Int,
+        connectTimeoutMillis: Int,
+        readTimeoutMillis: Int
     ): Socket {
         return Socket().apply {
             keepAlive = true
             connect(
-                InetSocketAddress(target.address, target.port),
-                RemoteAutomationProtocol.SOCKET_TIMEOUT_MS
+                InetSocketAddress(host, port),
+                connectTimeoutMillis
             )
-            soTimeout = timeoutMillis
+            soTimeout = readTimeoutMillis
         }
     }
 
     override fun close() {
+        unregisterWifiCallback()
+        autoRecoverJob?.cancel()
+        autoRecoverJob = null
         discovery.stop()
         endpoint = null
         scope.cancel()
@@ -488,6 +898,13 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
             socket?.let { runCatching { it.close() } }
             activeRequestId = null
         }
+    }
+
+    companion object {
+        private const val SENDER_RETRY_TIMEOUT_MS = 3_500L
+        private const val RECEIVER_RETRY_TIMEOUT_MS = 3_000L
+        private const val WIFI_RECOVER_DEBOUNCE_MS = 400L
+        private const val FOREGROUND_RECOVER_COOLDOWN_MS = 3_000L
     }
 }
 

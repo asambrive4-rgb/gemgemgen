@@ -53,9 +53,7 @@ class MultiProfileGeminiUsageFetcher(
     private var sharedWebView: WebView? = null
     private val sanitizedProfilesInSession = HashSet<String>()
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val cookieVault = GeminiAccountCookieVault(
-        appContext.getSharedPreferences(GeminiAccountCookieVault.PREFS_NAME, Context.MODE_PRIVATE)
-    )
+    private val cookieVault = GeminiAccountCookieVault(appContext)
 
     @Volatile
     private var activeCookieProfileName: String? = null
@@ -66,7 +64,7 @@ class MultiProfileGeminiUsageFetcher(
 
     override suspend fun fetchUsage(profile: GeminiAccountProfile): GeminiUsageFetchResult {
         return sessionMutex.withLock {
-            // SharedPreferences 읽기 + JSON 파싱을 IO에서 먼저 끝내 메모리 캐시에 올려 둡니다.
+            // DataStore 읽기 + JSON 파싱을 IO에서 먼저 끝내 메모리 캐시에 올려 둡니다.
             withContext(Dispatchers.IO) {
                 cookieVault.loadCookiesForProfile(profile.webViewProfileName)
             }
@@ -142,7 +140,6 @@ class MultiProfileGeminiUsageFetcher(
             webView.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                databaseEnabled = true
                 cacheMode = WebSettings.LOAD_DEFAULT
                 userAgentString = sanitizeWebViewUserAgent(userAgentString)
             }
@@ -442,7 +439,6 @@ class MultiProfileGeminiUsageFetcher(
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                databaseEnabled = true
                 loadsImagesAutomatically = false
                 blockNetworkImage = true
                 mediaPlaybackRequiresUserGesture = true

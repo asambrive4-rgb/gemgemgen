@@ -3,8 +3,8 @@ package com.example.gemgemgen
 
 import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.domain.AutomationTargetApp
-import com.example.gemgemgen.remote.android.RemoteAutomationProtocol
-import com.example.gemgemgen.remote.android.RemoteProtocolMessage
+import com.example.gemgemgen.remote.protocol.RemoteAutomationProtocol
+import com.example.gemgemgen.remote.protocol.RemoteProtocolMessage
 import com.example.gemgemgen.remote.domain.RemoteAutomationRequest
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -147,5 +147,20 @@ class RemoteAutomationProtocolTest {
         )
         assertEquals(success, RemoteAutomationProtocol.decode(RemoteAutomationProtocol.encode(success)))
         assertEquals(failure, RemoteAutomationProtocol.decode(RemoteAutomationProtocol.encode(failure)))
+    }
+
+    @Test
+    fun pingRequestAndResult_roundTrip() {
+        val request = RemoteProtocolMessage.PingRequest(
+            senderId = "tablet-id",
+            reconnect = true
+        )
+        val result = RemoteProtocolMessage.PingResult(
+            receiverId = "phone-id",
+            deviceName = "GemGemGen Galaxy S25 FE",
+            ready = true
+        )
+        assertEquals(request, RemoteAutomationProtocol.decode(RemoteAutomationProtocol.encode(request)))
+        assertEquals(result, RemoteAutomationProtocol.decode(RemoteAutomationProtocol.encode(result)))
     }
 }

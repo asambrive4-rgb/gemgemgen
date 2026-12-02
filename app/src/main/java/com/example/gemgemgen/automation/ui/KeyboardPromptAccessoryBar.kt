@@ -7,21 +7,32 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.domain.AutomationMode
+import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.ui.theme.AppTheme
+import com.example.gemgemgen.ui.theme.NeuButton
 
 @Composable
 internal fun KeyboardPromptAccessoryBar(
@@ -66,6 +77,46 @@ internal fun KeyboardPromptAccessoryBar(
                 isRemoteSendMode = uiState.automationMode == AutomationMode.SENDER,
                 hasPreStartMemoryCleanup = uiState.shouldAutoCleanMemoryBeforeStart
             )
+
+            if (uiState.automationMode == AutomationMode.SENDER &&
+                !uiState.isRunning &&
+                !uiState.remoteAutomationStatus.canSend
+            ) {
+                val haptic = LocalHapticFeedback.current
+                NeuButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        actions.retryRemoteConnection()
+                    },
+                    enabled = !uiState.isRetryingRemote,
+                    isPrimary = false,
+                    elevation = 0.dp,
+                    containerColor = AppTheme.colors.primary.copy(alpha = 0.14f),
+                    contentColor = AppTheme.colors.primary,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(0.dp),
+                    modifier = Modifier
+                        .size(38.dp)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "수신 기기 원터치 재연결"
+                        }
+                ) {
+                    if (uiState.isRetryingRemote) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = AppTheme.colors.primary
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
 
             if (!uiState.isRunning) {
                 RepeatCountStepper(

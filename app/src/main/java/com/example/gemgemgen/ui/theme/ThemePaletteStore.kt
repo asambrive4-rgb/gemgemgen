@@ -5,17 +5,15 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import java.io.IOException
+import com.example.gemgemgen.core.android.safeData
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -37,15 +35,13 @@ class ThemePaletteStore(
 
     private val scope = coroutineScope
 
-    val paletteFlow: Flow<AppThemePalette> = dataStore.data
-        .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+    val paletteFlow: Flow<AppThemePalette> = dataStore.safeData
         .map { preferences ->
             val id = preferences[KEY_THEME_PALETTE] ?: AppThemePalette.DEFAULT.id
             AppThemePalette.fromId(id)
         }
 
-    val modeFlow: Flow<AppThemeMode> = dataStore.data
-        .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+    val modeFlow: Flow<AppThemeMode> = dataStore.safeData
         .map { preferences ->
             val id = preferences[KEY_THEME_MODE] ?: AppThemeMode.DEFAULT.id
             AppThemeMode.fromId(id)

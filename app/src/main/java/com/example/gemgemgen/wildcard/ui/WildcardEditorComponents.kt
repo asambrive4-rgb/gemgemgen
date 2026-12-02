@@ -17,10 +17,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -300,7 +300,7 @@ internal fun ActionButtonsBar(
                 .width(42.dp)
                 .height(42.dp)
         ) {
-            Icon(imageVector = Icons.Default.Undo, contentDescription = "실행 취소", modifier = Modifier.size(18.dp))
+            Icon(imageVector = Icons.AutoMirrored.Filled.Undo, contentDescription = "실행 취소", modifier = Modifier.size(18.dp))
         }
     }
 }

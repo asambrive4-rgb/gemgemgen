@@ -6,7 +6,6 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -15,12 +14,11 @@ import com.example.gemgemgen.automation.domain.SystemInstructionPrompt
 import com.example.gemgemgen.automation.domain.VariationPromptConfig
 import com.example.gemgemgen.automation.usecase.AutomationSettingsRepository
 import com.example.gemgemgen.core.AppDefaults
-import java.io.IOException
+import com.example.gemgemgen.core.android.safeData
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -42,14 +40,7 @@ class AutomationSettingsStore(
 ) : AutomationSettingsRepository {
     constructor(context: Context) : this(context.applicationContext.automationDataStore)
 
-    override val copyPromptOnStart: Flow<Boolean> = dataStore.data
-        .catch { exception ->
-            if (exception is IOException) {
-                emit(emptyPreferences())
-            } else {
-                throw exception
-            }
-        }
+    override val copyPromptOnStart: Flow<Boolean> = dataStore.safeData
         .map { preferences ->
             preferences[KEY_COPY_PROMPT_ON_START] ?: DEFAULT_COPY_PROMPT_ON_START
         }
@@ -70,14 +61,7 @@ class AutomationSettingsStore(
         }
     }
 
-    override val geminiSidebarOpenMode: Flow<Boolean> = dataStore.data
-        .catch { exception ->
-            if (exception is IOException) {
-                emit(emptyPreferences())
-            } else {
-                throw exception
-            }
-        }
+    override val geminiSidebarOpenMode: Flow<Boolean> = dataStore.safeData
         .map { preferences ->
             preferences[KEY_GEMINI_SIDEBAR_OPEN_MODE] ?: DEFAULT_GEMINI_SIDEBAR_OPEN_MODE
         }
@@ -88,14 +72,7 @@ class AutomationSettingsStore(
         }
     }
 
-    override val autoMemoryCleanupEnabled: Flow<Boolean> = dataStore.data
-        .catch { exception ->
-            if (exception is IOException) {
-                emit(emptyPreferences())
-            } else {
-                throw exception
-            }
-        }
+    override val autoMemoryCleanupEnabled: Flow<Boolean> = dataStore.safeData
         .map { preferences ->
             preferences[KEY_AUTO_MEMORY_CLEANUP_ENABLED] ?: DEFAULT_AUTO_MEMORY_CLEANUP_ENABLED
         }
@@ -106,14 +83,7 @@ class AutomationSettingsStore(
         }
     }
 
-    override val autoMemoryCleanupThreshold: Flow<Int> = dataStore.data
-        .catch { exception ->
-            if (exception is IOException) {
-                emit(emptyPreferences())
-            } else {
-                throw exception
-            }
-        }
+    override val autoMemoryCleanupThreshold: Flow<Int> = dataStore.safeData
         .map { preferences ->
             (preferences[KEY_AUTO_MEMORY_CLEANUP_THRESHOLD] ?: DEFAULT_AUTO_MEMORY_CLEANUP_THRESHOLD)
                 .coerceIn(1, 999)
@@ -126,14 +96,7 @@ class AutomationSettingsStore(
         }
     }
 
-    override val geminiGenerationCountSinceCleanup: Flow<Int> = dataStore.data
-        .catch { exception ->
-            if (exception is IOException) {
-                emit(emptyPreferences())
-            } else {
-                throw exception
-            }
-        }
+    override val geminiGenerationCountSinceCleanup: Flow<Int> = dataStore.safeData
         .map { preferences ->
             (preferences[KEY_GEMINI_GENERATION_COUNT_SINCE_CLEANUP] ?: 0).coerceAtLeast(0)
         }
@@ -145,14 +108,7 @@ class AutomationSettingsStore(
         }
     }
 
-    override val promptInstructionConfig: Flow<PromptInstructionConfig> = dataStore.data
-        .catch { exception ->
-            if (exception is IOException) {
-                emit(emptyPreferences())
-            } else {
-                throw exception
-            }
-        }
+    override val promptInstructionConfig: Flow<PromptInstructionConfig> = dataStore.safeData
         .map { preferences ->
             val top = preferences[KEY_TOP_INSTRUCTION] ?: SystemInstructionPrompt.text
             val bottom = preferences[KEY_BOTTOM_INSTRUCTION]
@@ -173,14 +129,7 @@ class AutomationSettingsStore(
         }
     }
 
-    override val variationPromptConfig: Flow<VariationPromptConfig> = dataStore.data
-        .catch { exception ->
-            if (exception is IOException) {
-                emit(emptyPreferences())
-            } else {
-                throw exception
-            }
-        }
+    override val variationPromptConfig: Flow<VariationPromptConfig> = dataStore.safeData
         .map { preferences ->
             val prompt = preferences[KEY_VARIATION_PROMPT] ?: VariationPromptConfig.DEFAULT_VARIATION_PROMPT
             VariationPromptConfig(prompt = prompt)

@@ -7,6 +7,7 @@ import com.example.gemgemgen.core.AppDispatchers
 import com.example.gemgemgen.core.ClipboardGateway
 import com.example.gemgemgen.wildcard.domain.WildcardFileName
 import com.example.gemgemgen.wildcard.usecase.WildcardFileRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 
 sealed class AnalysisSaveAndReplaceResult {
@@ -65,6 +66,7 @@ class SaveAnalysisWildcardFileUseCase(
                 clipboardCopied = true
             )
         } catch (error: RuntimeException) {
+            if (error is CancellationException) throw error
             AnalysisSaveAndReplaceResult.Success(
                 fileName = fileName,
                 replacedSource = replacedSource,

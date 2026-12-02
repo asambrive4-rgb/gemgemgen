@@ -12,6 +12,7 @@ import com.example.gemgemgen.wildcard.domain.WildcardClassifySaveEntry
 import com.example.gemgemgen.wildcard.usecase.ClassifyWildcardLinesUseCase
 import com.example.gemgemgen.wildcard.usecase.SaveWildcardClassifyResultUseCase
 import com.example.gemgemgen.wildcard.usecase.WildcardClassifySaveResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -169,6 +170,7 @@ class WildcardClassifyCoordinator(
                 }
                 clearError()
             } catch (error: RuntimeException) {
+                if (error is CancellationException) throw error
                 showError(error.message ?: "모델을 바꾸지 못했습니다.")
             }
         }
@@ -226,6 +228,7 @@ class WildcardClassifyCoordinator(
                 }
                 showMessage("분류 미리보기: ${entries.size}개 파일$dropNote")
             } catch (error: RuntimeException) {
+                if (error is CancellationException) throw error
                 updateClassifyState {
                     it.copy(
                         isClassifying = false,
@@ -313,6 +316,7 @@ class WildcardClassifyCoordinator(
                     }
                 }
             } catch (error: RuntimeException) {
+                if (error is CancellationException) throw error
                 showError(error.message ?: "분류 결과를 저장하지 못했습니다.")
             } finally {
                 endFileOperation()

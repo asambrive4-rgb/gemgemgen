@@ -24,4 +24,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "gemgemgen"
 include(":app")
- 
+include(":shared")
+include(":pc-sender")

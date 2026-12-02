@@ -5,7 +5,6 @@ import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
-import android.os.Build
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.example.gemgemgen.automation.android.AndroidImeSettings
@@ -40,14 +39,10 @@ class AndroidEnvironmentGateway(
         } ?: AppDefaults.NULL_KEYBOARD_IME_ID
 
         val hasOverlay = isGranted()
-        val hasNotification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                appContext,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
+        val hasNotification = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
 
         return EnvironmentReport(
             status = EnvironmentStatus(

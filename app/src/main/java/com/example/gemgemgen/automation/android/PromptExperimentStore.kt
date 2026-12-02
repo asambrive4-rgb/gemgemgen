@@ -5,20 +5,22 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.gemgemgen.automation.domain.PromptExperimentPolicy
 import com.example.gemgemgen.automation.domain.PromptExperimentPreset
 import com.example.gemgemgen.automation.usecase.PromptExperimentRepository
-import java.io.IOException
+import com.example.gemgemgen.core.android.DataStoreInitialLoadGate
+import com.example.gemgemgen.core.android.safeData
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -44,40 +46,37 @@ class PromptExperimentStore(
     @Volatile
     private var cachedActivePresetId: String? = null
 
-    val presets: Flow<List<PromptExperimentPreset>> = dataStore.data
-        .catch { exception ->
-            if (exception is IOException) {
-                emit(emptyPreferences())
-            } else {
-                throw exception
-            }
-        }
+    private val loadGate = DataStoreInitialLoadGate()
+    private val writeMutex = Mutex()
+
+    val presets: Flow<List<PromptExperimentPreset>> = dataStore.safeData
         .map { preferences ->
-            parsePresets(preferences[KEY_EXPERIMENT_PRESETS]).also {
-                cachedPresets = it
-            }
+            parsePresets(preferences[KEY_EXPERIMENT_PRESETS])
         }
 
     init {
         scope.launch {
-            presets.collect {
-                // updates cachedPresets
-            }
-        }
-        scope.launch {
-            dataStore.data
-                .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
-                .collect { preferences ->
-                    cachedActivePresetId = preferences[KEY_ACTIVE_PRESET_ID]
-                }
+            loadGate.ensureLoaded(::loadInitialFromDataStore)
         }
     }
 
+    private suspend fun loadInitialFromDataStore() {
+        val preferences = dataStore.safeData.first()
+        cachedPresets = parsePresets(preferences[KEY_EXPERIMENT_PRESETS])
+        cachedActivePresetId = preferences[KEY_ACTIVE_PRESET_ID]
+    }
+
+    private fun ensureLoadedSync() {
+        loadGate.awaitLoaded(::loadInitialFromDataStore)
+    }
+
     override fun loadPresets(): List<PromptExperimentPreset> {
+        ensureLoadedSync()
         return cachedPresets ?: listOf(PromptExperimentPolicy.defaultPreset())
     }
 
     override fun savePresets(presets: List<PromptExperimentPreset>) {
+        ensureLoadedSync()
         val normalized = presets.ifEmpty { listOf(PromptExperimentPolicy.defaultPreset()) }
         cachedPresets = normalized
         scope.launch {
@@ -86,26 +85,33 @@ class PromptExperimentStore(
     }
 
     suspend fun savePresetsAsync(presets: List<PromptExperimentPreset>) {
+        loadGate.ensureLoaded(::loadInitialFromDataStore)
         val normalized = presets.ifEmpty { listOf(PromptExperimentPolicy.defaultPreset()) }
         cachedPresets = normalized
         val jsonString = serializePresets(normalized)
-        dataStore.edit { preferences ->
-            preferences[KEY_EXPERIMENT_PRESETS] = jsonString
+        writeMutex.withLock {
+            dataStore.edit { preferences ->
+                preferences[KEY_EXPERIMENT_PRESETS] = jsonString
+            }
         }
     }
 
     override fun loadActivePresetId(): String? {
+        ensureLoadedSync()
         return cachedActivePresetId
     }
 
     override fun saveActivePresetId(presetId: String?) {
+        ensureLoadedSync()
         cachedActivePresetId = presetId
         scope.launch {
-            dataStore.edit { preferences ->
-                if (presetId.isNullOrBlank()) {
-                    preferences.remove(KEY_ACTIVE_PRESET_ID)
-                } else {
-                    preferences[KEY_ACTIVE_PRESET_ID] = presetId
+            writeMutex.withLock {
+                dataStore.edit { preferences ->
+                    if (presetId.isNullOrBlank()) {
+                        preferences.remove(KEY_ACTIVE_PRESET_ID)
+                    } else {
+                        preferences[KEY_ACTIVE_PRESET_ID] = presetId
+                    }
                 }
             }
         }

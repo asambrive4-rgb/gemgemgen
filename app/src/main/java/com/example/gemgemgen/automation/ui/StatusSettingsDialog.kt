@@ -19,9 +19,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
@@ -45,6 +49,7 @@ import com.example.gemgemgen.remote.domain.RemoteAutomationStatus
 import com.example.gemgemgen.ui.theme.AppConfirmDialogContent
 import com.example.gemgemgen.ui.theme.AppDialogHostShell
 import com.example.gemgemgen.ui.theme.AppTheme
+import com.example.gemgemgen.ui.theme.NeuButton
 import com.example.gemgemgen.ui.theme.NeuPillButton
 import com.example.gemgemgen.ui.theme.AppThemeMode
 import com.example.gemgemgen.ui.theme.AppThemePalette
@@ -395,8 +400,7 @@ private fun StatusSettingsDialogContent(
                     }
 
                     if (uiState.remoteDisconnectMessage.isNotBlank()) {
-                        val isPositiveFeedback = uiState.remoteDisconnectMessage == "원격 연결을 끊었습니다." ||
-                            uiState.remoteDisconnectMessage == "연결을 새로고침했습니다."
+                        val isPositiveFeedback = !uiState.remoteFeedbackIsError
                         Text(
                             text = uiState.remoteDisconnectMessage,
                             style = MaterialTheme.typography.bodySmall,
@@ -415,48 +419,68 @@ private fun StatusSettingsDialogContent(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                OutlinedButton(
+                                NeuButton(
                                     onClick = { actions.retryRemoteConnection() },
                                     enabled = !uiState.isRetryingRemote && !uiState.isDisconnectingRemote,
-                                    modifier = Modifier.weight(1f),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = AppTheme.colors.primary,
-                                        disabledContentColor = AppTheme.colors.textSecondary.copy(alpha = 0.38f)
-                                    ),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (!uiState.isRetryingRemote && !uiState.isDisconnectingRemote) {
-                                            AppTheme.colors.primary.copy(alpha = 0.5f)
-                                        } else {
-                                            AppTheme.colors.cardBorder
-                                        }
-                                    )
+                                    isPrimary = false,
+                                    elevation = 0.dp,
+                                    containerColor = AppTheme.colors.primary.copy(alpha = 0.14f),
+                                    contentColor = AppTheme.colors.primary,
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(42.dp)
                                 ) {
-                                    Text(if (uiState.isRetryingRemote) "새로고침 중…" else "연결 새로고침")
+                                    if (uiState.isRetryingRemote) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = AppTheme.colors.primary
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "연결 중…",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "연결 새로고침",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
 
                                 if (isRemoteConnected) {
                                     val canDisconnect = (mode != AutomationMode.SENDER || !isRemoteRunning) &&
                                         !uiState.isDisconnectingRemote &&
                                         !uiState.isRetryingRemote
-                                    OutlinedButton(
+                                    NeuButton(
                                         onClick = { actions.disconnectRemoteDevice() },
                                         enabled = canDisconnect,
-                                        modifier = Modifier.weight(1f),
-                                        colors = ButtonDefaults.outlinedButtonColors(
-                                            contentColor = AppTheme.colors.error,
-                                            disabledContentColor = AppTheme.colors.textSecondary.copy(alpha = 0.38f)
-                                        ),
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (canDisconnect) {
-                                                AppTheme.colors.error.copy(alpha = 0.5f)
-                                            } else {
-                                                AppTheme.colors.cardBorder
-                                            }
-                                        )
+                                        isPrimary = false,
+                                        elevation = 0.dp,
+                                        containerColor = AppTheme.colors.error.copy(alpha = 0.12f),
+                                        contentColor = AppTheme.colors.error,
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(42.dp)
                                     ) {
-                                        Text(if (uiState.isDisconnectingRemote) "연결 끊는 중…" else "연결 끊기")
+                                        Text(
+                                            text = if (uiState.isDisconnectingRemote) "연결 끊는 중…" else "연결 끊기",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
                                 }
                             }

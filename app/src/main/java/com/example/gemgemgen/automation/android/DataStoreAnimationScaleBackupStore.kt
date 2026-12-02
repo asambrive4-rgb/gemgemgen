@@ -6,19 +6,21 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.gemgemgen.automation.usecase.AnimationScaleBackupStore
 import com.example.gemgemgen.automation.usecase.AnimationScales
-import java.io.IOException
+import com.example.gemgemgen.core.android.DataStoreInitialLoadGate
+import com.example.gemgemgen.core.android.safeData
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 private val Context.animationScaleBackupDataStore: DataStore<Preferences> by preferencesDataStore(
     name = DataStoreAnimationScaleBackupStore.DATASTORE_NAME
@@ -32,11 +34,10 @@ class DataStoreAnimationScaleBackupStore(
 
     @Volatile
     private var cachedScales: AnimationScales? = null
-    @Volatile
-    private var hasBackup: Boolean = false
+    private val loadGate = DataStoreInitialLoadGate()
+    private val writeMutex = Mutex()
 
-    val scalesFlow: Flow<AnimationScales?> = dataStore.data
-        .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+    val scalesFlow: Flow<AnimationScales?> = dataStore.safeData
         .map { preferences ->
             if (preferences[KEY_HAS_BACKUP] != true) {
                 null
@@ -51,45 +52,59 @@ class DataStoreAnimationScaleBackupStore(
 
     init {
         scope.launch {
-            scalesFlow.collect { scales ->
-                cachedScales = scales
-                hasBackup = scales != null
-            }
+            loadGate.ensureLoaded(::loadInitialFromDataStore)
         }
     }
 
+    private suspend fun loadInitialFromDataStore() {
+        cachedScales = scalesFlow.first()
+    }
+
+    private fun ensureLoadedSync() {
+        loadGate.awaitLoaded(::loadInitialFromDataStore)
+    }
+
     override fun load(): AnimationScales? {
+        ensureLoadedSync()
         return cachedScales
     }
 
     override fun save(scales: AnimationScales) {
+        ensureLoadedSync()
         cachedScales = scales
-        hasBackup = true
         scope.launch {
             saveAsync(scales)
         }
     }
 
     suspend fun saveAsync(scales: AnimationScales) {
-        dataStore.edit { preferences ->
-            preferences[KEY_HAS_BACKUP] = true
-            preferences[KEY_WINDOW_SCALE] = scales.windowScale
-            preferences[KEY_TRANSITION_SCALE] = scales.transitionScale
-            preferences[KEY_ANIMATOR_SCALE] = scales.animatorScale
+        loadGate.ensureLoaded(::loadInitialFromDataStore)
+        cachedScales = scales
+        writeMutex.withLock {
+            dataStore.edit { preferences ->
+                preferences[KEY_HAS_BACKUP] = true
+                preferences[KEY_WINDOW_SCALE] = scales.windowScale
+                preferences[KEY_TRANSITION_SCALE] = scales.transitionScale
+                preferences[KEY_ANIMATOR_SCALE] = scales.animatorScale
+            }
         }
     }
 
     override fun clear() {
+        ensureLoadedSync()
         cachedScales = null
-        hasBackup = false
         scope.launch {
             clearAsync()
         }
     }
 
     suspend fun clearAsync() {
-        dataStore.edit { preferences ->
-            preferences.clear()
+        loadGate.ensureLoaded(::loadInitialFromDataStore)
+        cachedScales = null
+        writeMutex.withLock {
+            dataStore.edit { preferences ->
+                preferences.clear()
+            }
         }
     }
 

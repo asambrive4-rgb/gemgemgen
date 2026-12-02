@@ -5,21 +5,23 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.gemgemgen.core.android.DataStoreInitialLoadGate
+import com.example.gemgemgen.core.android.safeData
 import com.example.gemgemgen.core.credential.domain.AnalysisModelRole
 import com.example.gemgemgen.core.credential.domain.AnalysisProvider
 import com.example.gemgemgen.core.credential.domain.GeminiApiKeyRecord
 import com.example.gemgemgen.core.credential.usecase.GeminiApiKeyRepository
-import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -44,33 +46,40 @@ class AndroidEncryptedGeminiApiKeyRepository internal constructor(
     private var cachedRecords: List<StoredGeminiApiKey> = emptyList()
     private val cachedRoleProviders = ConcurrentHashMap<String, String>()
     private val cachedRoleModels = ConcurrentHashMap<String, String>()
+    private val loadGate = DataStoreInitialLoadGate()
+    private val writeMutex = Mutex()
 
     init {
         scope.launch {
-            dataStore.data
-                .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
-                .collect { preferences ->
-                    val raw = preferences[KEY_PREF_RECORDS]
-                    if (!raw.isNullOrBlank()) {
-                        cachedRecords = runCatching {
-                            credentialJson.decodeFromString<List<StoredGeminiApiKey>>(raw)
-                                .filter { it.isValid }
-                        }.getOrDefault(emptyList())
-                    }
-                    for (role in AnalysisModelRole.entries) {
-                        val providerKey = stringPreferencesKey(roleProviderKey(role.storageValue))
-                        val storedProvider = preferences[providerKey]
-                        if (!storedProvider.isNullOrBlank()) {
-                            cachedRoleProviders[role.storageValue] = AnalysisProvider.fromStorage(storedProvider).storageValue
-                        }
-                        val modelKey = stringPreferencesKey(roleModelKey(role.storageValue))
-                        val storedModel = preferences[modelKey]
-                        if (!storedModel.isNullOrBlank()) {
-                            cachedRoleModels[role.storageValue] = storedModel
-                        }
-                    }
-                }
+            loadGate.ensureLoaded(::loadInitialFromDataStore)
         }
+    }
+
+    private suspend fun loadInitialFromDataStore() {
+        val preferences = dataStore.safeData.first()
+        val raw = preferences[KEY_PREF_RECORDS]
+        if (!raw.isNullOrBlank()) {
+            cachedRecords = runCatching {
+                credentialJson.decodeFromString<List<StoredGeminiApiKey>>(raw)
+                    .filter { it.isValid }
+            }.getOrDefault(emptyList())
+        }
+        for (role in AnalysisModelRole.entries) {
+            val providerKey = stringPreferencesKey(roleProviderKey(role.storageValue))
+            val storedProvider = preferences[providerKey]
+            if (!storedProvider.isNullOrBlank()) {
+                cachedRoleProviders[role.storageValue] = AnalysisProvider.fromStorage(storedProvider).storageValue
+            }
+            val modelKey = stringPreferencesKey(roleModelKey(role.storageValue))
+            val storedModel = preferences[modelKey]
+            if (!storedModel.isNullOrBlank()) {
+                cachedRoleModels[role.storageValue] = storedModel
+            }
+        }
+    }
+
+    private fun ensureLoadedSync() {
+        loadGate.awaitLoaded(::loadInitialFromDataStore)
     }
 
     override fun listKeys(): List<GeminiApiKeyRecord> {
@@ -123,6 +132,7 @@ class AndroidEncryptedGeminiApiKeyRepository internal constructor(
     }
 
     override fun getRoleProvider(role: String): String {
+        ensureLoadedSync()
         val analysisRole = AnalysisModelRole.fromStorage(role)
         val stored = cachedRoleProviders[analysisRole.storageValue]
         if (!stored.isNullOrBlank()) {
@@ -132,27 +142,36 @@ class AndroidEncryptedGeminiApiKeyRepository internal constructor(
     }
 
     override fun setRoleProvider(role: String, providerId: String) {
+        ensureLoadedSync()
         val analysisRole = AnalysisModelRole.fromStorage(role)
         val provider = AnalysisProvider.fromStorage(providerId)
         val providerPrefKey = stringPreferencesKey(roleProviderKey(analysisRole.storageValue))
         val modelPrefKey = stringPreferencesKey(roleModelKey(analysisRole.storageValue))
         cachedRoleProviders[analysisRole.storageValue] = provider.storageValue
+        val currentModel = cachedRoleModels[analysisRole.storageValue]
+        val updatedModel = if (currentModel.isNullOrBlank() ||
+            !AnalysisProvider.isModelForProvider(currentModel, provider)
+        ) {
+            defaultModelFor(analysisRole, provider).also {
+                cachedRoleModels[analysisRole.storageValue] = it
+            }
+        } else {
+            null
+        }
         scope.launch {
-            dataStore.edit { preferences ->
-                preferences[providerPrefKey] = provider.storageValue
-                val currentModel = preferences[modelPrefKey]
-                if (currentModel.isNullOrBlank() ||
-                    !AnalysisProvider.isModelForProvider(currentModel, provider)
-                ) {
-                    val defaultModel = defaultModelFor(analysisRole, provider)
-                    preferences[modelPrefKey] = defaultModel
-                    cachedRoleModels[analysisRole.storageValue] = defaultModel
+            writeMutex.withLock {
+                dataStore.edit { preferences ->
+                    preferences[providerPrefKey] = provider.storageValue
+                    if (updatedModel != null) {
+                        preferences[modelPrefKey] = updatedModel
+                    }
                 }
             }
         }
     }
 
     override fun getRoleModel(role: String): String {
+        ensureLoadedSync()
         val analysisRole = AnalysisModelRole.fromStorage(role)
         val provider = AnalysisProvider.fromStorage(getRoleProvider(role))
         val stored = cachedRoleModels[analysisRole.storageValue]
@@ -165,6 +184,7 @@ class AndroidEncryptedGeminiApiKeyRepository internal constructor(
     }
 
     override fun setRoleModel(role: String, modelId: String) {
+        ensureLoadedSync()
         val analysisRole = AnalysisModelRole.fromStorage(role)
         val provider = AnalysisProvider.fromStorage(getRoleProvider(role))
         val normalized = if (AnalysisProvider.isModelForProvider(modelId, provider)) {
@@ -175,8 +195,10 @@ class AndroidEncryptedGeminiApiKeyRepository internal constructor(
         val key = stringPreferencesKey(roleModelKey(analysisRole.storageValue))
         cachedRoleModels[analysisRole.storageValue] = normalized
         scope.launch {
-            dataStore.edit { preferences ->
-                preferences[key] = normalized
+            writeMutex.withLock {
+                dataStore.edit { preferences ->
+                    preferences[key] = normalized
+                }
             }
         }
     }
@@ -196,15 +218,19 @@ class AndroidEncryptedGeminiApiKeyRepository internal constructor(
     private fun roleModelKey(role: String): String = "${KEY_ROLE_MODEL_PREFIX}$role"
 
     private fun readRecords(): List<StoredGeminiApiKey> {
+        ensureLoadedSync()
         return cachedRecords
     }
 
     private fun writeRecords(records: List<StoredGeminiApiKey>) {
+        ensureLoadedSync()
         cachedRecords = records
         val jsonArray = credentialJson.encodeToString(records)
         scope.launch {
-            dataStore.edit { preferences ->
-                preferences[KEY_PREF_RECORDS] = jsonArray
+            writeMutex.withLock {
+                dataStore.edit { preferences ->
+                    preferences[KEY_PREF_RECORDS] = jsonArray
+                }
             }
         }
     }

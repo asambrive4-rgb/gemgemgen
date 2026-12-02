@@ -7,21 +7,23 @@ import android.net.Uri
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.gemgemgen.core.android.DataStoreInitialLoadGate
+import com.example.gemgemgen.core.android.safeData
 import com.example.gemgemgen.wildcard.usecase.FolderSelectionResult
 import com.example.gemgemgen.wildcard.usecase.WildcardFolderRepository
 import com.example.gemgemgen.wildcard.usecase.WildcardLinkedFilesRepository
-import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 private val Context.wildcardFolderDataStore: DataStore<Preferences> by preferencesDataStore(
     name = AndroidWildcardFolderRepository.DATASTORE_NAME
@@ -33,14 +35,18 @@ class AndroidWildcardFolderRepository(
 ) : WildcardFolderRepository, WildcardLinkedFilesRepository {
     @Volatile
     private var cachedLinkedFiles: Set<String>? = null
+    private val linkedLoadGate = DataStoreInitialLoadGate()
+    private val linkedWriteMutex = Mutex()
 
     init {
         scope.launch {
-            observeLinkedFileNames().collect { files ->
-                cachedLinkedFiles = files
-            }
+            linkedLoadGate.ensureLoaded(::loadInitialLinkedFiles)
         }
         initCachedFolderUri(context)
+    }
+
+    private suspend fun loadInitialLinkedFiles() {
+        cachedLinkedFiles = observeLinkedFileNames().first()
     }
 
     override fun save(folderUri: String): FolderSelectionResult {
@@ -63,29 +69,25 @@ class AndroidWildcardFolderRepository(
     override fun getFolderUri(): String? = getFolderUri(context)?.toString()
 
     override fun observeLinkedFileNames(): Flow<Set<String>> {
-        return context.applicationContext.wildcardFolderDataStore.data
-            .catch { exception ->
-                if (exception is IOException) {
-                    emit(emptyPreferences())
-                } else {
-                    throw exception
-                }
-            }
+        return context.applicationContext.wildcardFolderDataStore.safeData
             .map { preferences ->
-                val files = preferences[KEY_LINKED_FILES].orEmpty()
-                cachedLinkedFiles = files
-                files
+                preferences[KEY_LINKED_FILES].orEmpty()
             }
     }
 
     override fun getLinkedFileNames(): Set<String> {
+        linkedLoadGate.awaitLoaded(::loadInitialLinkedFiles)
         return cachedLinkedFiles ?: emptySet()
     }
 
     override suspend fun saveLinkedFileNames(fileNames: Set<String>) {
-        cachedLinkedFiles = fileNames
-        context.applicationContext.wildcardFolderDataStore.edit { preferences ->
-            preferences[KEY_LINKED_FILES] = fileNames
+        linkedLoadGate.ensureLoaded(::loadInitialLinkedFiles)
+        val snapshot = fileNames.toSet()
+        cachedLinkedFiles = snapshot
+        linkedWriteMutex.withLock {
+            context.applicationContext.wildcardFolderDataStore.edit { preferences ->
+                preferences[KEY_LINKED_FILES] = snapshot
+            }
         }
     }
 
@@ -96,37 +98,38 @@ class AndroidWildcardFolderRepository(
 
         @Volatile
         private var cachedFolderUri: Uri? = null
-        @Volatile
-        private var isObserverStarted: Boolean = false
+        private val folderLoadGate = DataStoreInitialLoadGate()
+        private val folderWriteMutex = Mutex()
         private val globalScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+        private suspend fun loadFolderUriFromDataStore(context: Context) {
+            val preferences = context.applicationContext.wildcardFolderDataStore.safeData.first()
+            cachedFolderUri = preferences[KEY_FOLDER_URI]?.let(Uri::parse)
+        }
+
         internal fun initCachedFolderUri(context: Context) {
-            if (isObserverStarted) return
-            synchronized(this) {
-                if (isObserverStarted) return
-                isObserverStarted = true
-                globalScope.launch {
-                    context.applicationContext.wildcardFolderDataStore.data
-                        .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
-                        .collect { preferences ->
-                            cachedFolderUri = preferences[KEY_FOLDER_URI]?.let(Uri::parse)
-                        }
-                }
+            val appContext = context.applicationContext
+            globalScope.launch {
+                folderLoadGate.ensureLoaded { loadFolderUriFromDataStore(appContext) }
             }
         }
 
         fun saveFolderUri(context: Context, uri: Uri) {
+            val appContext = context.applicationContext
+            folderLoadGate.awaitLoaded { loadFolderUriFromDataStore(appContext) }
             cachedFolderUri = uri
-            initCachedFolderUri(context)
             globalScope.launch {
-                context.applicationContext.wildcardFolderDataStore.edit { preferences ->
-                    preferences[KEY_FOLDER_URI] = uri.toString()
+                folderWriteMutex.withLock {
+                    appContext.wildcardFolderDataStore.edit { preferences ->
+                        preferences[KEY_FOLDER_URI] = uri.toString()
+                    }
                 }
             }
         }
 
         fun getFolderUri(context: Context): Uri? {
-            initCachedFolderUri(context)
+            val appContext = context.applicationContext
+            folderLoadGate.awaitLoaded { loadFolderUriFromDataStore(appContext) }
             return cachedFolderUri
         }
     }

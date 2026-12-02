@@ -29,12 +29,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.maxLength
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -56,7 +57,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -75,6 +78,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.example.gemgemgen.analysis.domain.AnalysisCategory
 import com.example.gemgemgen.analysis.domain.AnalysisDirection
 import com.example.gemgemgen.analysis.domain.AnalysisDirectionCatalog
@@ -1294,12 +1298,47 @@ private fun TossSplitTxtGenerateButton(
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
-    var text by remember { mutableStateOf(count.toString()) }
+    val countState = rememberTextFieldState(initialText = count.toString())
     var isFocused by remember { mutableStateOf(false) }
+    val onCountChangeLatest by rememberUpdatedState(onCountChange)
 
     LaunchedEffect(count, isFocused) {
-        if (!isFocused && text != count.toString()) {
-            text = count.toString()
+        val target = count.toString()
+        if (!isFocused && !countState.text.contentEquals(target)) {
+            countState.setTextAndPlaceCursorAtEnd(target)
+        }
+    }
+
+    LaunchedEffect(countState) {
+        snapshotFlow { countState.text.toString() }
+            .distinctUntilChanged()
+            .collect { input ->
+                input.toIntOrNull()?.let { parsed ->
+                    onCountChangeLatest(parsed)
+                }
+            }
+    }
+
+    val commitCount: () -> Unit = {
+        val parsed = countState.text.toString().toIntOrNull()
+        val coerced = AnalysisTxtCountPolicy.coerce(parsed ?: count)
+        val coercedText = coerced.toString()
+        if (!countState.text.contentEquals(coercedText)) {
+            countState.setTextAndPlaceCursorAtEnd(coercedText)
+        }
+        onCountChangeLatest(coerced)
+    }
+
+    val countInputTransformation = remember {
+        InputTransformation {
+            for (i in length - 1 downTo 0) {
+                if (!asCharSequence()[i].isDigit()) {
+                    replace(i, i + 1, "")
+                }
+            }
+            if (length > 3) {
+                replace(3, length, "")
+            }
         }
     }
 
@@ -1336,14 +1375,8 @@ private fun TossSplitTxtGenerateButton(
                 maxLines = 1
             )
             BasicTextField(
-                value = text,
-                onValueChange = { input ->
-                    val digits = input.filter { it.isDigit() }.take(3)
-                    text = digits
-                    digits.toIntOrNull()?.let { parsed ->
-                        onCountChange(parsed)
-                    }
-                },
+                state = countState,
+                inputTransformation = countInputTransformation,
                 textStyle = TextStyle(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -1354,16 +1387,11 @@ private fun TossSplitTxtGenerateButton(
                     keyboardType = KeyboardType.Number,
                     imeAction = ImeAction.Done
                 ),
-                keyboardActions = KeyboardActions(
-                    onDone = {
-                        val parsed = text.toIntOrNull()
-                        val coerced = AnalysisTxtCountPolicy.coerce(parsed ?: count)
-                        text = coerced.toString()
-                        onCountChange(coerced)
-                        focusManager.clearFocus(force = true)
-                    }
-                ),
-                singleLine = true,
+                onKeyboardAction = {
+                    commitCount()
+                    focusManager.clearFocus(force = true)
+                },
+                lineLimits = TextFieldLineLimits.SingleLine,
                 cursorBrush = SolidColor(AppTheme.colors.primary),
                 modifier = Modifier
                     .widthIn(min = 24.dp, max = 42.dp)
@@ -1371,10 +1399,7 @@ private fun TossSplitTxtGenerateButton(
                         val wasFocused = isFocused
                         isFocused = focusState.isFocused
                         if (wasFocused && !focusState.isFocused) {
-                            val parsed = text.toIntOrNull()
-                            val coerced = AnalysisTxtCountPolicy.coerce(parsed ?: count)
-                            text = coerced.toString()
-                            onCountChange(coerced)
+                            commitCount()
                         }
                     }
             )

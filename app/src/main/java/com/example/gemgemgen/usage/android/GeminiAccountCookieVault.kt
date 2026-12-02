@@ -1,13 +1,35 @@
-// 역할: 다중 제미나이 계정 간 WebView 세션 쿠키가 섞이지 않도록 계정별로 쿠키를 백업·복원·격리하는 볼트입니다.
+// 역할: 다중 제미나이 계정 간 WebView 세션 쿠키가 섞이지 않도록 Jetpack DataStore(기존 SharedPreferences 자동 마이그레이션 포함)를 사용해 계정별로 쿠키를 백업·복원·격리하는 볼트입니다.
 package com.example.gemgemgen.usage.android
 
-import android.content.SharedPreferences
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.SharedPreferencesMigration
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.gemgemgen.core.android.DataStoreInitialLoadGate
+import com.example.gemgemgen.core.android.safeData
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+
+private val Context.geminiCookieVaultDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = GeminiAccountCookieVault.DATASTORE_NAME,
+    produceMigrations = { context ->
+        listOf(SharedPreferencesMigration(context, GeminiAccountCookieVault.PREFS_NAME))
+    }
+)
 
 /**
  * 계정별 WebView 프로필의 쿠키 스냅샷을 도메인별로 격리 보관하는 저장소.
@@ -18,47 +40,96 @@ import kotlinx.serialization.json.jsonPrimitive
  *   이중으로 덮어쓰지 않도록 분류·중복 제거하여 Google의 `CookieMismatch` 오류를 방지합니다.
  */
 internal class GeminiAccountCookieVault(
-    private val sharedPreferences: SharedPreferences? = null
+    private val dataStore: DataStore<Preferences>? = null,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
-    private val inMemoryVault = LinkedHashMap<String, Map<String, List<String>>>()
+    constructor(context: Context) : this(context.applicationContext.geminiCookieVaultDataStore)
 
-    @Synchronized
+    private val vaultLock = Any()
+    private val inMemoryVault = LinkedHashMap<String, Map<String, List<String>>>()
+    private val loadGate = DataStoreInitialLoadGate()
+    private val writeMutex = Mutex()
+
+    init {
+        if (dataStore != null) {
+            scope.launch {
+                loadGate.ensureLoaded(::loadInitialFromDataStore)
+            }
+        } else {
+            loadGate.awaitLoaded { }
+        }
+    }
+
+    private suspend fun loadInitialFromDataStore() {
+        val prefs = dataStore?.safeData?.first() ?: return
+        synchronized(vaultLock) {
+            prefs.asMap().forEach { (key, value) ->
+                if (key.name.startsWith(COOKIE_KEY_PREFIX) && value is String) {
+                    val profileName = key.name.removePrefix(COOKIE_KEY_PREFIX)
+                    val parsed = sanitizeCookiesByOrigin(parseCookieMapJson(value))
+                    if (profileName.isNotBlank() && parsed.isNotEmpty()) {
+                        inMemoryVault[profileName] = parsed
+                    }
+                }
+            }
+        }
+    }
+
+    private fun ensureLoadedSync() {
+        if (dataStore == null) return
+        loadGate.awaitLoaded(::loadInitialFromDataStore)
+    }
+
     fun loadCookiesForProfile(profileName: String): Map<String, List<String>> {
         if (profileName.isBlank()) return emptyMap()
-        inMemoryVault[profileName]?.let { return it }
-
-        val rawJson = sharedPreferences?.getString(prefKey(profileName), null)
-        val parsed = sanitizeCookiesByOrigin(parseCookieMapJson(rawJson))
-        if (parsed.isNotEmpty()) {
-            inMemoryVault[profileName] = parsed
+        ensureLoadedSync()
+        return synchronized(vaultLock) {
+            inMemoryVault[profileName].orEmpty()
         }
-        return parsed
     }
 
-    @Synchronized
     fun saveCookiesForProfile(profileName: String, cookiesByOrigin: Map<String, List<String>>) {
         if (profileName.isBlank()) return
+        ensureLoadedSync()
         val sanitized = sanitizeCookiesByOrigin(cookiesByOrigin)
-
-        inMemoryVault[profileName] = sanitized
-        sharedPreferences?.edit()
-            ?.putString(prefKey(profileName), serializeCookieMapJson(sanitized))
-            ?.apply()
+        synchronized(vaultLock) {
+            inMemoryVault[profileName] = sanitized
+        }
+        val store = dataStore ?: return
+        val serialized = serializeCookieMapJson(sanitized)
+        val key = stringPreferencesKey(prefKey(profileName))
+        scope.launch {
+            writeMutex.withLock {
+                store.edit { preferences ->
+                    preferences[key] = serialized
+                }
+            }
+        }
     }
 
-    @Synchronized
     fun clearProfile(profileName: String) {
         if (profileName.isBlank()) return
-        inMemoryVault.remove(profileName)
-        sharedPreferences?.edit()
-            ?.remove(prefKey(profileName))
-            ?.apply()
+        ensureLoadedSync()
+        synchronized(vaultLock) {
+            inMemoryVault.remove(profileName)
+        }
+        val store = dataStore ?: return
+        val key = stringPreferencesKey(prefKey(profileName))
+        scope.launch {
+            writeMutex.withLock {
+                store.edit { preferences ->
+                    preferences.remove(key)
+                }
+            }
+        }
     }
 
-    private fun prefKey(profileName: String): String = "cookies_$profileName"
+    private fun prefKey(profileName: String): String = "$COOKIE_KEY_PREFIX$profileName"
 
     companion object {
         const val PREFS_NAME = "gemini_multi_account_cookie_vault"
+        const val DATASTORE_NAME = "gemini_multi_account_cookie_vault"
+        private const val COOKIE_KEY_PREFIX = "cookies_"
 
         val TRACKED_GOOGLE_ORIGINS = listOf(
             "https://gemini.google.com",

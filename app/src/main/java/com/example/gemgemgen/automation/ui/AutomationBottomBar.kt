@@ -1,8 +1,7 @@
-// 역할: 자동화 화면 하단에 고정되어 시작·중지·원격 실행을 제어하고 최신 실행·유지보수 상태를 단일 행(말줄임)으로 표시하는 무테두리 플로팅 액션 독 UI를 제공합니다.
+// 역할: 자동화 화면 하단에 고정되어 시작·중지·원격 실행을 제어하고 송신 모드 원터치 연결·새로고침 알약 또는 최신 실행·유지보수 상태를 단일 행으로 표시하는 무테두리 플로팅 액션 독 UI를 제공합니다.
 package com.example.gemgemgen.automation.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,8 +14,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -25,10 +26,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.gemgemgen.automation.domain.AutomationRunState
+import com.example.gemgemgen.remote.domain.formatCompactRemoteDeviceName
 import com.example.gemgemgen.ui.theme.AppTheme
 import com.example.gemgemgen.ui.theme.NeuButton
 import com.example.gemgemgen.ui.theme.NeuCard
@@ -43,6 +51,10 @@ internal fun AutomationBottomBar(
     isRunning: Boolean,
     automationState: AutomationRunState,
     isRemoteSendMode: Boolean = false,
+    isRemoteConnected: Boolean = false,
+    remoteDeviceName: String = "",
+    isRetryingRemote: Boolean = false,
+    onRetryRemoteConnection: () -> Unit = {},
     hasPreStartMemoryCleanup: Boolean = false,
     footerStatus: FooterStatusInfo? = null,
     modifier: Modifier = Modifier
@@ -79,13 +91,161 @@ internal fun AutomationBottomBar(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            AutomationStatusSection(
-                automationState = automationState,
-                footerStatus = footerStatus,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 4.dp)
-            )
+            val showRemoteReconnectPill = isRemoteSendMode &&
+                !isRunning &&
+                (automationState is AutomationRunState.Failure || footerStatus?.isRemoteConnectionStatus == true)
+
+            if (showRemoteReconnectPill) {
+                RemoteConnectionActionPill(
+                    isConnected = isRemoteConnected,
+                    remoteDeviceName = remoteDeviceName,
+                    isRetrying = isRetryingRemote,
+                    failureMessage = (automationState as? AutomationRunState.Failure)?.message,
+                    onClick = onRetryRemoteConnection,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                AutomationStatusSection(
+                    automationState = automationState,
+                    footerStatus = footerStatus,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteConnectionActionPill(
+    isConnected: Boolean,
+    remoteDeviceName: String,
+    isRetrying: Boolean,
+    failureMessage: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val isFailure = failureMessage != null && !isRetrying
+    val containerColor = when {
+        isRetrying -> AppTheme.colors.primary.copy(alpha = 0.14f)
+        isFailure -> AppTheme.colors.error.copy(alpha = 0.12f)
+        isConnected -> AppTheme.colors.insetBed
+        else -> AppTheme.colors.primary.copy(alpha = 0.14f)
+    }
+    val contentColor = when {
+        isRetrying -> AppTheme.colors.primary
+        isFailure -> AppTheme.colors.error
+        isConnected -> AppTheme.colors.textPrimary
+        else -> AppTheme.colors.primary
+    }
+    val description = when {
+        isRetrying -> "수신 기기 연결 중"
+        isFailure -> "원격 오류: $failureMessage. 탭하여 재연결"
+        isConnected -> "${formatCompactRemoteDeviceName(remoteDeviceName)} 연결됨. 탭하여 연결 새로고침"
+        else -> "수신 기기 재연결"
+    }
+
+    NeuButton(
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
+        enabled = !isRetrying,
+        isPrimary = false,
+        elevation = 0.dp,
+        containerColor = containerColor,
+        contentColor = contentColor,
+        shape = RoundedCornerShape(13.dp),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+        modifier = modifier
+            .height(42.dp)
+            .semantics {
+                role = Role.Button
+                contentDescription = description
+            }
+    ) {
+        when {
+            isRetrying -> {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    color = AppTheme.colors.primary
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = "연결 중",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            isFailure -> {
+                Surface(
+                    modifier = Modifier.size(7.dp),
+                    shape = RoundedCornerShape(50),
+                    color = AppTheme.colors.error
+                ) {}
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = failureMessage.orEmpty(),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = null,
+                    tint = AppTheme.colors.error,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            isConnected -> {
+                Surface(
+                    modifier = Modifier.size(8.dp),
+                    shape = RoundedCornerShape(50),
+                    color = AppTheme.colors.accent
+                ) {}
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = formatCompactRemoteDeviceName(remoteDeviceName),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = null,
+                    tint = AppTheme.colors.textSecondary,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            else -> {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = null,
+                    tint = AppTheme.colors.primary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "재연결",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
         }
     }
 }
@@ -136,14 +296,15 @@ private fun AutomationStatusSection(
             color = dotColor
         ) {}
 
-        if (isRunning &&
-            automationState.currentIndex != null &&
-            automationState.totalCount != null
-        ) {
-            ProgressBadge(
-                currentIndex = automationState.currentIndex,
-                totalCount = automationState.totalCount
-            )
+        if (isRunning) {
+            val currentIndex = automationState.currentIndex
+            val totalCount = automationState.totalCount
+            if (currentIndex != null && totalCount != null) {
+                ProgressBadge(
+                    currentIndex = currentIndex,
+                    totalCount = totalCount
+                )
+            }
         }
 
         Text(

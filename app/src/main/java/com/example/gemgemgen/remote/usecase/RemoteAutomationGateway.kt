@@ -11,6 +11,7 @@ interface RemoteAutomationGateway : AutoCloseable {
     val status: StateFlow<RemoteAutomationStatus>
 
     fun selectMode(mode: AutomationMode)
+    fun onForegroundResumed() {}
     suspend fun disconnect(): RemoteActionResult
     suspend fun retryConnection(): RemoteActionResult = RemoteActionResult.Success
     suspend fun send(request: RemoteAutomationRequest)

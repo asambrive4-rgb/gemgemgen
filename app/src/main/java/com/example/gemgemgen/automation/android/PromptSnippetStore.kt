@@ -5,19 +5,21 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.gemgemgen.automation.domain.PromptSnippet
 import com.example.gemgemgen.automation.usecase.PromptSnippetRepository
-import java.io.IOException
+import com.example.gemgemgen.core.android.DataStoreInitialLoadGate
+import com.example.gemgemgen.core.android.safeData
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -43,71 +45,68 @@ class PromptSnippetStore(
     @Volatile
     private var cachedCategories: List<String>? = null
 
-    val snippets: Flow<List<PromptSnippet>> = dataStore.data
-        .catch { exception ->
-            if (exception is IOException) {
-                emit(emptyPreferences())
-            } else {
-                throw exception
-            }
-        }
+    private val loadGate = DataStoreInitialLoadGate()
+    private val writeMutex = Mutex()
+
+    val snippets: Flow<List<PromptSnippet>> = dataStore.safeData
         .map { preferences ->
-            parseSnippets(preferences[KEY_SNIPPET_ITEMS]).also {
-                cachedSnippets = it
-            }
+            parseSnippets(preferences[KEY_SNIPPET_ITEMS])
         }
 
-    val categories: Flow<List<String>> = dataStore.data
-        .catch { exception ->
-            if (exception is IOException) {
-                emit(emptyPreferences())
-            } else {
-                throw exception
-            }
-        }
+    val categories: Flow<List<String>> = dataStore.safeData
         .map { preferences ->
-            parseCategories(preferences[KEY_SNIPPET_CATEGORIES]).also {
-                cachedCategories = it
-            }
+            parseCategories(preferences[KEY_SNIPPET_CATEGORIES])
         }
 
     init {
         scope.launch {
-            snippets.collect {
-                // updates cachedSnippets
-            }
-        }
-        scope.launch {
-            categories.collect {
-                // updates cachedCategories
-            }
+            loadGate.ensureLoaded(::loadInitialFromDataStore)
         }
     }
 
+    private suspend fun loadInitialFromDataStore() {
+        val preferences = dataStore.safeData.first()
+        cachedSnippets = parseSnippets(preferences[KEY_SNIPPET_ITEMS])
+        cachedCategories = parseCategories(preferences[KEY_SNIPPET_CATEGORIES])
+    }
+
+    private fun ensureLoadedSync() {
+        loadGate.awaitLoaded(::loadInitialFromDataStore)
+    }
+
     override fun load(): List<PromptSnippet> {
+        ensureLoadedSync()
         return cachedSnippets ?: emptyList()
     }
 
     override fun save(snippets: List<PromptSnippet>) {
-        cachedSnippets = snippets.toList()
+        ensureLoadedSync()
+        val snapshot = snippets.toList()
+        cachedSnippets = snapshot
         scope.launch {
-            saveAsync(snippets)
+            saveAsync(snapshot)
         }
     }
 
     suspend fun saveAsync(snippets: List<PromptSnippet>) {
-        cachedSnippets = snippets.toList()
-        val jsonString = serializeSnippets(snippets)
-        dataStore.edit { preferences ->
-            preferences[KEY_SNIPPET_ITEMS] = jsonString
+        loadGate.ensureLoaded(::loadInitialFromDataStore)
+        val snapshot = snippets.toList()
+        cachedSnippets = snapshot
+        val jsonString = serializeSnippets(snapshot)
+        writeMutex.withLock {
+            dataStore.edit { preferences ->
+                preferences[KEY_SNIPPET_ITEMS] = jsonString
+            }
         }
     }
 
     override fun loadCategories(): List<String> {
+        ensureLoadedSync()
         return cachedCategories ?: emptyList()
     }
 
     override fun saveCategories(categories: List<String>) {
+        ensureLoadedSync()
         val sanitized = sanitizeCategories(categories)
         cachedCategories = sanitized
         scope.launch {
@@ -116,11 +115,14 @@ class PromptSnippetStore(
     }
 
     suspend fun saveCategoriesAsync(categories: List<String>) {
+        loadGate.ensureLoaded(::loadInitialFromDataStore)
         val sanitized = sanitizeCategories(categories)
         cachedCategories = sanitized
         val jsonString = serializeCategories(sanitized)
-        dataStore.edit { preferences ->
-            preferences[KEY_SNIPPET_CATEGORIES] = jsonString
+        writeMutex.withLock {
+            dataStore.edit { preferences ->
+                preferences[KEY_SNIPPET_CATEGORIES] = jsonString
+            }
         }
     }
 

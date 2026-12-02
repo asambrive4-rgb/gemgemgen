@@ -1,9 +1,9 @@
-// 역할: 원격 기기 간 주고받는 무인증 메시지 형식(실행, 취소, 횟수 변경, 메모리 정리, Gemini 계정 전환 포함)과 패킷 프로토콜을 정의합니다.
-package com.example.gemgemgen.remote.android
+// 역할: 앱·PC 송신기·수신 기기가 함께 쓰는 무인증 원격 메시지 형식(실행, 취소, 횟수 변경, 관찰 구독, 메모리 정리, 계정 전환, 핑 및 진행 중 작업 스냅샷)과 패킷 프로토콜을 정의합니다.
+package com.example.gemgemgen.remote.protocol
 
 import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.domain.AutomationTargetApp
-import com.example.gemgemgen.core.AppDefaults
+import com.example.gemgemgen.core.SharedDefaults
 import com.example.gemgemgen.remote.domain.RemoteAutomationRequest
 import com.example.gemgemgen.wildcard.domain.WildcardSet
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -13,10 +13,12 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonClassDiscriminator
 
-internal sealed interface RemoteProtocolMessage {
+sealed interface RemoteProtocolMessage {
     data class RunRequest(
         val senderId: String,
-        val request: RemoteAutomationRequest
+        val request: RemoteAutomationRequest,
+        /** true면 송신 연결이 끊겨도 수신 기기가 자동화를 끝까지 계속 실행합니다(PC 송신기용). */
+        val detachOnDisconnect: Boolean = false
     ) : RemoteProtocolMessage
     data class CancelRequest(
         val senderId: String,
@@ -36,7 +38,14 @@ internal sealed interface RemoteProtocolMessage {
     ) : RemoteProtocolMessage
     data class StateUpdate(
         val requestId: String,
-        val state: AutomationRunState
+        val state: AutomationRunState,
+        val reason: String = "",
+        val targetApp: AutomationTargetApp? = null,
+        val repeatCount: Int? = null,
+        val flowImageCount: Int? = null
+    ) : RemoteProtocolMessage
+    data class ObserveRequest(
+        val senderId: String
     ) : RemoteProtocolMessage
     data class CleanMemoryRequest(
         val senderId: String
@@ -53,6 +62,20 @@ internal sealed interface RemoteProtocolMessage {
     data class SwitchAccountResult(
         val success: Boolean,
         val message: String = ""
+    ) : RemoteProtocolMessage
+    data class PingRequest(
+        val senderId: String,
+        val reconnect: Boolean = true
+    ) : RemoteProtocolMessage
+    data class PingResult(
+        val receiverId: String,
+        val deviceName: String,
+        val ready: Boolean = true,
+        val activeRequestId: String? = null,
+        val activeState: AutomationRunState = AutomationRunState.Idle,
+        val activeTargetApp: AutomationTargetApp? = null,
+        val activeRepeatCount: Int? = null,
+        val activeFlowImageCount: Int? = null
     ) : RemoteProtocolMessage
 }
 
@@ -78,8 +101,9 @@ private sealed interface ProtocolPacketDto {
         val prompt: String = "",
         val repeatCount: String = "",
         val targetApp: String = "",
-        val flowImageCount: Int = AppDefaults.DEFAULT_FLOW_IMAGE_COUNT,
-        val wildcards: List<WildcardDto> = emptyList()
+        val flowImageCount: Int = SharedDefaults.DEFAULT_FLOW_IMAGE_COUNT,
+        val wildcards: List<WildcardDto> = emptyList(),
+        val detachOnDisconnect: Boolean = false
     ) : ProtocolPacketDto {
         override fun toDomain(): RemoteProtocolMessage =
             RemoteProtocolMessage.RunRequest(
@@ -91,7 +115,8 @@ private sealed interface ProtocolPacketDto {
                     targetApp = AutomationTargetApp.fromStorageValue(targetApp),
                     flowImageCount = flowImageCount,
                     wildcards = wildcards.map { it.toDomain() }
-                )
+                ),
+                detachOnDisconnect = detachOnDisconnect
             )
 
         companion object {
@@ -102,7 +127,8 @@ private sealed interface ProtocolPacketDto {
                 repeatCount = req.request.repeatCountText,
                 targetApp = req.request.targetApp.storageValue,
                 flowImageCount = req.request.flowImageCount,
-                wildcards = req.request.wildcards.map { WildcardDto.from(it) }
+                wildcards = req.request.wildcards.map { WildcardDto.from(it) },
+                detachOnDisconnect = req.detachOnDisconnect
             )
         }
     }
@@ -167,42 +193,48 @@ private sealed interface ProtocolPacketDto {
         val step: String = "",
         val currentIndex: Int? = null,
         val totalCount: Int? = null,
-        val message: String = ""
+        val message: String = "",
+        val reason: String = "",
+        val targetApp: String? = null,
+        val repeatCount: Int? = null,
+        val flowImageCount: Int? = null
     ) : ProtocolPacketDto {
-        override fun toDomain(): RemoteProtocolMessage {
-            val runState = when (state) {
-                "running" -> AutomationRunState.Running(
-                    step = step,
-                    currentIndex = currentIndex,
-                    totalCount = totalCount
-                )
-                "success" -> AutomationRunState.Success
-                "stopped" -> AutomationRunState.Stopped
-                "failure" -> AutomationRunState.Failure(message)
-                else -> AutomationRunState.Idle
-            }
-            return RemoteProtocolMessage.StateUpdate(requestId = requestId, state = runState)
-        }
+        override fun toDomain(): RemoteProtocolMessage =
+            RemoteProtocolMessage.StateUpdate(
+                requestId = requestId,
+                state = decodeRunState(state, step, currentIndex, totalCount, message),
+                reason = reason,
+                targetApp = targetApp?.let(AutomationTargetApp::fromStorageValue),
+                repeatCount = repeatCount,
+                flowImageCount = flowImageCount
+            )
 
         companion object {
-            fun from(requestId: String, runState: AutomationRunState): StateUpd = when (runState) {
-                AutomationRunState.Idle -> StateUpd(requestId = requestId, state = "idle")
-                is AutomationRunState.Running -> StateUpd(
-                    requestId = requestId,
-                    state = "running",
-                    step = runState.step,
-                    currentIndex = runState.currentIndex,
-                    totalCount = runState.totalCount
-                )
-                AutomationRunState.Success -> StateUpd(requestId = requestId, state = "success")
-                AutomationRunState.Stopped -> StateUpd(requestId = requestId, state = "stopped")
-                is AutomationRunState.Failure -> StateUpd(
-                    requestId = requestId,
-                    state = "failure",
-                    message = runState.message
+            fun from(update: RemoteProtocolMessage.StateUpdate): StateUpd {
+                val wire = encodeRunState(update.state)
+                return StateUpd(
+                    requestId = update.requestId,
+                    state = wire.state,
+                    step = wire.step,
+                    currentIndex = wire.currentIndex,
+                    totalCount = wire.totalCount,
+                    message = wire.message,
+                    reason = update.reason,
+                    targetApp = update.targetApp?.storageValue,
+                    repeatCount = update.repeatCount,
+                    flowImageCount = update.flowImageCount
                 )
             }
         }
+    }
+
+    @Serializable
+    @SerialName("observe")
+    data class ObserveReq(
+        val senderId: String = ""
+    ) : ProtocolPacketDto {
+        override fun toDomain(): RemoteProtocolMessage =
+            RemoteProtocolMessage.ObserveRequest(senderId = senderId)
     }
 
     @Serializable
@@ -257,6 +289,48 @@ private sealed interface ProtocolPacketDto {
             )
     }
 
+    @Serializable
+    @SerialName("ping")
+    data class PingReq(
+        val senderId: String = "",
+        val reconnect: Boolean = true
+    ) : ProtocolPacketDto {
+        override fun toDomain(): RemoteProtocolMessage =
+            RemoteProtocolMessage.PingRequest(
+                senderId = senderId,
+                reconnect = reconnect
+            )
+    }
+
+    @Serializable
+    @SerialName("pingResult")
+    data class PingRes(
+        val receiverId: String = "",
+        val deviceName: String = "",
+        val ready: Boolean = true,
+        val activeRequestId: String? = null,
+        val activeState: String = "idle",
+        val activeStep: String = "",
+        val activeCurrentIndex: Int? = null,
+        val activeTotalCount: Int? = null,
+        val activeMessage: String = "",
+        val activeTargetApp: String? = null,
+        val activeRepeatCount: Int? = null,
+        val activeFlowImageCount: Int? = null
+    ) : ProtocolPacketDto {
+        override fun toDomain(): RemoteProtocolMessage =
+            RemoteProtocolMessage.PingResult(
+                receiverId = receiverId,
+                deviceName = deviceName,
+                ready = ready,
+                activeRequestId = activeRequestId,
+                activeState = decodeRunState(activeState, activeStep, activeCurrentIndex, activeTotalCount, activeMessage),
+                activeTargetApp = activeTargetApp?.let(AutomationTargetApp::fromStorageValue),
+                activeRepeatCount = activeRepeatCount,
+                activeFlowImageCount = activeFlowImageCount
+            )
+    }
+
     companion object {
         fun fromDomain(message: RemoteProtocolMessage): ProtocolPacketDto = when (message) {
             is RemoteProtocolMessage.RunRequest -> RunReq.from(message)
@@ -276,10 +350,7 @@ private sealed interface ProtocolPacketDto {
                 success = message.success,
                 message = message.message
             )
-            is RemoteProtocolMessage.StateUpdate -> StateUpd.from(
-                requestId = message.requestId,
-                runState = message.state
-            )
+            is RemoteProtocolMessage.StateUpdate -> StateUpd.from(message)
             is RemoteProtocolMessage.CleanMemoryRequest -> CleanMemReq(
                 senderId = message.senderId
             )
@@ -296,8 +367,65 @@ private sealed interface ProtocolPacketDto {
                 success = message.success,
                 message = message.message
             )
+            is RemoteProtocolMessage.PingRequest -> PingReq(
+                senderId = message.senderId,
+                reconnect = message.reconnect
+            )
+            is RemoteProtocolMessage.PingResult -> {
+                val wire = encodeRunState(message.activeState)
+                PingRes(
+                    receiverId = message.receiverId,
+                    deviceName = message.deviceName,
+                    ready = message.ready,
+                    activeRequestId = message.activeRequestId,
+                    activeState = wire.state,
+                    activeStep = wire.step,
+                    activeCurrentIndex = wire.currentIndex,
+                    activeTotalCount = wire.totalCount,
+                    activeMessage = wire.message,
+                    activeTargetApp = message.activeTargetApp?.storageValue,
+                    activeRepeatCount = message.activeRepeatCount,
+                    activeFlowImageCount = message.activeFlowImageCount
+                )
+            }
+            is RemoteProtocolMessage.ObserveRequest -> ObserveReq(senderId = message.senderId)
         }
     }
+}
+
+private data class WireRunState(
+    val state: String,
+    val step: String = "",
+    val currentIndex: Int? = null,
+    val totalCount: Int? = null,
+    val message: String = ""
+)
+
+private fun encodeRunState(runState: AutomationRunState): WireRunState = when (runState) {
+    AutomationRunState.Idle -> WireRunState(state = "idle")
+    is AutomationRunState.Running -> WireRunState(
+        state = "running",
+        step = runState.step,
+        currentIndex = runState.currentIndex,
+        totalCount = runState.totalCount
+    )
+    AutomationRunState.Success -> WireRunState(state = "success")
+    AutomationRunState.Stopped -> WireRunState(state = "stopped")
+    is AutomationRunState.Failure -> WireRunState(state = "failure", message = runState.message)
+}
+
+private fun decodeRunState(
+    state: String,
+    step: String,
+    currentIndex: Int?,
+    totalCount: Int?,
+    message: String
+): AutomationRunState = when (state) {
+    "running" -> AutomationRunState.Running(step = step, currentIndex = currentIndex, totalCount = totalCount)
+    "success" -> AutomationRunState.Success
+    "stopped" -> AutomationRunState.Stopped
+    "failure" -> AutomationRunState.Failure(message)
+    else -> AutomationRunState.Idle
 }
 
 @Serializable
@@ -321,11 +449,12 @@ private data class WildcardDto(
     }
 }
 
-internal object RemoteAutomationProtocol {
+object RemoteAutomationProtocol {
     const val SERVICE_TYPE = "_gemgemgen._tcp."
     const val MAX_MESSAGE_CHARS = 1_000_000
     const val SOCKET_TIMEOUT_MS = 10_000
     const val STREAM_SOCKET_TIMEOUT_MS = 30_000
+    const val FAST_PROBE_TIMEOUT_MS = 1_500
 
     fun encode(message: RemoteProtocolMessage): String {
         val dto = ProtocolPacketDto.fromDomain(message)

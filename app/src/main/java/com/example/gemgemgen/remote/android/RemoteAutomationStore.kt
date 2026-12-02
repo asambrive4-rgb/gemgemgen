@@ -1,4 +1,4 @@
-// 역할: Jetpack DataStore를 통해 원격 자동화 동작 모드 및 기기 설치 식별자 정보를 로컬에 보관하는 저장소입니다.
+// 역할: Jetpack DataStore를 통해 원격 자동화 동작 모드, 기기 설치 식별자, 연결 해제 플래그 및 마지막 연결 엔드포인트를 프로세스 단일 인스턴스로 보관하는 저장소입니다.
 package com.example.gemgemgen.remote.android
 
 import android.content.Context
@@ -6,19 +6,30 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.gemgemgen.automation.domain.AutomationMode
-import java.io.IOException
+import com.example.gemgemgen.core.android.DataStoreInitialLoadGate
+import com.example.gemgemgen.core.android.safeData
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+internal data class SavedRemoteEndpoint(
+    val receiverId: String,
+    val name: String,
+    val host: String,
+    val port: Int
+)
 
 private val Context.remoteAutomationDataStore: DataStore<Preferences> by preferencesDataStore(
     name = RemoteAutomationStore.DATASTORE_NAME
@@ -30,67 +41,178 @@ internal class RemoteAutomationStore(
 ) {
     constructor(context: Context) : this(context.applicationContext.remoteAutomationDataStore)
 
+    private val stateLock = Any()
+    private val loadGate = DataStoreInitialLoadGate()
+    private val writeMutex = Mutex()
+    private var pendingModeWrites: Int = 0
+    private var pendingUserDisconnectedWrites: Int = 0
+    private var pendingEndpointWrites: Int = 0
+
     @Volatile
     private var cachedMode: AutomationMode = AutomationMode.NORMAL
     @Volatile
     private var cachedInstallationId: String? = null
     @Volatile
     private var cachedUserDisconnected: Boolean = false
+    @Volatile
+    private var cachedLastEndpoint: SavedRemoteEndpoint? = null
 
     init {
         scope.launch {
-            dataStore.data
-                .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
-                .collect { prefs ->
-                    cachedMode = AutomationMode.fromStorageValue(prefs[KEY_MODE])
+            loadGate.ensureLoaded(::loadInitialFromDataStore)
+            dataStore.safeData.drop(1).collect { prefs ->
+                synchronized(stateLock) {
+                    if (pendingModeWrites == 0) {
+                        cachedMode = AutomationMode.fromStorageValue(prefs[KEY_MODE])
+                    }
                     val savedInstId = prefs[KEY_INSTALLATION_ID]
                     if (!savedInstId.isNullOrBlank()) {
                         cachedInstallationId = savedInstId
                     }
-                    cachedUserDisconnected = prefs[KEY_USER_DISCONNECTED] ?: false
+                    if (pendingUserDisconnectedWrites == 0) {
+                        cachedUserDisconnected = prefs[KEY_USER_DISCONNECTED] ?: false
+                    }
+                    if (pendingEndpointWrites == 0) {
+                        cachedLastEndpoint = readEndpointFromPrefs(prefs)
+                    }
                 }
+            }
         }
     }
 
-    val modeFlow: Flow<AutomationMode> = dataStore.data
-        .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+    private suspend fun loadInitialFromDataStore() {
+        val prefs = dataStore.safeData.first()
+        synchronized(stateLock) {
+            cachedMode = AutomationMode.fromStorageValue(prefs[KEY_MODE])
+            val savedInstId = prefs[KEY_INSTALLATION_ID]
+            if (!savedInstId.isNullOrBlank()) {
+                cachedInstallationId = savedInstId
+            }
+            cachedUserDisconnected = prefs[KEY_USER_DISCONNECTED] ?: false
+            cachedLastEndpoint = readEndpointFromPrefs(prefs)
+        }
+    }
+
+    private fun readEndpointFromPrefs(prefs: Preferences): SavedRemoteEndpoint? {
+        val receiverId = prefs[KEY_LAST_ENDPOINT_RECEIVER_ID]?.takeIf(String::isNotBlank) ?: return null
+        val host = prefs[KEY_LAST_ENDPOINT_HOST]?.takeIf(String::isNotBlank) ?: return null
+        val port = prefs[KEY_LAST_ENDPOINT_PORT]?.takeIf { it > 0 } ?: return null
+        val name = prefs[KEY_LAST_ENDPOINT_NAME].orEmpty()
+        return SavedRemoteEndpoint(
+            receiverId = receiverId,
+            name = name,
+            host = host,
+            port = port
+        )
+    }
+
+    private fun ensureLoadedSync() {
+        loadGate.awaitLoaded(::loadInitialFromDataStore)
+    }
+
+    val modeFlow: Flow<AutomationMode> = dataStore.safeData
         .map { AutomationMode.fromStorageValue(it[KEY_MODE]) }
 
-    fun mode(): AutomationMode = cachedMode
+    fun mode(): AutomationMode {
+        ensureLoadedSync()
+        return cachedMode
+    }
 
     fun saveMode(mode: AutomationMode) {
-        cachedMode = mode
+        ensureLoadedSync()
+        synchronized(stateLock) {
+            cachedMode = mode
+            pendingModeWrites++
+        }
         scope.launch {
-            dataStore.edit { preferences ->
-                preferences[KEY_MODE] = mode.storageValue
+            try {
+                writeMutex.withLock {
+                    dataStore.edit { preferences ->
+                        preferences[KEY_MODE] = mode.storageValue
+                    }
+                }
+            } finally {
+                synchronized(stateLock) {
+                    pendingModeWrites = (pendingModeWrites - 1).coerceAtLeast(0)
+                }
             }
         }
     }
 
     fun installationId(): String {
-        cachedInstallationId?.let { return it }
-        val generated = UUID.randomUUID().toString()
-        cachedInstallationId = generated
+        ensureLoadedSync()
+        val existing = synchronized(stateLock) { cachedInstallationId }
+        if (existing != null) return existing
+        val generated = synchronized(stateLock) {
+            cachedInstallationId ?: UUID.randomUUID().toString().also { cachedInstallationId = it }
+        }
         scope.launch {
-            dataStore.edit { preferences ->
-                val current = preferences[KEY_INSTALLATION_ID]
-                if (current.isNullOrBlank()) {
-                    preferences[KEY_INSTALLATION_ID] = generated
-                } else {
-                    cachedInstallationId = current
+            writeMutex.withLock {
+                dataStore.edit { preferences ->
+                    val current = preferences[KEY_INSTALLATION_ID]
+                    if (current.isNullOrBlank()) {
+                        preferences[KEY_INSTALLATION_ID] = generated
+                    } else {
+                        synchronized(stateLock) { cachedInstallationId = current }
+                    }
                 }
             }
         }
         return generated
     }
 
-    fun isUserDisconnected(): Boolean = cachedUserDisconnected
+    fun isUserDisconnected(): Boolean {
+        ensureLoadedSync()
+        return cachedUserDisconnected
+    }
 
     fun saveUserDisconnected(disconnected: Boolean) {
-        cachedUserDisconnected = disconnected
+        ensureLoadedSync()
+        synchronized(stateLock) {
+            cachedUserDisconnected = disconnected
+            pendingUserDisconnectedWrites++
+        }
         scope.launch {
-            dataStore.edit { preferences ->
-                preferences[KEY_USER_DISCONNECTED] = disconnected
+            try {
+                writeMutex.withLock {
+                    dataStore.edit { preferences ->
+                        preferences[KEY_USER_DISCONNECTED] = disconnected
+                    }
+                }
+            } finally {
+                synchronized(stateLock) {
+                    pendingUserDisconnectedWrites = (pendingUserDisconnectedWrites - 1).coerceAtLeast(0)
+                }
+            }
+        }
+    }
+
+    fun lastEndpoint(): SavedRemoteEndpoint? {
+        ensureLoadedSync()
+        return cachedLastEndpoint
+    }
+
+    fun saveLastEndpoint(endpoint: SavedRemoteEndpoint) {
+        ensureLoadedSync()
+        synchronized(stateLock) {
+            if (cachedLastEndpoint == endpoint) return
+            cachedLastEndpoint = endpoint
+            pendingEndpointWrites++
+        }
+        scope.launch {
+            try {
+                writeMutex.withLock {
+                    dataStore.edit { preferences ->
+                        preferences[KEY_LAST_ENDPOINT_RECEIVER_ID] = endpoint.receiverId
+                        preferences[KEY_LAST_ENDPOINT_NAME] = endpoint.name
+                        preferences[KEY_LAST_ENDPOINT_HOST] = endpoint.host
+                        preferences[KEY_LAST_ENDPOINT_PORT] = endpoint.port
+                    }
+                }
+            } finally {
+                synchronized(stateLock) {
+                    pendingEndpointWrites = (pendingEndpointWrites - 1).coerceAtLeast(0)
+                }
             }
         }
     }
@@ -100,5 +222,19 @@ internal class RemoteAutomationStore(
         val KEY_MODE = stringPreferencesKey("mode")
         val KEY_INSTALLATION_ID = stringPreferencesKey("installation_id")
         val KEY_USER_DISCONNECTED = booleanPreferencesKey("user_disconnected")
+        val KEY_LAST_ENDPOINT_RECEIVER_ID = stringPreferencesKey("last_endpoint_receiver_id")
+        val KEY_LAST_ENDPOINT_NAME = stringPreferencesKey("last_endpoint_name")
+        val KEY_LAST_ENDPOINT_HOST = stringPreferencesKey("last_endpoint_host")
+        val KEY_LAST_ENDPOINT_PORT = intPreferencesKey("last_endpoint_port")
+
+        @Volatile
+        private var sharedInstance: RemoteAutomationStore? = null
+
+        fun getInstance(context: Context): RemoteAutomationStore =
+            sharedInstance ?: synchronized(this) {
+                sharedInstance ?: RemoteAutomationStore(context.applicationContext).also {
+                    sharedInstance = it
+                }
+            }
     }
 }

@@ -5,17 +5,19 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.gemgemgen.analysis.domain.AnalysisDirection
 import com.example.gemgemgen.analysis.usecase.AnalysisCustomDirectionRepository
-import java.io.IOException
+import com.example.gemgemgen.core.android.DataStoreInitialLoadGate
+import com.example.gemgemgen.core.android.safeData
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -36,38 +38,50 @@ class AndroidAnalysisCustomDirectionRepository internal constructor(
 
     @Volatile
     private var cachedDirections: List<AnalysisDirection> = emptyList()
+    private val loadGate = DataStoreInitialLoadGate()
+    private val writeMutex = Mutex()
 
     init {
         scope.launch {
-            dataStore.data
-                .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
-                .collect { preferences ->
-                    val raw = preferences[KEY_DIRECTIONS]
-                    if (!raw.isNullOrBlank()) {
-                        cachedDirections = runCatching {
-                            analysisJson.parseToJsonElement(raw).jsonArray.map { element ->
-                                val item = element.jsonObject
-                                AnalysisDirection(
-                                    id = item.getValue("id").jsonPrimitive.content,
-                                    title = item.getValue("title").jsonPrimitive.content,
-                                    hint = item.getValue("hint").jsonPrimitive.content
-                                )
-                            }
-                        }.getOrDefault(emptyList())
-                    }
-                }
+            loadGate.ensureLoaded(::loadInitialFromDataStore)
         }
     }
 
+    private suspend fun loadInitialFromDataStore() {
+        val preferences = dataStore.safeData.first()
+        val raw = preferences[KEY_DIRECTIONS]
+        if (!raw.isNullOrBlank()) {
+            cachedDirections = runCatching {
+                analysisJson.parseToJsonElement(raw).jsonArray.map { element ->
+                    val item = element.jsonObject
+                    AnalysisDirection(
+                        id = item.getValue("id").jsonPrimitive.content,
+                        title = item.getValue("title").jsonPrimitive.content,
+                        hint = item.getValue("hint").jsonPrimitive.content
+                    )
+                }
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    private fun ensureLoadedSync() {
+        loadGate.awaitLoaded(::loadInitialFromDataStore)
+    }
+
     override fun load(): List<AnalysisDirection> {
+        ensureLoadedSync()
         return cachedDirections
     }
 
     override fun save(directions: List<AnalysisDirection>) {
-        cachedDirections = directions
-        val payload = JsonArray(directions.map { it.toJson() }).toString()
+        ensureLoadedSync()
+        val snapshot = directions.toList()
+        cachedDirections = snapshot
+        val payload = JsonArray(snapshot.map { it.toJson() }).toString()
         scope.launch {
-            dataStore.edit { it[KEY_DIRECTIONS] = payload }
+            writeMutex.withLock {
+                dataStore.edit { it[KEY_DIRECTIONS] = payload }
+            }
         }
     }
 

@@ -16,6 +16,7 @@ import com.example.gemgemgen.wildcard.usecase.ManageWildcardFilesUseCase
 import com.example.gemgemgen.wildcard.usecase.SaveWildcardClassifyResultUseCase
 import com.example.gemgemgen.wildcard.usecase.WildcardFolderRepository
 import com.example.gemgemgen.wildcard.usecase.WildcardLinkedFilesRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -641,6 +642,7 @@ class WildcardViewModel(
                 )
             }
         } catch (error: RuntimeException) {
+            if (error is CancellationException) throw error
             showError(error.message ?: "파일을 열지 못했습니다.")
         }
     }
@@ -712,6 +714,7 @@ class WildcardViewModel(
             try {
                 block()
             } catch (error: RuntimeException) {
+                if (error is CancellationException) throw error
                 onError?.invoke(error) ?: showError(error.message ?: errorMessage)
             } finally {
                 endFileOperation()

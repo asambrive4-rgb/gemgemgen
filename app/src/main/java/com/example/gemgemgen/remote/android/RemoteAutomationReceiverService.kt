@@ -1,4 +1,4 @@
-// 역할: 포그라운드 서비스로 상주하며 NSD 수신 등록 및 동일 와이파이 내 원격 송신 기기의 명령(자동화 선점 실행, 취소, 메모리 정리, 계정 전환, 새로고침 복구)을 무인증으로 수신·조율합니다.
+// 역할: 포그라운드 서비스로 상주하며 고정 기본 포트(폴백 포함) 서버, NSD 수신 등록, Wi-Fi 변동 자가 복구, PC 관찰 구독 및 연결 유지·선점 실행·취소·횟수 변경·메모리 정리·계정 전환을 무인증으로 수신·조율합니다.
 package com.example.gemgemgen.remote.android
 
 import android.app.KeyguardManager
@@ -9,7 +9,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
@@ -21,20 +24,31 @@ import com.example.gemgemgen.R
 import com.example.gemgemgen.automation.android.AndroidAutomationRuntimeProvider
 import com.example.gemgemgen.automation.android.AndroidGeminiAccountSwitcher
 import com.example.gemgemgen.automation.android.AndroidMemoryCleanupGateway
+import com.example.gemgemgen.automation.domain.AutomationMode
 import com.example.gemgemgen.automation.domain.AutomationRunState
+import com.example.gemgemgen.automation.domain.AutomationTargetApp
+import com.example.gemgemgen.automation.domain.RepeatCountParser
+import com.example.gemgemgen.core.SharedDefaults
+import com.example.gemgemgen.automation.domain.isTerminal
 import com.example.gemgemgen.automation.usecase.MemoryCleanupResult
 import com.example.gemgemgen.automation.usecase.SwitchGeminiAccountResult
-import com.example.gemgemgen.automation.domain.isTerminal
 import com.example.gemgemgen.environment.android.AndroidEnvironmentGateway
-import com.example.gemgemgen.automation.domain.AutomationMode
+import com.example.gemgemgen.remote.domain.DEFAULT_RECEIVER_LABEL
 import com.example.gemgemgen.remote.domain.RemoteExecutionConditions
+import com.example.gemgemgen.remote.domain.RemoteStateReason
+import com.example.gemgemgen.remote.domain.formatCompactRemoteDeviceName
+import com.example.gemgemgen.remote.protocol.RemoteAutomationProtocol
+import com.example.gemgemgen.remote.protocol.RemoteProtocolMessage
 import com.example.gemgemgen.remote.usecase.ExecuteRemoteAutomationUseCase
-
 import com.example.gemgemgen.ui.MainActivity
 import com.example.gemgemgen.usage.android.DataStoreMultiGeminiUsageDataSource
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
+import java.io.OutputStreamWriter
 import java.io.PrintWriter
+import java.net.Inet4Address
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import kotlinx.coroutines.CoroutineScope
@@ -51,23 +65,34 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 
 class RemoteAutomationReceiverService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var store: RemoteAutomationStore
     private lateinit var executeRemoteAutomation: ExecuteRemoteAutomationUseCase
     private lateinit var environmentGateway: AndroidEnvironmentGateway
-    private var serverSocket: ServerSocket? = null
+    private val serverLock = Any()
+    @Volatile private var serverSocket: ServerSocket? = null
+    private var serverJob: Job? = null
     private val nsdLock = Any()
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var isRegistering = false
     private var pendingRegisterPort: Int? = null
+    @Volatile private var lastRegisteredServiceName: String = ""
+    private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var lastWifiIpv4: String? = null
+    @Volatile private var wasWifiLost: Boolean = false
     private val sessionMutex = Mutex()
-    @Volatile private var activeSession: ReceiverSession? = null
+    private val sessionLock = Any()
+    private val observers = CopyOnWriteArrayList<ObserverClient>()
+    @Volatile private var activeSession: ActiveSession? = null
 
     override fun onCreate() {
         super.onCreate()
-        store = RemoteAutomationStore(this)
+        store = RemoteAutomationStore.getInstance(this)
         executeRemoteAutomation = ExecuteRemoteAutomationUseCase(
             automation = AndroidAutomationRuntimeProvider.get(this)
         )
@@ -84,6 +109,7 @@ class RemoteAutomationReceiverService : Service() {
                 message = receiverReadyMessage()
             )
         }
+        registerWifiCallback()
         startServer()
     }
 
@@ -101,37 +127,32 @@ class RemoteAutomationReceiverService : Service() {
                         message = "원격 연결을 끊었습니다."
                     )
                 }
-                serverSocket?.localPort?.let(::reregisterService)
+                serverSocket?.localPort?.takeIf { it > 0 }?.let(::reregisterService)
             }
             ACTION_REREGISTER -> {
                 store.saveUserDisconnected(false)
+                RemoteAutomationStateHub.update {
+                    it.copy(
+                        isReceiverRunning = true,
+                        isPaired = false,
+                        automationState = AutomationRunState.Idle,
+                        message = "Wi-Fi 수신 연결을 새로고침하는 중..."
+                    )
+                }
                 serviceScope.launch {
                     sessionMutex.withLock {
-                        val session = activeSession
-                        activeSession = null
-                        session?.executionJob?.cancelAndJoin()
-                        withContext(Dispatchers.Main.immediate) {
-                            executeRemoteAutomation.cancelAndAwait()
-                        }
+                        terminateActiveSessionLocked()
                     }
-                    val port = serverSocket?.localPort
+                    val port = synchronized(serverLock) { serverSocket?.localPort }
                     if (port != null && port > 0) {
                         reregisterService(port)
                     } else {
                         startServer()
                     }
-                    RemoteAutomationStateHub.update {
-                        it.copy(
-                            isReceiverRunning = true,
-                            isPaired = true,
-                            automationState = AutomationRunState.Idle,
-                            message = receiverReadyMessage()
-                        )
-                    }
                 }
             }
             else -> {
-                val port = serverSocket?.localPort
+                val port = synchronized(serverLock) { serverSocket?.localPort }
                 if (port != null && port > 0) {
                     val isReady = !store.isUserDisconnected()
                     RemoteAutomationStateHub.update {
@@ -151,10 +172,27 @@ class RemoteAutomationReceiverService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        activeSession?.executionJob?.cancel()
+        unregisterWifiCallback()
+        val runningSession = activeSession
+        if (runningSession != null) {
+            emitSessionState(runningSession, AutomationRunState.Stopped, RemoteStateReason.CANCELED)
+            runningSession.executionJob?.cancel()
+            runningSession.runStream.close()
+        }
+        observers.forEach { it.channel.close() }
+        observers.clear()
         executeRemoteAutomation.cancel()
         unregisterService()
-        runCatching { serverSocket?.close() }
+        val socketToClose = synchronized(serverLock) {
+            val current = serverSocket
+            serverSocket = null
+            serverJob?.cancel()
+            serverJob = null
+            current
+        }
+        if (socketToClose != null) {
+            Thread { runCatching { socketToClose.close() } }.start()
+        }
         serviceScope.cancel()
         RemoteAutomationStateHub.update {
             it.copy(
@@ -162,6 +200,7 @@ class RemoteAutomationReceiverService : Service() {
                 isReceiverRunning = false,
                 isPaired = false,
                 automationState = AutomationRunState.Idle,
+                receiverEndpointAddress = "",
                 message = if (store.mode() == AutomationMode.RECEIVER) {
                     "수신 대기가 중단되었습니다."
                 } else {
@@ -173,29 +212,35 @@ class RemoteAutomationReceiverService : Service() {
     }
 
     private fun startServer() {
-        serviceScope.launch(Dispatchers.IO) {
-            try {
-                val server = ServerSocket(0).also {
-                    it.reuseAddress = true
-                    serverSocket = it
-                }
-                withContext(Dispatchers.Main.immediate) {
-                    registerService(server.localPort)
-                }
-                while (!server.isClosed) {
-                    val socket = server.accept()
-                    serviceScope.launch(Dispatchers.IO) {
-                        runCatching { handleClient(socket) }
+        synchronized(serverLock) {
+            if (serverJob?.isActive == true) return
+            serverJob = serviceScope.launch(Dispatchers.IO) {
+                try {
+                    val server = openReceiverServerSocket().also {
+                        it.reuseAddress = true
+                        synchronized(serverLock) {
+                            serverSocket = it
+                        }
                     }
+                    withContext(Dispatchers.Main.immediate) {
+                        registerService(server.localPort)
+                        publishEndpointAddress(server.localPort)
+                    }
+                    while (!server.isClosed) {
+                        val socket = server.accept()
+                        serviceScope.launch(Dispatchers.IO) {
+                            runCatching { handleClient(socket) }
+                        }
+                    }
+                } catch (_: CancellationException) {
+                    return@launch
+                } catch (error: Exception) {
+                    if (serverSocket?.isClosed == true) return@launch
+                    RemoteAutomationStateHub.update {
+                        it.copy(message = "수신 대기를 시작하지 못했습니다: ${error.message ?: "네트워크 오류"}")
+                    }
+                    stopSelf()
                 }
-            } catch (_: CancellationException) {
-                return@launch
-            } catch (error: Exception) {
-                if (serverSocket?.isClosed == true) return@launch
-                RemoteAutomationStateHub.update {
-                    it.copy(message = "수신 대기를 시작하지 못했습니다: ${error.message ?: "네트워크 오류"}")
-                }
-                stopSelf()
             }
         }
     }
@@ -205,13 +250,15 @@ class RemoteAutomationReceiverService : Service() {
             socket.use {
                 socket.soTimeout = RemoteAutomationProtocol.SOCKET_TIMEOUT_MS
                 if (!isLocalAddress(socket)) return
-                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
-                val writer = PrintWriter(socket.getOutputStream(), true)
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+                val writer = PrintWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8), true)
                 val line = reader.readLine() ?: return
                 when (val message = RemoteAutomationProtocol.decode(line)) {
+                    is RemoteProtocolMessage.PingRequest -> handlePing(message, writer)
                     is RemoteProtocolMessage.DisconnectRequest -> handleDisconnect(writer)
                     is RemoteProtocolMessage.RunRequest -> handleRun(message, writer, socket)
-                    is RemoteProtocolMessage.CancelRequest -> handleCancel()
+                    is RemoteProtocolMessage.ObserveRequest -> handleObserve(writer, socket)
+                    is RemoteProtocolMessage.CancelRequest -> handleCancel(message)
                     is RemoteProtocolMessage.UpdateRepeatCountRequest -> handleUpdateRepeatCount(message)
                     is RemoteProtocolMessage.CleanMemoryRequest -> handleCleanMemory(writer)
                     is RemoteProtocolMessage.SwitchAccountRequest -> handleSwitchAccount(message, writer)
@@ -221,6 +268,32 @@ class RemoteAutomationReceiverService : Service() {
         }.onFailure { error ->
             if (error is CancellationException) throw error
         }
+    }
+
+    private fun handlePing(
+        message: RemoteProtocolMessage.PingRequest,
+        writer: PrintWriter
+    ) {
+        if (message.reconnect) {
+            markConnectedFromSender()
+        }
+        writer.println(RemoteAutomationProtocol.encode(buildPingResult()))
+    }
+
+    /** 현재 수신 기기 정보와 진행 중인 작업 스냅샷을 담은 핑 응답을 만듭니다. */
+    private fun buildPingResult(): RemoteProtocolMessage.PingResult {
+        val registeredName = lastRegisteredServiceName.ifBlank { "GemGemGen ${deviceName()}" }
+        val session = activeSession
+        return RemoteProtocolMessage.PingResult(
+            receiverId = store.installationId(),
+            deviceName = registeredName,
+            ready = true,
+            activeRequestId = session?.requestId,
+            activeState = session?.latestState ?: AutomationRunState.Idle,
+            activeTargetApp = session?.targetApp,
+            activeRepeatCount = session?.repeatCount,
+            activeFlowImageCount = session?.flowImageCount
+        )
     }
 
     private fun markConnectedFromSender() {
@@ -255,15 +328,18 @@ class RemoteAutomationReceiverService : Service() {
         socket: Socket
     ) {
         markConnectedFromSender()
-        val requestId = message.request.requestId
+        val request = message.request
         socket.soTimeout = 0
-        val states = Channel<AutomationRunState>(Channel.UNLIMITED)
-        val executionJob = sessionMutex.withLock {
-            val previousSession = activeSession
-            previousSession?.executionJob?.cancelAndJoin()
-            withContext(Dispatchers.Main.immediate) {
-                executeRemoteAutomation.cancelAndAwait()
-            }
+        val session = ActiveSession(
+            requestId = request.requestId,
+            targetApp = request.targetApp,
+            flowImageCount = request.flowImageCount,
+            detachOnDisconnect = message.detachOnDisconnect,
+            repeatCount = RepeatCountParser.parse(request.repeatCountText)
+        )
+        sessionMutex.withLock {
+            // 기존 작업이 있으면 선점: 지켜보던 송신기들에 '선점됨'을 알리고 새 요청을 우선 실행합니다.
+            terminateActiveSessionLocked(RemoteStateReason.PREEMPTED)
 
             RemoteAutomationStateHub.update {
                 it.copy(
@@ -279,26 +355,35 @@ class RemoteAutomationReceiverService : Service() {
             ) {
                 try {
                     val conditions = withContext(Dispatchers.IO) {
-                        executionConditions(message.request.targetApp)
+                        executionConditions(request.targetApp)
                     }
                     executeRemoteAutomation.execute(
-                        request = message.request,
+                        request = request,
                         conditions = conditions,
-                        onStateChange = { states.trySend(it) }
+                        receiverName = compactDeviceName(),
+                        onStateChange = { emitSessionState(session, it) }
                     )
                 } catch (_: CancellationException) {
-                    states.trySend(AutomationRunState.Stopped)
+                    emitSessionState(session, AutomationRunState.Stopped)
                 } catch (error: Exception) {
-                    states.trySend(
+                    emitSessionState(
+                        session,
                         AutomationRunState.Failure(
-                            error.message ?: "S25 FE에서 자동화를 시작하지 못했습니다."
+                            error.message ?: "${compactDeviceName()}에서 자동화를 시작하지 못했습니다."
                         )
                     )
+                } finally {
+                    withContext(NonCancellable) {
+                        synchronized(sessionLock) {
+                            if (activeSession === session) activeSession = null
+                        }
+                        session.runStream.close()
+                    }
                 }
             }
-            activeSession = ReceiverSession(requestId, job)
+            session.executionJob = job
+            synchronized(sessionLock) { activeSession = session }
             job.start()
-            job
         }
         val disconnectJob = serviceScope.launch(Dispatchers.IO) {
             try {
@@ -309,56 +394,89 @@ class RemoteAutomationReceiverService : Service() {
                 }
             } catch (_: Exception) {
             } finally {
-                states.close()
+                session.runStream.close()
             }
         }
         try {
             while (true) {
-                val result = states.receiveCatching()
-                if (result.isClosed) {
-                    break
-                }
-                val state = result.getOrNull() ?: break
-                if (activeSession?.requestId == requestId) {
-                    RemoteAutomationStateHub.update {
-                        it.copy(automationState = state, message = stateMessage(state))
-                    }
-                }
-                val writeOk = writeState(writer, requestId, state)
-                if (!writeOk) {
-                    RemoteAutomationStateHub.update {
-                        it.copy(message = "송신 기기와의 연결이 끊겨 자동화를 중단했습니다.")
+                val result = session.runStream.receiveCatching()
+                if (result.isClosed) break
+                val update = result.getOrNull() ?: break
+                if (!writeUpdate(writer, update)) {
+                    if (!session.detachOnDisconnect) {
+                        RemoteAutomationStateHub.update {
+                            it.copy(message = "송신 기기와의 연결이 끊겨 자동화를 중단했습니다.")
+                        }
                     }
                     break
                 }
-                if (state.isTerminal()) break
+                if (update.state.isTerminal()) break
             }
         } finally {
             disconnectJob.cancel()
-            executionJob.cancel()
             withContext(NonCancellable) {
-                withContext(Dispatchers.Main.immediate) {
-                    executeRemoteAutomation.cancelAndAwait()
+                if (!session.detachOnDisconnect) {
+                    // 기존 모바일 송신기: 송신 연결이 끊기면 수신 자동화도 함께 중단합니다.
+                    sessionMutex.withLock {
+                        if (activeSession === session) {
+                            terminateActiveSessionLocked()
+                        }
+                    }
                 }
-            }
-            states.close()
-            sessionMutex.withLock {
-                if (activeSession?.requestId == requestId) {
-                    activeSession = null
-                }
+                session.runStream.close()
             }
         }
     }
 
-    private suspend fun handleCancel() {
+    /** PC 송신기용 관찰 구독: 현재 진행 상태 스냅샷과 이후 상태 변화를 계속 전달하며, 작업을 중단시키지 않습니다. */
+    private suspend fun handleObserve(writer: PrintWriter, socket: Socket) {
+        markConnectedFromSender()
+        socket.soTimeout = 0
+        val channel = Channel<RemoteProtocolMessage>(Channel.UNLIMITED)
+        val observer = ObserverClient(channel)
+        observers.add(observer)
+        val disconnectJob = serviceScope.launch(Dispatchers.IO) {
+            try {
+                val input = socket.getInputStream()
+                while (input.read() != -1) {
+                    // 송신 측이 닫힐 때까지 대기
+                }
+            } catch (_: Exception) {
+            } finally {
+                channel.close()
+            }
+        }
+        try {
+            channel.trySend(currentSnapshotUpdate())
+            while (true) {
+                val next = withTimeoutOrNull(OBSERVER_HEARTBEAT_MS) { channel.receiveCatching() }
+                val outgoing = when {
+                    next == null -> buildPingResult()
+                    next.isClosed -> break
+                    else -> next.getOrNull() ?: break
+                }
+                writer.println(RemoteAutomationProtocol.encode(outgoing))
+                if (writer.checkError()) break
+            }
+        } finally {
+            disconnectJob.cancel()
+            observers.remove(observer)
+            channel.close()
+        }
+    }
+
+    private suspend fun handleCancel(message: RemoteProtocolMessage.CancelRequest) {
         markConnectedFromSender()
         sessionMutex.withLock {
             val session = activeSession
-            activeSession = null
-            session?.executionJob?.cancelAndJoin()
-            withContext(Dispatchers.Main.immediate) {
-                executeRemoteAutomation.cancelAndAwait()
+            if (session != null &&
+                message.requestId.isNotBlank() &&
+                message.requestId != session.requestId
+            ) {
+                // 이미 다른 요청으로 교체된 이전 작업에 대한 오래된 중지 요청은 무시합니다.
+                return
             }
+            terminateActiveSessionLocked(RemoteStateReason.CANCELED)
             RemoteAutomationStateHub.update {
                 it.copy(
                     automationState = AutomationRunState.Stopped,
@@ -370,9 +488,76 @@ class RemoteAutomationReceiverService : Service() {
 
     private suspend fun handleUpdateRepeatCount(message: RemoteProtocolMessage.UpdateRepeatCountRequest) {
         markConnectedFromSender()
-        if (activeSession?.requestId != message.requestId) return
-        withContext(Dispatchers.Main.immediate) {
+        val session = activeSession ?: return
+        if (message.requestId.isNotBlank() && session.requestId != message.requestId) return
+        val applied = withContext(Dispatchers.Main.immediate) {
             executeRemoteAutomation.updateRepeatCount(message.repeatCount)
+        } ?: return
+        val base = session.latestState as? AutomationRunState.Running
+            ?: AutomationRunState.Running("실행 중")
+        // 실행 루프는 횟수 변경 시 콜백을 호출하지 않으므로, 관찰 중인 송신기들에 직접 알립니다.
+        emitSessionState(session, base.copy(totalCount = applied))
+    }
+
+    /** 세션 상태를 기록하고 실행 연결·관찰자 모두에게 전달합니다. 종료 상태는 세션당 한 번만 전달됩니다. */
+    private fun emitSessionState(
+        session: ActiveSession,
+        state: AutomationRunState,
+        reason: String = ""
+    ) {
+        if (state.isTerminal()) {
+            if (session.terminalEmitted.getAndSet(true)) return
+        } else if (session.terminalEmitted.get()) {
+            return
+        }
+        session.latestState = state
+        (state as? AutomationRunState.Running)?.totalCount?.let { session.repeatCount = it }
+        if (activeSession === session) {
+            RemoteAutomationStateHub.update {
+                it.copy(automationState = state, message = stateMessage(state))
+            }
+        }
+        val update = RemoteProtocolMessage.StateUpdate(
+            requestId = session.requestId,
+            state = state,
+            reason = reason,
+            targetApp = session.targetApp,
+            repeatCount = session.repeatCount,
+            flowImageCount = session.flowImageCount
+        )
+        session.runStream.trySend(update)
+        observers.forEach { it.channel.trySend(update) }
+        if (state.isTerminal()) {
+            synchronized(sessionLock) {
+                if (activeSession === session) activeSession = null
+            }
+        }
+    }
+
+    /** sessionMutex를 잡은 상태에서 진행 중 작업을 종료(사유 포함 전파)하고 실행 루프를 정리합니다. */
+    private suspend fun terminateActiveSessionLocked(reason: String = "") {
+        val session = activeSession
+        if (session != null) {
+            emitSessionState(session, AutomationRunState.Stopped, reason)
+        }
+        session?.executionJob?.cancelAndJoin()
+        withContext(Dispatchers.Main.immediate) {
+            executeRemoteAutomation.cancelAndAwait()
+        }
+    }
+
+    private fun currentSnapshotUpdate(): RemoteProtocolMessage.StateUpdate {
+        val session = activeSession
+        return if (session != null) {
+            RemoteProtocolMessage.StateUpdate(
+                requestId = session.requestId,
+                state = session.latestState,
+                targetApp = session.targetApp,
+                repeatCount = session.repeatCount,
+                flowImageCount = session.flowImageCount
+            )
+        } else {
+            RemoteProtocolMessage.StateUpdate(requestId = "", state = AutomationRunState.Idle)
         }
     }
 
@@ -381,12 +566,7 @@ class RemoteAutomationReceiverService : Service() {
     ) {
         markConnectedFromSender()
         sessionMutex.withLock {
-            val session = activeSession
-            activeSession = null
-            session?.executionJob?.cancelAndJoin()
-            withContext(Dispatchers.Main.immediate) {
-                executeRemoteAutomation.cancelAndAwait()
-            }
+            terminateActiveSessionLocked()
         }
 
         val memoryGateway = AndroidMemoryCleanupGateway(this)
@@ -444,12 +624,7 @@ class RemoteAutomationReceiverService : Service() {
     ) {
         markConnectedFromSender()
         sessionMutex.withLock {
-            val session = activeSession
-            activeSession = null
-            session?.executionJob?.cancelAndJoin()
-            withContext(Dispatchers.Main.immediate) {
-                executeRemoteAutomation.cancelAndAwait()
-            }
+            terminateActiveSessionLocked()
         }
 
         val displayLabel = message.alias.trim().ifBlank { message.email.trim().ifBlank { "선택한 계정" } }
@@ -545,16 +720,38 @@ class RemoteAutomationReceiverService : Service() {
         return address.isSiteLocalAddress || address.isLinkLocalAddress || address.isLoopbackAddress
     }
 
-    private fun writeState(
+    private fun openReceiverServerSocket(): ServerSocket {
+        return try {
+            ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(SharedDefaults.DEFAULT_RECEIVER_PORT))
+            }
+        } catch (_: IOException) {
+            ServerSocket(0).apply { reuseAddress = true }
+        }
+    }
+
+    private fun publishEndpointAddress(port: Int?) {
+        val address = if (port != null && port > 0) {
+            val connectivity = getSystemService(ConnectivityManager::class.java)
+            val ipv4 = lastWifiIpv4?.takeIf(String::isNotBlank)
+                ?: connectivity?.let(::extractCurrentWifiIpv4)
+            if (!ipv4.isNullOrBlank()) "$ipv4:$port" else ""
+        } else {
+            ""
+        }
+        RemoteAutomationStateHub.update { it.copy(receiverEndpointAddress = address) }
+    }
+
+    private fun compactDeviceName(): String {
+        return formatCompactRemoteDeviceName(deviceName(), fallback = DEFAULT_RECEIVER_LABEL)
+    }
+
+    private fun writeUpdate(
         writer: PrintWriter,
-        requestId: String,
-        state: AutomationRunState
+        update: RemoteProtocolMessage.StateUpdate
     ): Boolean {
-        writer.println(
-            RemoteAutomationProtocol.encode(
-                RemoteProtocolMessage.StateUpdate(requestId, state)
-            )
-        )
+        writer.println(RemoteAutomationProtocol.encode(update))
         return !writer.checkError()
     }
 
@@ -566,7 +763,11 @@ class RemoteAutomationReceiverService : Service() {
 
     private fun registerServiceLocked(port: Int) {
         val nsdManager = getSystemService(NsdManager::class.java)
-        if (registrationListener != null || isRegistering) {
+        if (isRegistering) {
+            pendingRegisterPort = port
+            return
+        }
+        if (registrationListener != null) {
             pendingRegisterPort = port
             unregisterServiceLocked()
             return
@@ -582,6 +783,7 @@ class RemoteAutomationReceiverService : Service() {
         isRegistering = true
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
+                lastRegisteredServiceName = serviceInfo.serviceName
                 val nextPort = synchronized(nsdLock) {
                     isRegistering = false
                     val pending = pendingRegisterPort
@@ -592,8 +794,13 @@ class RemoteAutomationReceiverService : Service() {
                     pending
                 }
                 if (nextPort == null) {
+                    val isPairedNow = !store.isUserDisconnected()
                     RemoteAutomationStateHub.update {
-                        it.copy(message = receiverReadyMessage(serviceInfo.serviceName))
+                        it.copy(
+                            isReceiverRunning = true,
+                            isPaired = isPairedNow,
+                            message = receiverReadyMessage(serviceInfo.serviceName)
+                        )
                     }
                 }
             }
@@ -610,7 +817,10 @@ class RemoteAutomationReceiverService : Service() {
                     registerService(nextPort)
                 } else {
                     RemoteAutomationStateHub.update {
-                        it.copy(message = "Wi-Fi 수신 서비스를 알리지 못했습니다. ($errorCode)")
+                        it.copy(
+                            isPaired = false,
+                            message = "Wi-Fi 수신 서비스를 알리지 못했습니다. ($errorCode)"
+                        )
                     }
                 }
             }
@@ -673,9 +883,84 @@ class RemoteAutomationReceiverService : Service() {
         }
     }
 
+    private fun registerWifiCallback() {
+        val connectivity = getSystemService(ConnectivityManager::class.java) ?: return
+        lastWifiIpv4 = extractCurrentWifiIpv4(connectivity)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val ipv4 = extractIpv4FromLinkProperties(connectivity.getLinkProperties(network))
+                handleWifiNetworkChanged(ipv4)
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                val ipv4 = extractIpv4FromLinkProperties(linkProperties)
+                handleWifiNetworkChanged(ipv4)
+            }
+
+            override fun onLost(network: Network) {
+                if (!isWifiConnected()) {
+                    wasWifiLost = true
+                    lastWifiIpv4 = null
+                    RemoteAutomationStateHub.update {
+                        it.copy(
+                            isPaired = false,
+                            receiverEndpointAddress = "",
+                            message = "Wi-Fi 연결이 끊어졌습니다."
+                        )
+                    }
+                }
+            }
+        }
+        wifiNetworkCallback = callback
+        runCatching {
+            val request = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            connectivity.registerNetworkCallback(request, callback)
+        }.onFailure {
+            wifiNetworkCallback = null
+        }
+    }
+
+    private fun unregisterWifiCallback() {
+        val callback = wifiNetworkCallback ?: return
+        wifiNetworkCallback = null
+        val connectivity = getSystemService(ConnectivityManager::class.java) ?: return
+        runCatching { connectivity.unregisterNetworkCallback(callback) }
+    }
+
+    private fun handleWifiNetworkChanged(ipv4: String?) {
+        val changed = wasWifiLost || (ipv4 != null && ipv4 != lastWifiIpv4)
+        if (ipv4 != null) {
+            lastWifiIpv4 = ipv4
+        }
+        if (changed) {
+            wasWifiLost = false
+            val port = synchronized(serverLock) { serverSocket?.localPort }
+            publishEndpointAddress(port)
+            if (port != null && port > 0) {
+                reregisterService(port)
+            }
+        }
+    }
+
+    private fun extractCurrentWifiIpv4(connectivity: ConnectivityManager): String? {
+        val network = connectivity.activeNetwork ?: return null
+        val capabilities = connectivity.getNetworkCapabilities(network) ?: return null
+        if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return null
+        return extractIpv4FromLinkProperties(connectivity.getLinkProperties(network))
+    }
+
+    private fun extractIpv4FromLinkProperties(linkProperties: LinkProperties?): String? {
+        return linkProperties?.linkAddresses
+            ?.firstOrNull { it.address is Inet4Address }
+            ?.address
+            ?.hostAddress
+    }
+
     private fun receiverReadyMessage(registeredName: String = deviceName()): String {
         return if (store.isUserDisconnected()) {
-            "$registeredName 연결 해제됨 · 설정에서 연결 새로고침을 눌러주세요."
+            "$registeredName 연결 해제됨 · 새로고침을 눌러 다시 연결하세요."
         } else {
             "$registeredName 수신 대기 중 · 자동 연결 활성화됨"
         }
@@ -733,6 +1018,7 @@ class RemoteAutomationReceiverService : Service() {
     companion object {
         private const val NOTIFICATION_CHANNEL_ID = "remote_automation_receiver"
         private const val NOTIFICATION_ID = 4102
+        private const val OBSERVER_HEARTBEAT_MS = 15_000L
         private const val ACTION_STOP = "com.example.gemgemgen.remote.STOP_RECEIVER"
         const val ACTION_DISCONNECT = "com.example.gemgemgen.remote.DISCONNECT_RECEIVER"
         const val ACTION_REREGISTER = "com.example.gemgemgen.remote.REREGISTER_RECEIVER"
@@ -742,8 +1028,20 @@ class RemoteAutomationReceiverService : Service() {
         }
     }
 
-    private data class ReceiverSession(
+    private class ActiveSession(
         val requestId: String,
-        val executionJob: Job
+        val targetApp: AutomationTargetApp,
+        val flowImageCount: Int,
+        val detachOnDisconnect: Boolean,
+        @Volatile var repeatCount: Int
+    ) {
+        @Volatile var latestState: AutomationRunState = AutomationRunState.Running("새 요청을 수락하는 중")
+        @Volatile var executionJob: Job? = null
+        val runStream = Channel<RemoteProtocolMessage.StateUpdate>(Channel.UNLIMITED)
+        val terminalEmitted = AtomicBoolean(false)
+    }
+
+    private class ObserverClient(
+        val channel: Channel<RemoteProtocolMessage>
     )
 }

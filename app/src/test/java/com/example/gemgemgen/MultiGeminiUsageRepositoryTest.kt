@@ -302,7 +302,7 @@ class MultiGeminiUsageRepositoryTest {
 
     @Test
     fun cookieVault_isolatesCookiesAcrossFiveAccountsWithoutOverwriting() {
-        val vault = GeminiAccountCookieVault(sharedPreferences = null)
+        val vault = GeminiAccountCookieVault()
 
         for (i in 1..5) {
             val profileName = GeminiAccountProfile.buildWebViewProfileName("acc_$i")

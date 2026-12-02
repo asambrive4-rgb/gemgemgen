@@ -123,12 +123,18 @@ internal fun AutomationScreen(
                                 isRunning = uiState.isRunning,
                                 automationState = automationBarUiState.automationState,
                                 isRemoteSendMode = uiState.automationMode == AutomationMode.SENDER,
+                                isRemoteConnected = uiState.remoteAutomationStatus.canSend,
+                                remoteDeviceName = uiState.remoteAutomationStatus.discoveredDeviceName,
+                                isRetryingRemote = uiState.isRetryingRemote,
+                                onRetryRemoteConnection = actions::retryRemoteConnection,
                                 hasPreStartMemoryCleanup = uiState.shouldAutoCleanMemoryBeforeStart,
                                 footerStatus = footerStatus
                             )
                         } else {
                             AutomationReceiverBottomBar(
-                                status = uiState.remoteAutomationStatus
+                                status = uiState.remoteAutomationStatus,
+                                isRetryingRemote = uiState.isRetryingRemote,
+                                onRetryRemoteConnection = actions::retryRemoteConnection
                             )
                         }
                     }
@@ -266,7 +272,8 @@ internal fun AutomationScreen(
 
 internal data class FooterStatusInfo(
     val text: String,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val isRemoteConnectionStatus: Boolean = false
 )
 
 internal fun resolveFooterStatus(
@@ -291,7 +298,11 @@ internal fun resolveFooterStatus(
 
     val connectionText = resolveConnectionText(automationMode, remoteStatus)
     if (connectionText.isNotBlank()) {
-        return FooterStatusInfo(text = connectionText, isError = false)
+        return FooterStatusInfo(
+            text = connectionText,
+            isError = false,
+            isRemoteConnectionStatus = true
+        )
     }
 
     return null

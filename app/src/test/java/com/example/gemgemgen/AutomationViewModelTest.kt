@@ -1202,7 +1202,50 @@ class AutomationViewModelTest {
 
         assertEquals(false, viewModel.uiState.value.isRunning)
         assertEquals(AutomationRunState.Idle, viewModel.uiState.value.automationState)
-        assertEquals("연결을 새로고침했습니다.", viewModel.uiState.value.remoteDisconnectMessage)
+        assertEquals("S25 FE 연결됨", viewModel.uiState.value.remoteDisconnectMessage)
+        assertEquals(false, viewModel.uiState.value.remoteFeedbackIsError)
+        assertEquals("S25 FE 연결됨", viewModel.uiState.value.snackbarMessage?.text)
+    }
+
+    @Test
+    fun retryRemoteConnection_whenSettingsOpen_doesNotEmitSnackbar() {
+        val remoteGateway = FakeRemoteGateway(
+            RemoteAutomationStatus(
+                mode = AutomationMode.SENDER,
+                discoveredDeviceName = "GemGemGen Galaxy S25 FE",
+                isPaired = true
+            )
+        )
+        val viewModel = viewModel(manageRemoteAutomation = ManageRemoteAutomationUseCase(remoteGateway))
+        viewModel.onAutomationModeSelected(AutomationMode.SENDER)
+        viewModel.showSettings()
+
+        viewModel.retryRemoteConnection()
+
+        assertEquals("S25 FE 연결됨", viewModel.uiState.value.remoteDisconnectMessage)
+        assertEquals(false, viewModel.uiState.value.remoteFeedbackIsError)
+        assertEquals(null, viewModel.uiState.value.snackbarMessage)
+    }
+
+    @Test
+    fun retryRemoteConnection_whenFails_setsErrorFlagAndEmitsFailureSnackbar() {
+        val remoteGateway = FakeRemoteGateway(
+            RemoteAutomationStatus(
+                mode = AutomationMode.SENDER,
+                discoveredDeviceName = "",
+                isPaired = false
+            )
+        ).apply {
+            retryResult = RemoteActionResult.Failure("Wi-Fi에 연결되어 있지 않습니다.")
+        }
+        val viewModel = viewModel(manageRemoteAutomation = ManageRemoteAutomationUseCase(remoteGateway))
+        viewModel.onAutomationModeSelected(AutomationMode.SENDER)
+
+        viewModel.retryRemoteConnection()
+
+        assertEquals("Wi-Fi에 연결되어 있지 않습니다.", viewModel.uiState.value.remoteDisconnectMessage)
+        assertEquals(true, viewModel.uiState.value.remoteFeedbackIsError)
+        assertEquals("Wi-Fi에 연결되어 있지 않습니다.", viewModel.uiState.value.snackbarMessage?.text)
     }
 
     @Test
@@ -1844,6 +1887,7 @@ class AutomationViewModelTest {
 
         var disconnectResult: RemoteActionResult = RemoteActionResult.Success
         var disconnectCallCount = 0
+        var retryResult: RemoteActionResult = RemoteActionResult.Success
 
         override suspend fun disconnect(): RemoteActionResult {
             disconnectCallCount++
@@ -1855,6 +1899,8 @@ class AutomationViewModelTest {
             }
             return disconnectResult
         }
+
+        override suspend fun retryConnection(): RemoteActionResult = retryResult
 
         override suspend fun send(request: RemoteAutomationRequest) {
             val emitState: (AutomationRunState) -> Unit = { state ->

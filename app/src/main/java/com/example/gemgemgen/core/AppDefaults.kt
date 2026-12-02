@@ -15,9 +15,9 @@ object AppDefaults {
         "com.wparam.nullkeyboard/.NullInputMethod",
         "com.sarvesh.nullkeyboard/.NullKeyboardService"
     )
-    const val DEFAULT_REPEAT_COUNT = 10
-    const val DEFAULT_FLOW_IMAGE_COUNT = 4
-    val FLOW_IMAGE_COUNT_OPTIONS: List<Int> = listOf(1, 2, 3, 4)
+    const val DEFAULT_REPEAT_COUNT = SharedDefaults.DEFAULT_REPEAT_COUNT
+    const val DEFAULT_FLOW_IMAGE_COUNT = SharedDefaults.DEFAULT_FLOW_IMAGE_COUNT
+    val FLOW_IMAGE_COUNT_OPTIONS: List<Int> = SharedDefaults.FLOW_IMAGE_COUNT_OPTIONS
     const val DEFAULT_AUTO_MEMORY_CLEANUP_ENABLED = true
     const val DEFAULT_AUTO_MEMORY_CLEANUP_THRESHOLD = 25
     const val DEFAULT_GEMINI_SIDEBAR_OPEN_MODE = false

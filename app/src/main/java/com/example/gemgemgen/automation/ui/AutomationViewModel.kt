@@ -41,6 +41,7 @@ import com.example.gemgemgen.core.SoundAlertGateway
 import com.example.gemgemgen.environment.usecase.EnvironmentGateway
 import com.example.gemgemgen.automation.domain.AutomationMode
 import com.example.gemgemgen.automation.domain.RemoteActionResult
+import com.example.gemgemgen.remote.domain.formatCompactRemoteDeviceName
 import com.example.gemgemgen.remote.usecase.ManageRemoteAutomationUseCase
 import com.example.gemgemgen.usage.domain.GeminiAccountGroup
 import com.example.gemgemgen.usage.usecase.MultiGeminiUsageRepository
@@ -1665,13 +1666,20 @@ class AutomationViewModel(
         if (_uiState.value.isDisconnectingRemote) return
         if (_uiState.value.remoteAutomationStatus.automationState is AutomationRunState.Running) {
             _uiState.update {
-                it.copy(remoteDisconnectMessage = "원격 자동화를 중지한 뒤 연결을 끊어주세요.")
+                it.copy(
+                    remoteDisconnectMessage = "원격 자동화를 중지한 뒤 연결을 끊어주세요.",
+                    remoteFeedbackIsError = true
+                )
             }
             return
         }
         scope.launch {
             _uiState.update {
-                it.copy(isDisconnectingRemote = true, remoteDisconnectMessage = "")
+                it.copy(
+                    isDisconnectingRemote = true,
+                    remoteDisconnectMessage = "",
+                    remoteFeedbackIsError = false
+                )
             }
             val result = manageRemoteAutomation.disconnect()
             val message = when (result) {
@@ -1679,9 +1687,17 @@ class AutomationViewModel(
                 is RemoteActionResult.Failure -> result.message
             }
             _uiState.update {
-                it.copy(isDisconnectingRemote = false, remoteDisconnectMessage = message)
+                it.copy(
+                    isDisconnectingRemote = false,
+                    remoteDisconnectMessage = message,
+                    remoteFeedbackIsError = result is RemoteActionResult.Failure
+                )
             }
         }
+    }
+
+    fun onForegroundResumed() {
+        manageRemoteAutomation.onForegroundResumed()
     }
 
     override fun retryRemoteConnection() {
@@ -1701,15 +1717,38 @@ class AutomationViewModel(
         )
         scope.launch {
             _uiState.update {
-                it.copy(isRetryingRemote = true, remoteDisconnectMessage = "")
+                it.copy(
+                    isRetryingRemote = true,
+                    remoteDisconnectMessage = "",
+                    remoteFeedbackIsError = false
+                )
             }
             val result = manageRemoteAutomation.retryConnection()
+            val isError = result is RemoteActionResult.Failure
             val feedbackMessage = when (result) {
-                is RemoteActionResult.Success -> "연결을 새로고침했습니다."
+                is RemoteActionResult.Success -> {
+                    val latestRemote = manageRemoteAutomation.status.value
+                    if (latestRemote.mode == AutomationMode.SENDER &&
+                        latestRemote.discoveredDeviceName.isNotBlank()
+                    ) {
+                        "${formatCompactRemoteDeviceName(latestRemote.discoveredDeviceName)} 연결됨"
+                    } else {
+                        "연결을 새로고침했습니다."
+                    }
+                }
                 is RemoteActionResult.Failure -> result.message
             }
-            _uiState.update {
-                it.copy(isRetryingRemote = false, remoteDisconnectMessage = feedbackMessage)
+            _uiState.update { current ->
+                current.copy(
+                    isRetryingRemote = false,
+                    remoteDisconnectMessage = feedbackMessage,
+                    remoteFeedbackIsError = isError,
+                    snackbarMessage = if (!current.showSettings) {
+                        createSnackbarMessage(feedbackMessage)
+                    } else {
+                        current.snackbarMessage
+                    }
+                )
             }
         }
     }

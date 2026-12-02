@@ -6,16 +6,14 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.gemgemgen.core.android.safeData
 import com.example.gemgemgen.usage.domain.GeminiAccountProfile
 import com.example.gemgemgen.usage.domain.GeminiUsageState
 import com.example.gemgemgen.usage.usecase.MultiGeminiUsageLocalDataSource
 import com.example.gemgemgen.usage.usecase.PersistedMultiGeminiUsageSnapshot
-import java.io.IOException
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -39,14 +37,7 @@ class DataStoreMultiGeminiUsageDataSource(
 ) : MultiGeminiUsageLocalDataSource {
     constructor(context: Context) : this(context.applicationContext.multiGeminiUsageDataStore)
 
-    val snapshotFlow: Flow<PersistedMultiGeminiUsageSnapshot> = dataStore.data
-        .catch { exception ->
-            if (exception is IOException) {
-                emit(emptyPreferences())
-            } else {
-                throw exception
-            }
-        }
+    val snapshotFlow: Flow<PersistedMultiGeminiUsageSnapshot> = dataStore.safeData
         .map { preferences ->
             val profiles = parseProfilesJson(preferences[KEY_ACCOUNTS_JSON])
             val cachedMap = parseCachedUsagesJson(preferences[KEY_CACHED_USAGES_JSON])

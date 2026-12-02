@@ -34,6 +34,10 @@ class ManageRemoteAutomationUseCase(
         gateway.selectMode(mode)
     }
 
+    fun onForegroundResumed() {
+        gateway.onForegroundResumed()
+    }
+
     suspend fun disconnect(): RemoteActionResult {
         val currentStatus = status.value
         if (currentStatus.automationState is AutomationRunState.Running) {

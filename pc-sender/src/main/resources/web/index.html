@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GemGemGen · PC 송신기</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="top-bar">
+      <div class="brand-group">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <h1 class="brand-title">GemGemGen</h1>
+        <span class="mode-badge">PC 송신</span>
+      </div>
+      <div class="top-actions">
+        <button id="theme-toggle-btn" type="button" class="icon-pill-btn" aria-label="테마 전환" title="라이트/다크 전환">
+          <span id="theme-toggle-label">다크</span>
+        </button>
+        <button id="shutdown-btn" type="button" class="icon-pill-btn danger-soft" aria-label="PC 송신기 서버 종료" title="백그라운드 서버 종료">
+          서버 종료
+        </button>
+      </div>
+    </header>
+
+    <div id="server-offline-banner" class="notice-banner warning hidden" role="status">
+      <div class="notice-content">
+        <span class="notice-dot"></span>
+        <span>로컬 PC 송신기 서버와 연결이 끊어졌습니다. 다시 연결을 시도하고 있습니다...</span>
+      </div>
+    </div>
+
+    <div id="notice-banner" class="notice-banner hidden" role="status">
+      <div class="notice-content">
+        <span class="notice-dot"></span>
+        <span id="notice-text"></span>
+      </div>
+      <button id="notice-dismiss-btn" type="button" class="notice-close-btn" aria-label="알림 닫기">×</button>
+    </div>
+
+    <main class="main-stack">
+      <section class="clean-card" aria-labelledby="devices-heading">
+        <div class="card-header">
+          <div class="card-title-row">
+            <h2 id="devices-heading" class="card-title">수신 기기</h2>
+            <span id="connection-pill" class="status-pill offline">대기 중</span>
+          </div>
+          <div class="header-btn-group">
+            <button id="refresh-devices-btn" type="button" class="soft-chip-btn">
+              <span class="btn-spinner hidden" id="refresh-spinner" aria-hidden="true"></span>
+              <span>새로고침</span>
+            </button>
+            <button id="manual-toggle-btn" type="button" class="neutral-chip-btn" aria-expanded="false">
+              수동 연결
+            </button>
+          </div>
+        </div>
+
+        <p id="connection-message" class="sub-status-text">수신 기기를 찾는 중입니다...</p>
+
+        <div id="manual-drawer" class="manual-drawer hidden">
+          <form id="manual-connect-form" class="manual-form" novalidate>
+            <input
+              id="manual-address-input"
+              type="text"
+              class="inset-input"
+              placeholder="예: 192.168.0.15 또는 192.168.0.15:18423"
+              autocomplete="off"
+              spellcheck="false"
+            >
+            <button id="manual-connect-submit" type="submit" class="primary-chip-btn">연결</button>
+          </form>
+          <p class="helper-hint">수신 모드 하단에 표시된 IP를 입력하세요 · 기본 포트 18423</p>
+          <p id="manual-error-text" class="inline-error hidden"></p>
+        </div>
+
+        <div id="device-list" class="device-list" role="radiogroup" aria-label="수신 기기 목록"></div>
+      </section>
+
+      <section class="clean-card" aria-labelledby="prompt-heading">
+        <div class="card-header prompt-header">
+          <h2 id="prompt-heading" class="card-title">프롬프트 작성</h2>
+          <div class="prompt-header-meta">
+            <span id="char-count-label" class="muted-meta">0자</span>
+            <button id="clear-prompt-btn" type="button" class="neutral-chip-btn compact">지우기</button>
+          </div>
+        </div>
+
+        <div class="app-selector-row">
+          <div id="target-app-group" class="pill-track" role="radiogroup" aria-label="대상 앱 선택"></div>
+          <div id="flow-count-group" class="pill-track hidden" role="radiogroup" aria-label="Flow 이미지 개수"></div>
+        </div>
+
+        <div class="prompt-editor-wrap">
+          <textarea
+            id="prompt-input"
+            class="inset-textarea"
+            rows="6"
+            placeholder="수신 기기에 보낼 프롬프트를 입력하세요. (Ctrl+Enter로 바로 시작)"
+          ></textarea>
+        </div>
+
+        <div class="shortcut-bar" aria-label="키보드 단축키 안내">
+          <span><kbd>Ctrl</kbd>+<kbd>Enter</kbd> 시작</span>
+          <span><kbd>Esc</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd> 중지</span>
+          <span><kbd>Alt</kbd>+<kbd>↑</kbd><kbd>↓</kbd> 반복 횟수</span>
+        </div>
+      </section>
+    </main>
+
+    <footer class="floating-dock" aria-label="실행 제어 및 상태">
+      <div class="dock-controls-row">
+        <button id="run-stop-btn" type="button" class="cta-btn primary" disabled>
+          <span id="run-stop-icon" aria-hidden="true">▶</span>
+          <span id="run-stop-label">시작</span>
+        </button>
+
+        <div class="stepper-track" aria-label="반복 횟수 조절">
+          <button id="repeat-dec-btn" type="button" class="stepper-btn" aria-label="반복 횟수 1 감소">−</button>
+          <input
+            id="repeat-input"
+            type="number"
+            min="1"
+            max="999"
+            inputmode="numeric"
+            class="stepper-input"
+            aria-label="반복 횟수"
+            value="10"
+          >
+          <button id="repeat-inc-btn" type="button" class="stepper-btn" aria-label="반복 횟수 1 증가">+</button>
+        </div>
+      </div>
+
+      <div id="dock-status-row" class="dock-status-row">
+        <span id="dock-status-dot" class="status-dot idle" aria-hidden="true"></span>
+        <span id="progress-badge" class="progress-badge hidden"></span>
+        <span id="running-app-badge" class="running-app-badge hidden"></span>
+        <span id="dock-status-text" class="dock-status-text">수신 기기를 선택하면 시작할 수 있습니다.</span>
+      </div>
+    </footer>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

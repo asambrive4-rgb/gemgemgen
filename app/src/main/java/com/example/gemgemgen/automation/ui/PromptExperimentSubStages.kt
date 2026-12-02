@@ -18,7 +18,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
+import com.example.gemgemgen.ui.rememberSyncedTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
@@ -72,7 +76,8 @@ internal fun ExperimentEditItemContent(
     onCancel: () -> Unit,
     onSave: (String) -> Unit
 ) {
-    var text by remember(item.id) { mutableStateOf(item.content) }
+    val textState = remember(item.id) { TextFieldState(initialText = item.content) }
+    val currentText = textState.text.toString()
     var isCopied by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
@@ -102,11 +107,11 @@ internal fun ExperimentEditItemContent(
                 DialogTopActionButton(
                     text = if (isCopied) "복사됨" else "복사",
                     icon = if (isCopied) Icons.Default.Check else Icons.Default.ContentCopy,
-                    enabled = text.isNotBlank(),
+                    enabled = currentText.isNotBlank(),
                     isSuccess = isCopied,
                     onClick = {
-                        if (text.isNotBlank()) {
-                            clipboardGateway.writeText(text)
+                        if (currentText.isNotBlank()) {
+                            clipboardGateway.writeText(currentText)
                             isCopied = true
                             coroutineScope.launch {
                                 delay(1500)
@@ -122,7 +127,7 @@ internal fun ExperimentEditItemContent(
                     onClick = {
                         val clip = clipboardGateway.readText()
                         if (clip.isNotBlank()) {
-                            text = clip.trim()
+                            textState.setTextAndPlaceCursorAtEnd(clip.trim())
                         }
                     },
                     modifier = Modifier.width(88.dp)
@@ -131,10 +136,11 @@ internal fun ExperimentEditItemContent(
         }
 
         OutlinedTextField(
-            value = text,
-            onValueChange = { text = it },
-            minLines = 3,
-            maxLines = 6,
+            state = textState,
+            lineLimits = TextFieldLineLimits.MultiLine(
+                minHeightInLines = 3,
+                maxHeightInLines = 6
+            ),
             shape = RoundedCornerShape(12.dp),
             colors = appTextFieldColors(),
             modifier = Modifier.fillMaxWidth()
@@ -155,9 +161,9 @@ internal fun ExperimentEditItemContent(
                 Text("취소", fontWeight = FontWeight.SemiBold)
             }
             NeuButton(
-                onClick = { onSave(text) },
+                onClick = { onSave(currentText) },
                 isPrimary = true,
-                enabled = text.isNotBlank(),
+                enabled = currentText.isNotBlank(),
                 modifier = Modifier
                     .weight(1f)
                     .height(44.dp),
@@ -385,18 +391,23 @@ internal fun ExperimentManagePresetsContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            OutlinedTextField(
-                value = if (editingPreset != null) editingName else newPresetName,
+            val activePresetInput = if (editingPreset != null) editingName else newPresetName
+            val presetNameState = rememberSyncedTextFieldState(
+                value = activePresetInput,
                 onValueChange = {
                     if (editingPreset != null) editingName = it else newPresetName = it
                 },
+                resetKey = editingPreset?.id
+            )
+            OutlinedTextField(
+                state = presetNameState,
                 placeholder = {
                     Text(
                         text = if (editingPreset != null) "세트 이름 수정..." else "새 세트 이름 (예: 장소, 조명, 구도)",
                         style = MaterialTheme.typography.bodySmall
                     )
                 },
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 textStyle = MaterialTheme.typography.bodyMedium,
                 shape = RoundedCornerShape(10.dp),
                 colors = appTextFieldColors(),

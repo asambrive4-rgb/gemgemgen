@@ -8,12 +8,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.gemgemgen.automation.domain.isTerminal
 import com.example.gemgemgen.ui.theme.AppThemeMode
 import com.example.gemgemgen.ui.theme.AppThemePalette
@@ -31,7 +31,7 @@ internal fun FloatingOverlayBar(
     onDrag: (Float, Float) -> Unit,
     onDragEnd: () -> Unit
 ) {
-    val uiState by uiStateFlow.collectAsState()
+    val uiState by uiStateFlow.collectAsStateWithLifecycle()
 
     LaunchedEffect(uiState.automationState) {
         if (uiState.automationState.isTerminal()) {

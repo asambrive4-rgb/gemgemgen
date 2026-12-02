@@ -1,9 +1,22 @@
-// 역할: Android NSD(mDNS)를 통해 동일 와이파이 내 원격 자동화 수신 기기(태블릿)를 자동 탐색합니다.
+// 역할: Android 14+ NsdManager ServiceInfoCallback을 통해 동일 와이파이 내 원격 자동화 수신 기기(스마트폰)를 자동 탐색하고 IPv4 주소를 우선 해소하며 세대 토큰·재시도로 재탐색 경합을 차단합니다.
 package com.example.gemgemgen.remote.android
 
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import com.example.gemgemgen.remote.protocol.RemoteAutomationProtocol
+import java.net.Inet4Address
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal class RemoteServiceDiscovery(
     context: Context,
@@ -12,65 +25,187 @@ internal class RemoteServiceDiscovery(
     private val onError: (String) -> Unit
 ) {
     private val nsdManager = context.getSystemService(NsdManager::class.java)
+    private val discoveryLock = Any()
+    private val generation = AtomicLong(0L)
+    private val retryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var listener: NsdManager.DiscoveryListener? = null
-    private val resolvingNames = mutableSetOf<String>()
+    private var stopDeferred: CompletableDeferred<Unit>? = null
+    private var retryJob: Job? = null
+    private val callbackLock = Any()
+    private val activeCallbacks = LinkedHashMap<String, NsdManager.ServiceInfoCallback>()
+    private var callbackExecutor: ExecutorService? = null
 
     fun start() {
-        if (listener != null) return
+        synchronized(discoveryLock) {
+            if (listener != null) return
+            val myGen = generation.incrementAndGet()
+            retryJob?.cancel()
+            retryJob = null
+            startDiscoveryLocked(myGen = myGen, allowRetry = true)
+        }
+    }
+
+    suspend fun restart() {
+        val deferred = stopInternal()
+        if (deferred != null) {
+            withTimeoutOrNull(STOP_WAIT_TIMEOUT_MS) {
+                deferred.await()
+            }
+        }
+        start()
+    }
+
+    fun stop() {
+        stopInternal()
+    }
+
+    private fun stopInternal(): CompletableDeferred<Unit>? {
+        val current: NsdManager.DiscoveryListener?
+        val deferred: CompletableDeferred<Unit>?
+        synchronized(discoveryLock) {
+            generation.incrementAndGet()
+            retryJob?.cancel()
+            retryJob = null
+            current = listener
+            listener = null
+            if (current != null) {
+                deferred = CompletableDeferred<Unit>().also { stopDeferred = it }
+            } else {
+                deferred = stopDeferred
+            }
+        }
+        if (current != null) {
+            runCatching { nsdManager.stopServiceDiscovery(current) }
+                .onFailure {
+                    completeStopDeferred(deferred)
+                }
+        }
+        val callbacksToUnregister = synchronized(callbackLock) {
+            val copy = activeCallbacks.values.toList()
+            activeCallbacks.clear()
+            copy
+        }
+        callbacksToUnregister.forEach { callback ->
+            runCatching { nsdManager.unregisterServiceInfoCallback(callback) }
+        }
+        synchronized(callbackLock) {
+            callbackExecutor?.shutdownNow()
+            callbackExecutor = null
+        }
+        return deferred
+    }
+
+    private fun startDiscoveryLocked(myGen: Long, allowRetry: Boolean) {
+        val executor = synchronized(callbackLock) {
+            callbackExecutor?.takeUnless { it.isShutdown }
+                ?: Executors.newSingleThreadExecutor().also { callbackExecutor = it }
+        }
         val created = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) = Unit
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                if (generation.get() != myGen) return
                 if (serviceInfo.serviceType != RemoteAutomationProtocol.SERVICE_TYPE) return
-                synchronized(resolvingNames) {
-                    if (!resolvingNames.add(serviceInfo.serviceName)) return
-                }
-                @Suppress("DEPRECATION")
-                nsdManager.resolveService(
-                    serviceInfo,
-                    object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                            synchronized(resolvingNames) { resolvingNames.remove(serviceInfo.serviceName) }
-                        }
-
-                        override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                            synchronized(resolvingNames) { resolvingNames.remove(serviceInfo.serviceName) }
-                            val receiverId = serviceInfo.attributes[ATTRIBUTE_RECEIVER_ID]
-                                ?.toString(Charsets.UTF_8)
-                                .orEmpty()
-                            val isPairedAttr = serviceInfo.attributes[ATTRIBUTE_IS_PAIRED]
-                                ?.toString(Charsets.UTF_8)
-                            val isReceiverPaired = isPairedAttr?.toBooleanStrictOrNull() ?: true
-                            @Suppress("DEPRECATION")
-                            val address = serviceInfo.host ?: return
-                            if (receiverId.isBlank() || serviceInfo.port <= 0) return
-                            onResolved(
-                                RemoteEndpoint(
-                                    receiverId = receiverId,
-                                    name = serviceInfo.serviceName,
-                                    address = address,
-                                    port = serviceInfo.port,
-                                    isPaired = isReceiverPaired
-                                )
-                            )
-                        }
+                val serviceName = serviceInfo.serviceName
+                val infoCallback = object : NsdManager.ServiceInfoCallback {
+                    override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                        if (generation.get() != myGen) return
+                        removeCallback(serviceName, this)
                     }
-                )
+
+                    override fun onServiceUpdated(updatedInfo: NsdServiceInfo) {
+                        if (generation.get() != myGen) return
+                        val receiverId = updatedInfo.attributes[ATTRIBUTE_RECEIVER_ID]
+                            ?.toString(Charsets.UTF_8)
+                            .orEmpty()
+                        val isPairedAttr = updatedInfo.attributes[ATTRIBUTE_IS_PAIRED]
+                            ?.toString(Charsets.UTF_8)
+                        val isReceiverPaired = isPairedAttr?.toBooleanStrictOrNull() ?: true
+                        val addresses = updatedInfo.hostAddresses
+                        val address = addresses.firstOrNull { it is Inet4Address }
+                            ?: addresses.firstOrNull()
+                            ?: return
+                        if (receiverId.isBlank() || updatedInfo.port <= 0) return
+                        onResolved(
+                            RemoteEndpoint(
+                                receiverId = receiverId,
+                                name = updatedInfo.serviceName,
+                                address = address,
+                                port = updatedInfo.port,
+                                isPaired = isReceiverPaired
+                            )
+                        )
+                    }
+
+                    override fun onServiceLost() {
+                        if (generation.get() != myGen) return
+                        unregisterAndRemoveCallback(serviceName, this)
+                        onLost(serviceName)
+                    }
+
+                    override fun onServiceInfoCallbackUnregistered() {
+                        removeCallback(serviceName, this)
+                    }
+                }
+
+                val previousCallback = synchronized(callbackLock) {
+                    if (generation.get() != myGen) return
+                    activeCallbacks.put(serviceName, infoCallback)
+                }
+                if (previousCallback != null) {
+                    runCatching { nsdManager.unregisterServiceInfoCallback(previousCallback) }
+                }
+                runCatching {
+                    nsdManager.registerServiceInfoCallback(serviceInfo, executor, infoCallback)
+                }.onFailure {
+                    removeCallback(serviceName, infoCallback)
+                }
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                if (generation.get() != myGen) return
+                unregisterCallbackByName(serviceInfo.serviceName)
                 onLost(serviceInfo.serviceName)
             }
 
-            override fun onDiscoveryStopped(serviceType: String) = Unit
+            override fun onDiscoveryStopped(serviceType: String) {
+                completeMatchingStopDeferred(this)
+            }
 
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                listener = null
-                onError("같은 Wi-Fi의 수신 기기를 검색하지 못했습니다. ($errorCode)")
+                synchronized(discoveryLock) {
+                    if (listener === this) {
+                        listener = null
+                    }
+                }
+                if (generation.get() != myGen) {
+                    completeMatchingStopDeferred(this)
+                    return
+                }
+                if (allowRetry) {
+                    synchronized(discoveryLock) {
+                        if (generation.get() != myGen) return
+                        retryJob?.cancel()
+                        retryJob = retryScope.launch {
+                            delay(START_RETRY_DELAY_MS)
+                            synchronized(discoveryLock) {
+                                if (generation.get() != myGen || listener != null) return@launch
+                                startDiscoveryLocked(myGen = myGen, allowRetry = false)
+                            }
+                        }
+                    }
+                } else {
+                    onError("같은 Wi-Fi의 수신 기기를 검색하지 못했습니다. ($errorCode)")
+                }
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
-                listener = null
+                synchronized(discoveryLock) {
+                    if (listener === this) {
+                        listener = null
+                    }
+                }
+                completeMatchingStopDeferred(this)
             }
         }
         listener = created
@@ -81,20 +216,78 @@ internal class RemoteServiceDiscovery(
                 created
             )
         }.onFailure {
-            listener = null
-            onError("같은 Wi-Fi의 수신 기기를 검색하지 못했습니다.")
+            if (listener === created) {
+                listener = null
+            }
+            if (generation.get() != myGen) return
+            if (allowRetry) {
+                retryJob?.cancel()
+                retryJob = retryScope.launch {
+                    delay(START_RETRY_DELAY_MS)
+                    synchronized(discoveryLock) {
+                        if (generation.get() != myGen || listener != null) return@launch
+                        startDiscoveryLocked(myGen = myGen, allowRetry = false)
+                    }
+                }
+            } else {
+                onError("같은 Wi-Fi의 수신 기기를 검색하지 못했습니다.")
+            }
         }
     }
 
-    fun stop() {
-        val current = listener ?: return
-        listener = null
-        runCatching { nsdManager.stopServiceDiscovery(current) }
-        synchronized(resolvingNames) { resolvingNames.clear() }
+    private fun completeMatchingStopDeferred(stoppedListener: NsdManager.DiscoveryListener) {
+        val deferred = synchronized(discoveryLock) {
+            if (listener === stoppedListener) {
+                listener = null
+            }
+            stopDeferred?.also { stopDeferred = null }
+        }
+        deferred?.complete(Unit)
+    }
+
+    private fun completeStopDeferred(deferred: CompletableDeferred<Unit>?) {
+        if (deferred == null) return
+        synchronized(discoveryLock) {
+            if (stopDeferred === deferred) {
+                stopDeferred = null
+            }
+        }
+        deferred.complete(Unit)
+    }
+
+    private fun removeCallback(serviceName: String, callback: NsdManager.ServiceInfoCallback) {
+        synchronized(callbackLock) {
+            if (activeCallbacks[serviceName] === callback) {
+                activeCallbacks.remove(serviceName)
+            }
+        }
+    }
+
+    private fun unregisterAndRemoveCallback(serviceName: String, callback: NsdManager.ServiceInfoCallback) {
+        val shouldUnregister = synchronized(callbackLock) {
+            if (activeCallbacks[serviceName] === callback) {
+                activeCallbacks.remove(serviceName)
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldUnregister) {
+            runCatching { nsdManager.unregisterServiceInfoCallback(callback) }
+        }
+    }
+
+    private fun unregisterCallbackByName(serviceName: String) {
+        val callback = synchronized(callbackLock) {
+            activeCallbacks.remove(serviceName)
+        } ?: return
+        runCatching { nsdManager.unregisterServiceInfoCallback(callback) }
     }
 
     companion object {
         const val ATTRIBUTE_RECEIVER_ID = "receiverId"
         const val ATTRIBUTE_IS_PAIRED = "isPaired"
+        private const val STOP_WAIT_TIMEOUT_MS = 300L
+        private const val START_RETRY_DELAY_MS = 250L
     }
 }

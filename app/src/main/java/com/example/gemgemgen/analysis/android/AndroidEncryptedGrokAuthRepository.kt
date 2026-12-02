@@ -5,18 +5,20 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.gemgemgen.analysis.usecase.GrokAuthRepository
 import com.example.gemgemgen.analysis.usecase.GrokAuthSession
+import com.example.gemgemgen.core.android.DataStoreInitialLoadGate
+import com.example.gemgemgen.core.android.safeData
 import com.example.gemgemgen.core.credential.android.AndroidKeyStoreCipher
-import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 
@@ -36,47 +38,61 @@ class AndroidEncryptedGrokAuthRepository internal constructor(
 
     @Volatile
     private var cachedSession: GrokAuthSession? = null
+    private val loadGate = DataStoreInitialLoadGate()
+    private val writeMutex = Mutex()
 
     init {
         scope.launch {
-            dataStore.data
-                .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
-                .collect { preferences ->
-                    val encrypted = preferences[KEY_SESSION]
-                    if (!encrypted.isNullOrBlank()) {
-                        val plain = cipher.decrypt(encrypted)
-                        if (!plain.isNullOrBlank()) {
-                            cachedSession = runCatching {
-                                analysisJson.decodeFromString<StoredGrokAuthSession>(plain).toDomain()
-                            }.getOrNull()
-                        }
-                    } else {
-                        cachedSession = null
-                    }
-                }
+            loadGate.ensureLoaded(::loadInitialFromDataStore)
         }
     }
 
+    private suspend fun loadInitialFromDataStore() {
+        val preferences = dataStore.safeData.first()
+        val encrypted = preferences[KEY_SESSION]
+        if (!encrypted.isNullOrBlank()) {
+            val plain = cipher.decrypt(encrypted)
+            if (!plain.isNullOrBlank()) {
+                cachedSession = runCatching {
+                    analysisJson.decodeFromString<StoredGrokAuthSession>(plain).toDomain()
+                }.getOrNull()
+            }
+        } else {
+            cachedSession = null
+        }
+    }
+
+    private fun ensureLoadedSync() {
+        loadGate.awaitLoaded(::loadInitialFromDataStore)
+    }
+
     override fun loadSession(): GrokAuthSession? {
+        ensureLoadedSync()
         return cachedSession
     }
 
     override fun saveSession(session: GrokAuthSession) {
+        ensureLoadedSync()
         cachedSession = session
         val payload = analysisJson.encodeToString(StoredGrokAuthSession.fromDomain(session))
         scope.launch {
-            val encrypted = cipher.encrypt(payload)
-            dataStore.edit { preferences ->
-                preferences[KEY_SESSION] = encrypted
+            writeMutex.withLock {
+                val encrypted = cipher.encrypt(payload)
+                dataStore.edit { preferences ->
+                    preferences[KEY_SESSION] = encrypted
+                }
             }
         }
     }
 
     override fun clearSession() {
+        ensureLoadedSync()
         cachedSession = null
         scope.launch {
-            dataStore.edit { preferences ->
-                preferences.remove(KEY_SESSION)
+            writeMutex.withLock {
+                dataStore.edit { preferences ->
+                    preferences.remove(KEY_SESSION)
+                }
             }
         }
     }

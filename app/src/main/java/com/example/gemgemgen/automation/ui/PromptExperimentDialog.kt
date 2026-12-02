@@ -24,7 +24,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.verticalScroll
+import com.example.gemgemgen.ui.rememberSyncedTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -382,9 +384,12 @@ private fun ExperimentMainListContent(
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
+                val newItemInputState = rememberSyncedTextFieldState(
                     value = newItemInput,
-                    onValueChange = onNewItemInputChange,
+                    onValueChange = onNewItemInputChange
+                )
+                OutlinedTextField(
+                    state = newItemInputState,
                     placeholder = {
                         Text(
                             text = "'${activePreset.name}'에 넣을 실험 문구 입력 (예: 야구장)",
@@ -392,7 +397,7 @@ private fun ExperimentMainListContent(
                         )
                     },
                     textStyle = MaterialTheme.typography.bodyMedium,
-                    maxLines = 3,
+                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
                     shape = RoundedCornerShape(12.dp),
                     colors = appTextFieldColors(),
                     modifier = Modifier.fillMaxWidth()

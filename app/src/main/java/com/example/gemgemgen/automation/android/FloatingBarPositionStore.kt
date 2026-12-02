@@ -6,15 +6,13 @@ import android.view.WindowManager
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import java.io.IOException
+import com.example.gemgemgen.core.android.safeData
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
@@ -65,8 +63,7 @@ internal class FloatingBarPositionStore(
     @Volatile
     private var memoryCache: FloatingBarPosition? = null
 
-    val positionFlow: Flow<FloatingBarPosition?> = dataStore.data
-        .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+    val positionFlow: Flow<FloatingBarPosition?> = dataStore.safeData
         .map { preferences ->
             val x = preferences[KEY_X]
             val y = preferences[KEY_Y]

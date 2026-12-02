@@ -38,6 +38,7 @@ data class AutomationUiState(
     val isDisconnectingRemote: Boolean = false,
     val isRetryingRemote: Boolean = false,
     val remoteDisconnectMessage: String = "",
+    val remoteFeedbackIsError: Boolean = false,
     val maintenanceState: MaintenanceState = MaintenanceState(),
     /** 프롬프트 실험(연금술) 모드 활성화 여부 */
     val isExperimentMode: Boolean = false,

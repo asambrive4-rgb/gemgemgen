@@ -58,7 +58,7 @@ private const val SnippetContentFixedLines = 5
  * 전체 버퍼(0..length)를 덮어쓰지 않고 공백 문자 위치만 국소 제거하여
  * 중간 위치 타이핑 및 한글 조합(IME) 중 커서가 맨 끝으로 튀지 않게 유지하는 변환기.
  */
-private val NoWhitespaceTransformation = InputTransformation {
+internal val NoWhitespaceTransformation = InputTransformation {
     for (i in length - 1 downTo 0) {
         if (asCharSequence()[i].isWhitespace()) {
             replace(i, i + 1, "")

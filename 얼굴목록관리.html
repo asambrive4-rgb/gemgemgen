@@ -1,0 +1,713 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>얼굴 목록 관리</title>
+<style>
+:root{--bg:#F2F4F6;--card:#fff;--text:#191F28;--sub:#6B7684;--line:#E5E8EB;--y:#FFD60A;--ys:#FFF6C2;--yd:#E6B800;--r:#F04452;--rs:#FDECEE;--rad:20px;--sh:0 2px 12px rgba(0,0,0,.06)}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"Pretendard","Apple SD Gothic Neo","Malgun Gothic",sans-serif;-webkit-text-size-adjust:100%;overflow-x:hidden}
+button,input,select,textarea{font:inherit;color:inherit}
+.wrap{max-width:760px;margin:0 auto;padding:0 16px 120px}
+header{background:var(--bg);padding:16px 0 8px}
+.top{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:24px;font-weight:800;margin:0;flex:1;min-width:160px}
+.counts{font-size:15px;color:var(--sub);font-weight:600;margin:4px 0 12px}
+.counts b{color:var(--text)}
+.counts .dup{color:#8A6D00;background:var(--ys);padding:2px 8px;border-radius:8px}
+.tabs{display:flex;background:#E5E8EB;border-radius:14px;padding:4px;gap:4px}
+.tabs button{flex:1;min-height:44px;border:0;border-radius:11px;background:transparent;font-weight:700;color:var(--sub);cursor:pointer}
+.tabs button.on{background:#fff;color:var(--text);box-shadow:var(--sh)}
+.card{background:var(--card);border-radius:var(--rad);box-shadow:var(--sh);padding:20px;margin-top:12px}
+.card h2{font-size:20px;font-weight:800;margin:0 0 6px}
+.desc{color:var(--sub);font-size:14px;margin:0 0 14px;line-height:1.5}
+.btn{min-height:48px;padding:0 18px;border:0;border-radius:14px;font-weight:700;font-size:16px;cursor:pointer;background:#F2F4F6;color:var(--text);white-space:nowrap}
+.btn:hover{filter:brightness(.97)}
+.btn:disabled{opacity:.4;cursor:default}
+.btn.pri{background:var(--y);color:#191F28}
+.btn.dan{background:var(--rs);color:var(--r)}
+.btn.dan.solid{background:var(--r);color:#fff}
+.btn.sm{min-height:44px;font-size:15px;padding:0 14px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.row>.grow{flex:1;min-width:180px}
+input[type=text],input[type=search],textarea,select{width:100%;min-height:48px;border:2px solid transparent;background:#F2F4F6;border-radius:14px;padding:10px 14px;font-size:16px;outline:none}
+input:focus,textarea:focus,select:focus{border-color:var(--y);background:#fff}
+textarea{min-height:180px;resize:vertical;line-height:1.5}
+select{width:auto;cursor:pointer}
+.tools{position:sticky;top:0;z-index:10;background:var(--bg);padding:10px 0 6px}
+.searchbox{position:relative;flex:1;min-width:180px}
+.searchbox input{background:#fff;box-shadow:var(--sh);padding-right:42px}
+.searchbox input:focus{border-color:var(--y);background:#fff}
+.clear-btn{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:36px;height:36px;border:0;border-radius:10px;background:transparent;color:var(--sub);font-size:18px;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.clear-btn:hover{background:#F2F4F6;color:var(--text)}
+.hint{min-height:20px;margin:6px 2px 0;font-size:13px;color:var(--sub);line-height:1.4}
+.hint.dup{color:var(--r);font-weight:700}
+.hint.ok{color:#8A6D00;font-weight:700}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:8px 0 4px;scrollbar-width:thin}
+.chip{flex:none;min-height:44px;padding:0 16px;border-radius:22px;border:0;background:#fff;font-weight:700;font-size:15px;cursor:pointer;box-shadow:var(--sh)}
+.chip span{color:var(--sub);font-weight:600;margin-left:4px}
+.chip.on{background:var(--y);color:#191F28}
+.chip.on span{color:#5c4a00}
+.chip.tinted{background:var(--tbg);color:var(--tfg)}
+.chip.tinted span{color:var(--tfg);opacity:.72}
+.chip.tinted.on{background:var(--tfg);color:#fff;box-shadow:0 3px 10px rgba(0,0,0,.14)}
+.chip.tinted.on span{color:rgba(255,255,255,.88);opacity:1}
+.selbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
+.selbar .cnt{font-weight:800;margin-right:4px}
+.list{list-style:none;margin:0;padding:0}
+.item{display:flex;align-items:center;gap:6px;min-height:60px;padding:6px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.item:last-child{border-bottom:0}
+.item.dupe{background:var(--ys);border-radius:14px;padding:6px 8px;border-bottom-color:transparent;margin:2px 0}
+.ck{width:44px;height:44px;display:flex;align-items:center;justify-content:center;cursor:pointer;flex:none}
+.ck input{width:22px;height:22px;accent-color:#191F28;cursor:pointer}
+.name{flex:1;min-width:120px;text-align:left;border:0;background:transparent;font-size:17px;font-weight:700;min-height:44px;cursor:pointer;padding:0 6px;border-radius:10px;word-break:break-all}
+.name:hover{background:#F2F4F6}
+.tags{display:flex;gap:6px;flex-wrap:wrap}
+.tag{min-height:32px;padding:0 10px;border-radius:10px;border:1px solid var(--tbd,transparent);background:var(--tbg,#EEF0F3);font-size:13px;font-weight:700;color:var(--tfg,#4E5968);cursor:pointer}
+.tag:hover{background:var(--rs);color:var(--r);border-color:transparent}
+.tag:hover::after{content:" ✕"}
+.badge{font-size:12px;font-weight:800;background:var(--y);color:#191F28;padding:4px 8px;border-radius:8px}
+.del{width:44px;height:44px;border:0;border-radius:12px;background:transparent;color:#B0B8C1;font-size:20px;cursor:pointer;flex:none}
+.del:hover{background:var(--rs);color:var(--r)}
+.empty{text-align:center;color:var(--sub);padding:40px 0}
+.catrow{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+.catrow:last-child{border-bottom:0}
+.cat-dot{width:14px;height:14px;border-radius:50%;background:var(--tbg,#EEF0F3);border:2px solid var(--tbd,#D5DBE2);flex:none}
+.catrow .n{flex:1;font-weight:700;font-size:17px}
+.catrow .c{color:var(--sub)}
+.seg{display:inline-flex;background:#F2F4F6;border-radius:14px;padding:4px;gap:4px}
+.seg button{min-height:40px;border:0;border-radius:11px;padding:0 14px;background:transparent;font-weight:700;color:var(--sub);cursor:pointer}
+.seg button.on{background:var(--y);color:#191F28}
+.note{background:var(--ys);border-radius:14px;padding:14px 16px;font-size:14px;line-height:1.6;color:#5c4a00}
+.hide{display:none!important}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);opacity:0;pointer-events:none;transition:.25s;background:#191F28;color:#fff;padding:14px 18px;border-radius:16px;font-weight:600;font-size:15px;display:flex;gap:12px;align-items:center;max-width:calc(100% - 32px);z-index:50;box-shadow:0 6px 24px rgba(0,0,0,.2)}
+#toast.show{opacity:1;transform:translateX(-50%);pointer-events:auto}
+#toast button{border:0;background:var(--y);color:#191F28;font-weight:800;border-radius:10px;min-height:36px;padding:0 12px;cursor:pointer;flex:none}
+#modalBg{position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;z-index:60;padding:16px}
+#modal{background:#fff;border-radius:24px;padding:24px;width:100%;max-width:440px;max-height:90vh;overflow-y:auto}
+#modal h3{margin:0 0 8px;font-size:20px;font-weight:800}
+#modal p{margin:0 0 16px;color:var(--sub);line-height:1.5;white-space:pre-line}
+#mErr{color:var(--r);font-size:14px;min-height:20px;margin-top:6px}
+.m-sec{margin-top:16px}
+.m-lbl{font-size:13px;font-weight:700;color:var(--sub);margin:0 0 8px}
+.m-tags{display:flex;flex-wrap:wrap;gap:8px;max-height:180px;overflow-y:auto;padding:2px 0}
+.m-tag-wrap{display:inline-flex;align-items:stretch;border-radius:12px;border:0;background:var(--tbg,#F2F4F6);overflow:hidden}
+.m-tag-wrap:hover{filter:brightness(.96)}
+.m-tag-wrap.on{background:var(--tfg,#191F28)}
+.m-tag{min-height:40px;padding:0 10px 0 12px;border:0;background:transparent;font-size:14px;font-weight:700;color:var(--tfg,#4E5968);cursor:pointer;display:inline-flex;align-items:center;gap:4px}
+.m-tag-wrap.on .m-tag{color:#fff}
+.m-tag-del{width:30px;border:0;border-left:1px solid rgba(0,0,0,.08);background:transparent;color:var(--tfg,#6B7684);opacity:.65;font-size:13px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.m-tag-wrap.on .m-tag-del{border-left-color:rgba(255,255,255,.22);color:#fff;opacity:.85}
+.m-tag-del:hover{background:var(--rs);color:var(--r);opacity:1}
+.m-delnote{font-size:12px;color:var(--r);margin-top:6px}
+.m-addtag{display:flex;gap:6px;margin-top:10px}
+.m-addtag input{min-height:42px;font-size:14px;padding:8px 12px;flex:1}
+.m-addtag .btn{min-height:42px;font-size:14px;padding:0 14px;flex:none}
+#modal .row{justify-content:flex-end;margin-top:12px}
+#modal .row .btn{flex:1}
+@media (max-width:520px){h1{font-size:21px}.selbar select{flex:1}.item .tags{width:100%;padding-left:50px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div class="top">
+    <h1>🍌 얼굴 목록 관리</h1>
+    <button class="btn sm" id="undoBtn" title="Ctrl+Z">↶ 되돌리기</button>
+  </div>
+  <div class="counts" id="counts"></div>
+  <div class="tabs" id="tabs">
+    <button type="button" data-tab="list" class="on">목록</button>
+    <button type="button" data-tab="add">불러오기</button>
+    <button type="button" data-tab="cat">분류</button>
+    <button type="button" data-tab="out">내보내기</button>
+  </div>
+</header>
+
+<section data-page="list">
+  <div id="listTools" class="tools">
+    <div class="row">
+      <div class="searchbox">
+        <input type="text" id="q" placeholder="🔍 검색 또는 새 이름 입력 (Enter로 추가)" autocomplete="off">
+        <button type="button" id="qClear" class="clear-btn hide" aria-label="입력 지우기" title="지우기">✕</button>
+      </div>
+      <button type="button" class="btn pri" id="addBtn">추가</button>
+    </div>
+    <p class="hint" id="qHint"></p>
+    <div class="chips" id="chips"></div>
+    <div class="selbar" id="selbar"></div>
+  </div>
+  <div class="card"><ul class="list" id="list"></ul></div>
+</section>
+
+<section data-page="add" class="hide">
+  <div class="card">
+    <h2>여러 명 추가 · 불러오기</h2>
+    <p class="desc">한 줄에 한 명씩 붙여넣거나 전체.txt 파일을 불러오세요. 파일 내용은 먼저 여기에 채워지고, <b>추가</b> 또는 <b>전체 교체</b>를 눌러야 반영돼요.</p>
+    <textarea id="bulk" placeholder="카리나(aespa)&#10;태연&#10;김유정"></textarea>
+    <p class="desc" id="bulkInfo" style="margin:8px 0 12px"></p>
+    <div class="row">
+      <button class="btn pri" id="bulkAdd">추가</button>
+      <button class="btn" id="fileBtn">📂 파일 불러오기</button>
+      <button class="btn" id="bulkClear">비우기</button>
+      <button class="btn dan" id="bulkReplace">전체 교체</button>
+    </div>
+    <input type="file" id="file" accept=".txt,text/plain" class="hide">
+  </div>
+</section>
+
+<section data-page="cat" class="hide">
+  <div class="card">
+    <h2>분류 관리</h2>
+    <p class="desc">분류를 지워도 인물은 지워지지 않고, 그 분류만 떼어져요.</p>
+    <div class="row">
+      <input type="text" id="catName" class="grow" placeholder="새 분류 이름">
+      <button class="btn pri" id="catAdd">만들기</button>
+    </div>
+    <div id="catList" style="margin-top:12px"></div>
+  </div>
+</section>
+
+<section data-page="out" class="hide">
+  <div class="card">
+    <h2>순서</h2>
+    <p class="desc">목록 화면과 내보내기에 함께 적용돼요.</p>
+    <div class="seg" id="sortSeg">
+      <button data-sort="input">입력 순서</button>
+      <button data-sort="ko">가나다순</button>
+    </div>
+  </div>
+  <div class="card">
+    <h2>전체 목록</h2>
+    <p class="desc" id="outAllDesc"></p>
+    <div class="row">
+      <button class="btn pri" id="saveAll">전체.txt 저장</button>
+      <button class="btn" id="copyAll">전체 복사</button>
+    </div>
+  </div>
+  <div class="card">
+    <h2>현재 보기만</h2>
+    <p class="desc" id="outViewDesc"></p>
+    <div class="row">
+      <button class="btn pri" id="saveView">저장</button>
+      <button class="btn" id="copyView">복사</button>
+    </div>
+  </div>
+  <div class="card">
+    <div class="note">💡 작업 내용은 이 브라우저에 자동 저장돼요. 브라우저 저장소(방문 기록·쿠키)를 지우면 함께 사라지니, 정리한 뒤에는 꼭 <b>전체.txt로 저장</b>해 두세요. (분류 정보는 txt에 들어가지 않아요.)</div>
+  </div>
+</section>
+</div>
+
+<div id="toast"><span id="toastMsg"></span><button id="toastAct" class="hide"></button></div>
+<div id="modalBg" class="hide"><div id="modal" role="dialog" aria-modal="true">
+  <h3 id="mTitle"></h3><p id="mMsg"></p>
+  <input type="text" id="mInput" class="hide">
+  <div id="mTagSec" class="m-sec hide">
+    <div class="m-lbl">태그 (눌러서 적용 · 해제, ✕로 태그 삭제)</div>
+    <div id="mTags" class="m-tags"></div>
+    <div id="mDelNote" class="m-delnote hide"></div>
+    <div class="m-addtag">
+      <input type="text" id="mNewTag" placeholder="새 태그 바로 만들기" autocomplete="off">
+      <button type="button" class="btn sm" id="mNewTagBtn">+ 추가</button>
+    </div>
+  </div>
+  <div id="mErr"></div>
+  <div class="row"><button type="button" class="btn" id="mCancel">취소</button><button type="button" class="btn pri" id="mOk">확인</button></div>
+</div></div>
+
+<script>
+"use strict";
+const EMBEDDED = ["카리나(aespa)","윈터(aespa)","닝닝(aespa)","지젤(aespa)","지수(BLACKPINK)","제니(BLACKPINK)","로제(BLACKPINK)","리사(BLACKPINK)","예지(ITZY)","리아(ITZY)","채령(ITZY)","유나(ITZY)","류진(ITZY)","나연(TWICE)","정연(TWICE)","모모(TWICE)","사나(TWICE)","지효(TWICE)","미나(TWICE)","다현(TWICE)","채영(TWICE)","쯔위(TWICE)","민지(NewJeans)","하니(NewJeans)","해린(NewJeans)","다니엘(Newjeans)","사쿠라(LE SSERAFIM)","채원(LE SSERAFIM)","카즈하(LE SSERAFIM)","은채(LE SSERAFIM)","윤진(LE SSERAFIM)","미연((G)I-DLE)","민니((G)I-DLE)","소연((G)I-DLE)","슈화((G)I-DLE)","우기((G)I-DLE)","아이린(Red Velvet)","슬기(Red Velvet)","조이(Red Velvet)","예리(Red Velvet)","웬디(Red Velvet)","해원(NMIXX)","규진(NMIXX)","설윤(NMIXX)","안유진(IVE)","원영(IVE)","가을(IVE)","이서(IVE)","써니(소녀시대)","효연(소녀시대)","유리(소녀시대)","수영(소녀시대)","서현(소녀시대)","태연","윤아","희진 (ARTMS)","츄 (Chuu)","Yves(이브)","김립(LOONA)","올리비아 혜","채수빈","전종서","박신혜","김유정","김소현","신세경","이다혜 (치어리더)","송지아 (프리지아)","김소혜","박민영","한소희","박보영","고민시","박규영","남지현","설인아","진기주","원진아","고아라","이성경","정소민","김다미","이하늬","문가영","고윤정","천우희","이민정","장규리","김지원","송혜교","전지현","손예진","김태희","전도연","김혜수","이영애","고현정","김희애","염정아","문소리","이보영","김혜윤","신예은","조이현","유인나","이다희","오연서","황정음","강한나","박소담","서지혜","표예진","고준희","이청아","이시영","이솜","정채연","한효주","신민아","하지원","김고은","공효진","정유미","한지민","신혜선","서현진","박은빈","박지후","안은진","이세영","조보아","이연희","임수정","송지효","한선화","신현빈","곽선영","공승연","김태리","배두나","크리스탈 (정수정)","보나","아린","유아(오마이걸)","백지헌(프로미스나인)","이새롬(프로미스나인)","은하(VIVIZ)","예린(여자친구)","아이유","전소미","권은비","강혜원","최예나","조유리","김민주","김세정","나나","설현","혜리","정은지","화사","신비(VIVIZ)","엄지(VIVIZ)","현아","선미","비비 (BIBI)","낸시","김도연 (위키미키)","이유미","박세완","솔라(마마무)","한가인","임지연","장나라","정려원","문채원","유진(S.E.S 출신 배우)","성유리(핑클 출신 배우)","휴닝바히에(Kep1er)","샤오팅(Kep1er)","윤보미(Apink)","박초롱(Apink)","강지영(KARA)","한승연(KARA)","지연(티아라)","효린(SISTAR)","서예지","진세연","김연아","손연재","손나은","이하이","에일리(가수)","홍진영(가수)","조여정","배수지","전소민","노정의","권나라","효민(티아라)","유이(배우)","최유진(Kep1er)","김향기","성소(우주소녀)","정호연","정은채","윤하(가수)","소유(Sistar)","효정(오마이걸)","왕이런(에버글로우)","백진희"];
+const KEY = "faceListManager.v1";
+const ORIGIN_TAG = "기존", NEW_TAG = "신규", MALE_TAG = "남성";
+const DEFAULT_CATS = [ORIGIN_TAG, NEW_TAG, MALE_TAG, "걸그룹", "배우", "솔로 가수", "즐겨찾기"];
+const TAG_PRESETS = {
+  "기존": ["#EEF0F3", "#4E5968", "#D5DBE2"],
+  "신규": ["#E6F7EE", "#137A4B", "#A5E3C2"],
+  "남성": ["#E6F2FF", "#1B64DA", "#A8D0FF"],
+  "걸그룹": ["#FDECF3", "#C2256E", "#F7BBD6"],
+  "배우": ["#F1ECFE", "#673AB7", "#D2C0FA"],
+  "솔로 가수": ["#FFF1E6", "#C25916", "#FFCFA8"],
+  "즐겨찾기": ["#FFF6D1", "#D49300", "#F7D674"]
+};
+const TAG_PALETTE = [
+  ["#E6F7F7", "#0F766E", "#9DE0DD"],
+  ["#EEF0FF", "#4338CA", "#C0C6FA"],
+  ["#FDEEEB", "#C0392B", "#F6C2B8"],
+  ["#F2F8E6", "#4D7C0F", "#C8E19A"],
+  ["#FCECF8", "#A21CAF", "#F0BAE6"],
+  ["#E9F5FD", "#0369A1", "#AAD8F5"],
+  ["#FFF3E0", "#B45309", "#FBD29B"],
+  ["#F3EEF8", "#7E22CE", "#D6BCEC"]
+];
+function tagColors(name) {
+  if (TAG_PRESETS[name]) return TAG_PRESETS[name];
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  return TAG_PALETTE[h % TAG_PALETTE.length];
+}
+function tagStyle(name) {
+  const [bg, fg, bd] = tagColors(name);
+  return `--tbg:${bg};--tfg:${fg};--tbd:${bd}`;
+}
+const $ = id => document.getElementById(id);
+let S, undoStack = [], filter = "all", query = "", sel = new Set(), tab = "list";
+let lastChipsHtml = "", lastSelbarHtml = "", lastListHtml = "";
+
+const norm = s => String(s).replace(/\s+/g, " ").trim();
+const keyOf = s => norm(s).toLowerCase();
+const ORIGIN_KEYS = new Set(EMBEDDED.map(keyOf));
+const originTagOf = name => ORIGIN_KEYS.has(keyOf(name)) ? ORIGIN_TAG : NEW_TAG;
+const withOriginTag = (name, tags) => {
+  const tag = originTagOf(name), other = tag === ORIGIN_TAG ? NEW_TAG : ORIGIN_TAG;
+  const rest = (tags || []).filter(t => t !== tag && t !== other);
+  return [tag, ...rest];
+};
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const parseLines = t => String(t).replace(/^\uFEFF/, "").split(/\r\n|\r|\n/).map(norm).filter(Boolean);
+const sample = arr => arr.slice(0, 3).join(", ") + (arr.length > 3 ? " 외" : "");
+
+function migrateDefaults() {
+  let changed = false;
+  if (!S.originMigrated) {
+    const restCats = S.cats.filter(c => c !== ORIGIN_TAG && c !== NEW_TAG);
+    S.cats = [ORIGIN_TAG, NEW_TAG, ...restCats];
+    S.people.forEach(p => { p.tags = withOriginTag(p.name, p.tags); });
+    S.originMigrated = true;
+    changed = true;
+  }
+  if (!S.maleTagAdded) {
+    if (!S.cats.includes(MALE_TAG)) {
+      const idx = S.cats.indexOf(NEW_TAG);
+      S.cats.splice(idx >= 0 ? idx + 1 : S.cats.length, 0, MALE_TAG);
+    }
+    S.maleTagAdded = true;
+    changed = true;
+  }
+  if (changed) save();
+}
+function load() {
+  try {
+    const r = JSON.parse(localStorage.getItem(KEY));
+    if (r && Array.isArray(r.people) && Array.isArray(r.cats)) { S = r; S.sort = S.sort || "input"; migrateDefaults(); return; }
+  } catch (e) {}
+  S = { people: EMBEDDED.map((n, i) => ({ id: i + 1, name: n, tags: [ORIGIN_TAG] })), cats: DEFAULT_CATS.slice(), nextId: EMBEDDED.length + 1, sort: "input", originMigrated: true, maleTagAdded: true };
+}
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); }
+  catch (e) { toast("브라우저 저장에 실패했어요. 전체.txt로 꼭 저장해 두세요."); }
+}
+// 변경은 모두 여기를 거쳐 되돌리기 기록 + 자동 저장
+function commit(fn) {
+  const snap = JSON.stringify(S);
+  fn();
+  undoStack.push(snap);
+  if (undoStack.length > 100) undoStack.shift();
+  save(); render();
+}
+function undo() {
+  if (!undoStack.length) { toast("되돌릴 작업이 없어요"); return; }
+  S = JSON.parse(undoStack.pop());
+  const ids = new Set(S.people.map(p => p.id));
+  sel = new Set([...sel].filter(id => ids.has(id)));
+  if (filter !== "all" && filter !== "none" && !S.cats.includes(filter)) filter = "all";
+  save(); render(); toast("되돌렸어요");
+}
+
+function keyCounts() { const m = new Map(); S.people.forEach(p => { const k = keyOf(p.name); m.set(k, (m.get(k) || 0) + 1); }); return m; }
+function sorted(arr) { return S.sort === "ko" ? arr.slice().sort((a, b) => a.name.localeCompare(b.name, "ko")) : arr; }
+function visible() {
+  const q = query.toLowerCase();
+  return sorted(S.people.filter(p =>
+    (filter === "all" || (filter === "none" ? p.tags.length === 0 : p.tags.includes(filter))) &&
+    (!q || p.name.toLowerCase().includes(q))));
+}
+function newPerson(name, tags) { return { id: S.nextId++, name, tags: tags || [] }; }
+function activeCat() { return filter !== "all" && filter !== "none" ? filter : null; }
+function autoCat() { const c = activeCat(); return c && c !== ORIGIN_TAG && c !== NEW_TAG ? c : null; }
+
+// ---------- 추가 ----------
+function clearQuery() {
+  $("q").value = "";
+  if (query) { query = ""; render(); }
+  else updateSearchUi(visible());
+  $("q").focus();
+}
+function addOne() {
+  const inp = $("q"), name = norm(inp.value);
+  if (!name) { toast("이름을 입력해 주세요"); inp.focus(); return; }
+  const dup = S.people.find(p => keyOf(p.name) === keyOf(name));
+  if (dup) { toast(`이미 있는 이름이에요: ${dup.name}`); inp.focus(); return; }
+  const cat = autoCat(), tags = withOriginTag(name, cat ? [cat] : []);
+  inp.value = "";
+  query = "";
+  commit(() => S.people.push(newPerson(name, tags)));
+  toast(`${name} 님을 추가했어요 (${tags.join(", ")})`, true);
+}
+function addMany(names) {
+  const keys = new Set(S.people.map(p => keyOf(p.name))), add = [], dups = [];
+  names.forEach(n => { const k = keyOf(n); if (keys.has(k)) dups.push(n); else { keys.add(k); add.push(n); } });
+  return { add, dups };
+}
+function bulkAdd() {
+  const names = parseLines($("bulk").value);
+  if (!names.length) { toast("추가할 이름이 없어요"); return; }
+  const { add, dups } = addMany(names), cat = autoCat();
+  if (add.length) commit(() => add.forEach(n => S.people.push(newPerson(n, withOriginTag(n, cat ? [cat] : [])))));
+  if (add.length) $("bulk").value = "";
+  toast(`${add.length}명 추가, ${dups.length}명 중복 제외` + (dups.length ? ` (${sample(dups)})` : ""));
+  updateBulkInfo();
+}
+function bulkReplace() {
+  const names = parseLines($("bulk").value);
+  if (!names.length) { toast("입력창이 비어 있어요. 먼저 파일을 불러오거나 붙여넣어 주세요."); return; }
+  const seen = new Set(), uniq = names.filter(n => { const k = keyOf(n); if (seen.has(k)) return false; seen.add(k); return true; });
+  confirmBox("전체 교체할까요?", `지금 목록 ${S.people.length}명을 지우고 ${uniq.length}명으로 바꿔요.\n같은 이름은 기존 분류가 유지돼요.`, "전체 교체", true, () => {
+    const old = new Map();
+    S.people.forEach(p => { const k = keyOf(p.name); old.set(k, [...new Set([...(old.get(k) || []), ...p.tags])]); });
+    commit(() => { S.people = uniq.map(n => newPerson(n, withOriginTag(n, old.get(keyOf(n)) || []))); sel.clear(); });
+    $("bulk").value = ""; updateBulkInfo();
+    toast(`${uniq.length}명으로 교체했어요. 되돌리기로 복구할 수 있어요.`, true);
+  });
+}
+function updateBulkInfo() {
+  const names = parseLines($("bulk").value), cat = autoCat();
+  if (!names.length) { $("bulkInfo").textContent = cat ? `추가하면 '${cat}' 분류가 함께 달려요.` : ""; return; }
+  const { add, dups } = addMany(names);
+  $("bulkInfo").textContent = `${names.length}줄 · 새 이름 ${add.length}명 · 이미 있는 이름 ${dups.length}명` + (cat ? ` · '${cat}' 분류로 추가` : "");
+}
+
+// ---------- 수정·삭제 ----------
+function editName(id) {
+  const p = S.people.find(x => x.id === id); if (!p) return;
+  modalTags = new Set(p.tags);
+  modalExtraCats = [];
+  modalDeletedCats = new Set();
+  openModal("인물 수정", "", "저장", false, p.name, () => {
+    const n = norm($("mInput").value);
+    if (!n) return "빈 이름으로는 저장할 수 없어요";
+    const other = S.people.find(x => x.id !== id && keyOf(x.name) === keyOf(n));
+    if (other) return `이미 있는 이름이에요: ${other.name}`;
+    const aliveCats = [...S.cats.filter(c => !modalDeletedCats.has(c)), ...modalExtraCats];
+    const nextTags = [...aliveCats.filter(c => modalTags.has(c)), ...[...modalTags].filter(t => !aliveCats.includes(t) && !modalDeletedCats.has(t))];
+    const tagsChanged = nextTags.length !== p.tags.length || nextTags.some((t, i) => t !== p.tags[i]);
+    if (n !== p.name || tagsChanged || modalExtraCats.length || modalDeletedCats.size) {
+      commit(() => {
+        if (modalDeletedCats.size) {
+          S.cats = S.cats.filter(c => !modalDeletedCats.has(c));
+          S.people.forEach(x => { x.tags = x.tags.filter(t => !modalDeletedCats.has(t)); });
+          if (modalDeletedCats.has(filter)) filter = "all";
+        }
+        modalExtraCats.forEach(c => { if (!S.cats.includes(c)) S.cats.push(c); });
+        p.name = n;
+        p.tags = nextTags;
+      });
+      toast("수정했어요", true);
+    }
+  }, true);
+}
+function delOne(id) {
+  const p = S.people.find(x => x.id === id); if (!p) return;
+  commit(() => { S.people = S.people.filter(x => x.id !== id); sel.delete(id); });
+  toast(`${p.name} 님을 삭제했어요`, true);
+}
+function delSelected() {
+  const n = sel.size; if (!n) return;
+  const go = () => { commit(() => { S.people = S.people.filter(x => !sel.has(x.id)); sel.clear(); }); toast(`${n}명을 삭제했어요`, true); };
+  if (n === 1) go(); else confirmBox(`${n}명을 삭제할까요?`, "되돌리기로 복구할 수 있어요.", "삭제", true, go);
+}
+function dedupe() {
+  const groups = new Map();
+  S.people.forEach(p => { const k = keyOf(p.name); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); });
+  const dupGroups = [...groups.values()].filter(g => g.length > 1);
+  if (!dupGroups.length) { toast("중복 없음 👍"); return; }
+  let removed = 0;
+  commit(() => {
+    const drop = new Set();
+    dupGroups.forEach(g => { const keep = g[0]; g.slice(1).forEach(p => { p.tags.forEach(t => { if (!keep.tags.includes(t)) keep.tags.push(t); }); drop.add(p.id); removed++; }); });
+    S.people = S.people.filter(p => !drop.has(p.id)); drop.forEach(id => sel.delete(id));
+  });
+  toast(`중복 ${removed}명을 정리했어요 (분류는 합쳤어요)`, true);
+}
+
+// ---------- 분류 ----------
+function tagSelected(cat, on) {
+  if (!cat || !sel.size) return;
+  const targets = S.people.filter(p => sel.has(p.id) && (on ? !p.tags.includes(cat) : p.tags.includes(cat)));
+  if (!targets.length) { toast(on ? "이미 모두 달려 있어요" : "해당 분류가 달린 사람이 없어요"); return; }
+  commit(() => targets.forEach(p => { p.tags = on ? [...p.tags, cat] : p.tags.filter(t => t !== cat); }));
+  toast(`${targets.length}명에게 '${cat}' ${on ? "분류를 달았어요" : "분류를 뺐어요"}`, true);
+}
+function untag(id, cat) {
+  const p = S.people.find(x => x.id === id); if (!p) return;
+  commit(() => { p.tags = p.tags.filter(t => t !== cat); });
+  toast(`${p.name} 님의 '${cat}' 분류를 뺐어요`, true);
+}
+function addCat() {
+  const n = norm($("catName").value);
+  if (!n) { toast("분류 이름을 입력해 주세요"); return; }
+  if (n === "전체" || n === "미분류") { toast("'전체', '미분류'는 분류 이름으로 쓸 수 없어요"); return; }
+  if (S.cats.some(c => c.toLowerCase() === n.toLowerCase())) { toast("이미 있는 분류예요"); return; }
+  commit(() => S.cats.push(n));
+  $("catName").value = ""; toast(`'${n}' 분류를 만들었어요`);
+}
+function delCat(cat) {
+  const cnt = S.people.filter(p => p.tags.includes(cat)).length;
+  confirmBox(`'${cat}' 분류를 삭제할까요?`, `인물은 지워지지 않고 ${cnt}명에게서 이 분류만 떼어져요.`, "삭제", true, () => {
+    commit(() => { S.cats = S.cats.filter(c => c !== cat); S.people.forEach(p => { p.tags = p.tags.filter(t => t !== cat); }); if (filter === cat) filter = "all"; });
+    toast(`'${cat}' 분류를 삭제했어요`, true);
+  });
+}
+
+// ---------- 내보내기 ----------
+const toText = arr => arr.map(p => norm(p.name)).filter(Boolean).join("\n");
+function download(name, text) {
+  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  toast(`${name} 파일을 저장했어요`);
+}
+async function copy(text, n) {
+  try { await navigator.clipboard.writeText(text); }
+  catch (e) { const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); }
+  toast(`${n}명을 복사했어요`);
+}
+function viewLabel() {
+  let base = filter === "all" ? "전체" : filter === "none" ? "미분류" : filter;
+  if (query) base = (filter === "all" ? "검색" : base) + "_" + query;
+  return base;
+}
+const safeFile = s => s.replace(/[\\/:*?"<>|]/g, "_").slice(0, 60) + ".txt";
+
+// ---------- 토스트·확인창 ----------
+let toastTimer;
+function toast(msg, withUndo) {
+  $("toastMsg").textContent = msg;
+  const b = $("toastAct"); b.classList.toggle("hide", !withUndo); b.textContent = "되돌리기";
+  $("toast").classList.add("show"); clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("toast").classList.remove("show"), withUndo ? 5000 : 3000);
+}
+let modalOk = null, modalTags = new Set(), modalExtraCats = [], modalDeletedCats = new Set();
+function renderModalTags() {
+  const baseCats = S.cats.filter(c => !modalDeletedCats.has(c));
+  const allCats = [...baseCats, ...modalExtraCats, ...[...modalTags].filter(t => !baseCats.includes(t) && !modalExtraCats.includes(t) && !modalDeletedCats.has(t))];
+  $("mTags").innerHTML = allCats.length
+    ? allCats.map(c => {
+        const on = modalTags.has(c);
+        return `<span class="m-tag-wrap ${on ? "on" : ""}" style="${tagStyle(c)}"><button type="button" class="m-tag" data-mtag="${esc(c)}">${on ? "✓" : "+"} ${esc(c)}</button><button type="button" class="m-tag-del" data-mdeltag="${esc(c)}" title="'${esc(c)}' 태그 삭제" aria-label="${esc(c)} 태그 삭제">✕</button></span>`;
+      }).join("")
+    : `<span class="desc" style="margin:0">등록된 태그가 없어요. 아래에서 바로 만들어 보세요.</span>`;
+  const note = $("mDelNote");
+  if (modalDeletedCats.size) {
+    note.textContent = `삭제 예정: ${[...modalDeletedCats].join(", ")} (저장 시 전체 목록에서 제거)`;
+    note.classList.remove("hide");
+  } else {
+    note.classList.add("hide");
+  }
+}
+function addModalTag() {
+  const inp = $("mNewTag"), n = norm(inp.value);
+  if (!n) { $("mErr").textContent = "추가할 태그 이름을 입력해 주세요"; inp.focus(); return; }
+  if (n === "전체" || n === "미분류") { $("mErr").textContent = "'전체', '미분류'는 태그 이름으로 쓸 수 없어요"; inp.focus(); return; }
+  const delMatch = [...modalDeletedCats].find(c => c.toLowerCase() === n.toLowerCase());
+  if (delMatch) {
+    modalDeletedCats.delete(delMatch);
+    modalTags.add(delMatch);
+  } else {
+    const allCats = [...S.cats.filter(c => !modalDeletedCats.has(c)), ...modalExtraCats];
+    const existing = allCats.find(c => c.toLowerCase() === n.toLowerCase());
+    if (existing) {
+      modalTags.add(existing);
+    } else {
+      modalExtraCats.push(n);
+      modalTags.add(n);
+    }
+  }
+  inp.value = "";
+  $("mErr").textContent = "";
+  renderModalTags();
+  inp.focus();
+}
+function openModal(title, msg, okText, danger, input, onOk, withTags) {
+  $("mTitle").textContent = title; $("mMsg").textContent = msg; $("mMsg").classList.toggle("hide", !msg);
+  $("mOk").textContent = okText; $("mOk").className = "btn " + (danger ? "dan solid" : "pri");
+  $("mErr").textContent = ""; const i = $("mInput"); i.classList.toggle("hide", input === null); i.value = input ?? "";
+  $("mTagSec").classList.toggle("hide", !withTags);
+  if (withTags) { $("mNewTag").value = ""; renderModalTags(); }
+  modalOk = onOk; $("modalBg").classList.remove("hide");
+  setTimeout(() => (input === null ? $("mOk") : i).focus(), 0);
+}
+function closeModal() { $("modalBg").classList.add("hide"); $("mTagSec").classList.add("hide"); modalOk = null; }
+function confirmBox(t, m, ok, danger, fn) { openModal(t, m, ok, danger, null, () => { fn(); }, false); }
+function modalConfirm() { if (!modalOk) return; const f = modalOk; const err = f(); if (err) { $("mErr").textContent = err; return; } if (modalOk === f) closeModal(); }
+
+function updateSearchUi(vis) {
+  const raw = $("q").value, name = norm(raw);
+  $("qClear").classList.toggle("hide", !raw.length);
+  const hint = $("qHint");
+  hint.className = "hint";
+  if (!name) {
+    const cat = autoCat();
+    hint.textContent = cat
+      ? `'${cat}' 분류로 바로 추가돼요.`
+      : "글자를 치면 바로 검색되고, 없으면 그대로 추가할 수 있어요.";
+    return;
+  }
+  const exact = S.people.find(p => keyOf(p.name) === keyOf(name));
+  if (exact) {
+    hint.className = "hint dup";
+    hint.textContent = `이미 있어요: ${exact.name}`;
+  } else if (vis.length) {
+    hint.textContent = `${vis.length}명 검색됨 · [추가] 또는 Enter로 새 이름 추가`;
+  } else {
+    hint.className = "hint ok";
+    hint.textContent = `목록에 없어요 · [추가] 또는 Enter로 바로 추가`;
+  }
+}
+
+// ---------- 화면 ----------
+function render() {
+  const total = S.people.length, none = S.people.filter(p => !p.tags.length).length, kc = keyCounts();
+  const dupCount = S.people.filter(p => kc.get(keyOf(p.name)) > 1).length;
+  $("counts").innerHTML = `전체 <b>${total}</b>명 · 미분류 <b>${none}</b>명` + (dupCount ? ` · <span class="dup">중복 ${dupCount}명</span>` : "");
+  $("undoBtn").disabled = !undoStack.length;
+
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
+  document.querySelectorAll("section[data-page]").forEach(s => s.classList.toggle("hide", s.dataset.page !== tab));
+
+  const chipDefs = [["all", "전체", total], ["none", "미분류", none], ...S.cats.map(c => [c, c, S.people.filter(p => p.tags.includes(c)).length])];
+  const chipsHtml = chipDefs.map(([v, l, n]) => {
+    const tinted = v !== "all" && v !== "none";
+    return `<button type="button" class="chip ${tinted ? "tinted " : ""}${filter === v ? "on" : ""}" ${tinted ? `style="${tagStyle(l)}"` : ""} data-f="${esc(v)}">${esc(l)}<span>${n}</span></button>`;
+  }).join("");
+  if (chipsHtml !== lastChipsHtml) { $("chips").innerHTML = chipsHtml; lastChipsHtml = chipsHtml; }
+
+  const vis = visible();
+  const catOpts = S.cats.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
+  const selbarHtml = sel.size
+    ? `<span class="cnt">${sel.size}명 선택</span>
+       <select id="tagOn"><option value="">분류 달기</option>${catOpts}</select>
+       <select id="tagOff"><option value="">분류 빼기</option>${catOpts}</select>
+       <button type="button" class="btn sm dan" data-a="delsel">삭제</button>
+       <button type="button" class="btn sm" data-a="selall">보이는 항목 전체 선택</button>
+       <button type="button" class="btn sm" data-a="clearsel">선택 해제</button>`
+    : `<button type="button" class="btn sm" data-a="selall">보이는 항목 전체 선택 (${vis.length})</button>
+       <button type="button" class="btn sm" data-a="dedupe">중복 정리</button>`;
+  if (selbarHtml !== lastSelbarHtml) { $("selbar").innerHTML = selbarHtml; lastSelbarHtml = selbarHtml; }
+
+  const listHtml = vis.length ? vis.map(p => {
+    const d = kc.get(keyOf(p.name)) > 1;
+    return `<li class="item ${d ? "dupe" : ""}">
+      <label class="ck"><input type="checkbox" data-sel="${p.id}" ${sel.has(p.id) ? "checked" : ""} aria-label="선택"></label>
+      <button type="button" class="name" data-edit="${p.id}" title="눌러서 이름·태그 수정">${esc(p.name)}</button>
+      ${d ? `<span class="badge">중복</span>` : ""}
+      <span class="tags">${p.tags.map(t => `<button type="button" class="tag" style="${tagStyle(t)}" data-untag="${p.id}" data-cat="${esc(t)}" title="눌러서 분류 해제">${esc(t)}</button>`).join("")}</span>
+      <button type="button" class="del" data-del="${p.id}" title="삭제" aria-label="삭제">✕</button></li>`;
+  }).join("") : `<li class="empty">${total
+    ? (query ? `조건에 맞는 사람이 없어요<div style="margin-top:12px"><button type="button" class="btn pri sm" data-addq>'${esc(query)}' 바로 추가하기</button></div>` : "조건에 맞는 사람이 없어요")
+    : "아직 아무도 없어요. 위 입력창에서 추가해 보세요."}</li>`;
+  if (listHtml !== lastListHtml) { $("list").innerHTML = listHtml; lastListHtml = listHtml; }
+  updateSearchUi(vis);
+
+  $("catList").innerHTML = S.cats.length ? S.cats.map(c => `<div class="catrow"><span class="cat-dot" style="${tagStyle(c)}"></span><span class="n">${esc(c)}</span><span class="c">${S.people.filter(p => p.tags.includes(c)).length}명</span><button type="button" class="btn sm dan" data-delcat="${esc(c)}">삭제</button></div>`).join("") : `<p class="desc">분류가 없어요.</p>`;
+
+  document.querySelectorAll("#sortSeg button").forEach(b => b.classList.toggle("on", b.dataset.sort === S.sort));
+  $("outAllDesc").textContent = `${total}명을 한 줄에 한 명씩 내보내요. 이름만 들어가요.`;
+  $("outViewDesc").textContent = `지금 보기: '${viewLabel()}' ${vis.length}명 → ${safeFile(viewLabel())}`;
+  updateBulkInfo();
+}
+
+// ---------- 이벤트 ----------
+$("tabs").onclick = e => { const b = e.target.closest("button"); if (b) { tab = b.dataset.tab; render(); window.scrollTo(0, 0); } };
+$("q").oninput = e => {
+  const raw = e.target.value, next = norm(raw);
+  $("qClear").classList.toggle("hide", !raw.length);
+  if (next === query) return;
+  query = next;
+  render();
+};
+$("q").onkeydown = e => {
+  if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); addOne(); }
+  else if (e.key === "Escape" && $("q").value) { e.preventDefault(); clearQuery(); }
+};
+$("addBtn").onclick = addOne;
+$("qClear").onclick = clearQuery;
+$("chips").onclick = e => { const b = e.target.closest("[data-f]"); if (b) { filter = b.dataset.f; render(); } };
+$("selbar").onclick = e => {
+  const a = e.target.closest("[data-a]")?.dataset.a;
+  if (a === "selall") { visible().forEach(p => sel.add(p.id)); render(); }
+  else if (a === "clearsel") { sel.clear(); render(); }
+  else if (a === "delsel") delSelected();
+  else if (a === "dedupe") dedupe();
+};
+$("selbar").onchange = e => {
+  if (e.target.id === "tagOn") { tagSelected(e.target.value, true); e.target.value = ""; }
+  if (e.target.id === "tagOff") { tagSelected(e.target.value, false); e.target.value = ""; }
+};
+$("list").onclick = e => {
+  const t = e.target;
+  if (t.dataset.sel) { const id = +t.dataset.sel; t.checked ? sel.add(id) : sel.delete(id); render(); return; }
+  const aq = t.closest("[data-addq]"); if (aq) return addOne();
+  const ed = t.closest("[data-edit]"); if (ed) return editName(+ed.dataset.edit);
+  const ut = t.closest("[data-untag]"); if (ut) return untag(+ut.dataset.untag, ut.dataset.cat);
+  const dl = t.closest("[data-del]"); if (dl) return delOne(+dl.dataset.del);
+};
+$("bulk").oninput = updateBulkInfo;
+$("bulk").onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); bulkAdd(); } };
+$("bulkAdd").onclick = bulkAdd;
+$("bulkReplace").onclick = bulkReplace;
+$("bulkClear").onclick = () => { $("bulk").value = ""; updateBulkInfo(); };
+$("fileBtn").onclick = () => $("file").click();
+$("file").onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  const r = new FileReader();
+  r.onload = () => { $("bulk").value = parseLines(r.result).join("\n"); updateBulkInfo(); toast("입력창에 채웠어요. 확인 후 추가 또는 전체 교체를 눌러 주세요."); };
+  r.onerror = () => toast("파일을 읽지 못했어요");
+  r.readAsText(f, "utf-8"); e.target.value = "";
+};
+$("catAdd").onclick = addCat;
+$("catName").onkeydown = e => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); addCat(); } };
+$("catList").onclick = e => { const b = e.target.closest("[data-delcat]"); if (b) delCat(b.dataset.delcat); };
+$("sortSeg").onclick = e => { const b = e.target.closest("[data-sort]"); if (b && b.dataset.sort !== S.sort) { S.sort = b.dataset.sort; save(); render(); } };
+$("saveAll").onclick = () => download("전체.txt", toText(sorted(S.people)));
+$("copyAll").onclick = () => copy(toText(sorted(S.people)), S.people.length);
+$("saveView").onclick = () => { const v = visible(); if (!v.length) return toast("내보낼 사람이 없어요"); download(safeFile(viewLabel()), toText(v)); };
+$("copyView").onclick = () => { const v = visible(); if (!v.length) return toast("복사할 사람이 없어요"); copy(toText(v), v.length); };
+$("undoBtn").onclick = undo;
+$("toastAct").onclick = () => { $("toast").classList.remove("show"); undo(); };
+$("mTags").onclick = e => {
+  const dl = e.target.closest("[data-mdeltag]");
+  if (dl) {
+    const tag = dl.dataset.mdeltag;
+    modalTags.delete(tag);
+    if (modalExtraCats.includes(tag)) modalExtraCats = modalExtraCats.filter(c => c !== tag);
+    else modalDeletedCats.add(tag);
+    renderModalTags();
+    return;
+  }
+  const b = e.target.closest("[data-mtag]"); if (!b) return;
+  const tag = b.dataset.mtag;
+  if (modalTags.has(tag)) modalTags.delete(tag); else modalTags.add(tag);
+  renderModalTags();
+};
+$("mNewTagBtn").onclick = addModalTag;
+$("mNewTag").onkeydown = e => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); e.stopPropagation(); addModalTag(); } };
+$("mCancel").onclick = closeModal;
+$("mOk").onclick = modalConfirm;
+$("modalBg").onclick = e => { if (e.target.id === "modalBg") closeModal(); };
+document.addEventListener("keydown", e => {
+  if (!$("modalBg").classList.contains("hide")) {
+    if (e.key === "Escape") closeModal();
+    else if (e.key === "Enter" && !e.isComposing && e.target.id !== "mNewTag") { e.preventDefault(); modalConfirm(); }
+    return;
+  }
+  const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && document.activeElement.type !== "checkbox";
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !typing) { e.preventDefault(); undo(); }
+});
+
+load(); render();
+</script>
+</body>
+</html>

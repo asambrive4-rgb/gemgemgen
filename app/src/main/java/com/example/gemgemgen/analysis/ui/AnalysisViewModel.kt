@@ -643,6 +643,7 @@ class AnalysisViewModel(
                     )
                 }
             } catch (error: RuntimeException) {
+                if (error is CancellationException) throw error
                 showError(error.message ?: "후보 복사에 실패했습니다.")
             }
         }
@@ -679,6 +680,7 @@ class AnalysisViewModel(
                 }
                 _uiState.update { it.copy(message = "생성 결과를 복사했습니다.", error = "") }
             } catch (error: RuntimeException) {
+                if (error is CancellationException) throw error
                 showError(error.message ?: "복사에 실패했습니다.")
             }
         }
@@ -702,6 +704,7 @@ class AnalysisViewModel(
                         }
                         _uiState.update { it.copy(message = "다이나믹 프롬프트를 클립보드에 복사했습니다.", error = "") }
                     } catch (error: RuntimeException) {
+                        if (error is CancellationException) throw error
                         showError(error.message ?: "다이나믹 프롬프트 복사에 실패했습니다.")
                     }
                 }
@@ -780,6 +783,7 @@ class AnalysisViewModel(
                     }
                 }
             } catch (error: RuntimeException) {
+                if (error is CancellationException) throw error
                 showError(error.message ?: "와일드카드 파일 저장에 실패했습니다.")
             }
         }
@@ -921,6 +925,7 @@ class AnalysisViewModel(
                 val keys = action()
                 _uiState.update { onSuccess(it, keys) }
             } catch (error: RuntimeException) {
+                if (error is CancellationException) throw error
                 showError(error.message ?: fallbackErrorMessage)
             }
         }
@@ -1041,6 +1046,7 @@ class AnalysisViewModel(
                     )
                 }
             } catch (error: RuntimeException) {
+                if (error is CancellationException) throw error
                 showError(error.message ?: "Grok 로그인 코드 복사에 실패했습니다.")
             }
         }
@@ -1060,6 +1066,7 @@ class AnalysisViewModel(
                     )
                 }
             } catch (error: RuntimeException) {
+                if (error is CancellationException) throw error
                 showError(error.message ?: "Grok 로그아웃에 실패했습니다.")
             }
         }

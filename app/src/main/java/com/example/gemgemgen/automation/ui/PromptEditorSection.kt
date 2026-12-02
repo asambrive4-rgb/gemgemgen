@@ -96,8 +96,10 @@ internal fun PromptEditorSection(
                     isRunning = uiState.isRunning,
                     isSearchActive = uiState.editor.isSearchActive,
                     isExperimentMode = uiState.isExperimentMode,
+                    isRetryingRemote = uiState.isRetryingRemote,
                     onTargetAppSelected = actions::onTargetAppSelected,
                     onAutomationModeSelected = actions::onAutomationModeSelected,
+                    onRetryRemoteConnection = actions::retryRemoteConnection,
                     onToggleExperimentMode = actions::toggleExperimentMode,
                     onShowPromptSnippetDialog = actions::showPromptSnippetDialog,
                     onToggleSearch = actions.promptEditor::toggleSearch
@@ -239,8 +241,10 @@ internal fun PromptEditorHeader(
     isRunning: Boolean,
     isSearchActive: Boolean,
     isExperimentMode: Boolean,
+    isRetryingRemote: Boolean = false,
     onTargetAppSelected: (AutomationTargetApp) -> Unit,
     onAutomationModeSelected: (AutomationMode) -> Unit,
+    onRetryRemoteConnection: () -> Unit = {},
     onToggleExperimentMode: () -> Unit,
     onShowPromptSnippetDialog: () -> Unit,
     onToggleSearch: () -> Unit,
@@ -263,7 +267,12 @@ internal fun PromptEditorHeader(
             CompactAutomationModeToggle(
                 selectedMode = selectedAutomationMode,
                 enabled = !isRunning,
-                onModeSelected = onAutomationModeSelected
+                onModeSelected = onAutomationModeSelected,
+                onReselectActiveMode = { mode ->
+                    if (mode != AutomationMode.NORMAL && !isRetryingRemote) {
+                        onRetryRemoteConnection()
+                    }
+                }
             )
         }
 

@@ -26,7 +26,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.verticalScroll
+import com.example.gemgemgen.ui.rememberSyncedTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmarks
@@ -553,18 +555,21 @@ private fun FileTabsSection(
                             tint = AppTheme.colors.textSecondary,
                             modifier = Modifier.size(16.dp)
                         )
-                        BasicTextField(
+                        val searchQueryState = rememberSyncedTextFieldState(
                             value = searchQuery,
-                            onValueChange = { searchQuery = it },
+                            onValueChange = { searchQuery = it }
+                        )
+                        BasicTextField(
+                            state = searchQueryState,
                             modifier = Modifier.weight(1f),
-                            singleLine = true,
+                            lineLimits = TextFieldLineLimits.SingleLine,
                             textStyle = TextStyle(
                                 color = AppTheme.colors.textPrimary,
                                 fontSize = 13.sp
                             ),
                             cursorBrush = SolidColor(AppTheme.colors.primary),
-                            decorationBox = { innerTextField ->
-                                if (searchQuery.isEmpty()) {
+                            decorator = { innerTextField ->
+                                if (searchQueryState.text.isEmpty()) {
                                     Text(
                                         text = "파일명 검색...",
                                         color = AppTheme.colors.textSecondary.copy(alpha = 0.6f),

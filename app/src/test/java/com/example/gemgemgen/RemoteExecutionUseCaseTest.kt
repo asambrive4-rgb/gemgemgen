@@ -16,12 +16,12 @@ class RemoteExecutionUseCaseTest {
     @Test
     fun decide_rejectsLockedOrScreenOffReceiver() {
         assertEquals(
-            RemoteExecutionDecision.Rejected("S25 FE의 화면이 꺼져 있거나 잠겨 있습니다."),
+            RemoteExecutionDecision.Rejected("수신 기기의 화면이 꺼져 있거나 잠겨 있습니다."),
             readyConditions().copy(isDeviceLocked = true).decide()
         )
         assertEquals(
             RemoteExecutionDecision.Rejected("S25 FE의 화면이 꺼져 있거나 잠겨 있습니다."),
-            readyConditions().copy(isScreenInteractive = false).decide()
+            readyConditions().copy(isScreenInteractive = false).decide(receiverName = "S25 FE")
         )
     }
 
@@ -45,8 +45,11 @@ class RemoteExecutionUseCaseTest {
     @Test
     fun decide_rejectsWhenWildcardsRequired_andDirectoryInaccessible() {
         assertEquals(
-            RemoteExecutionDecision.Rejected("S25 FE의 wildcard 폴더에 접근할 수 없습니다."),
-            readyConditions().copy(isWildcardDirectoryAccessible = false).decide(requiresWildcardDirectory = true)
+            RemoteExecutionDecision.Rejected("Tab S7 FE의 wildcard 폴더에 접근할 수 없습니다."),
+            readyConditions().copy(isWildcardDirectoryAccessible = false).decide(
+                requiresWildcardDirectory = true,
+                receiverName = "Tab S7 FE"
+            )
         )
     }
 

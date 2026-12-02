@@ -51,9 +51,7 @@ class GeminiAccessibilityService : AccessibilityService() {
     private val settingsStore by lazy { AutomationSettingsStore(applicationContext) }
 
     private fun findTargetAppRoot(targetPackages: Set<String>): AccessibilityNodeInfo? {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            runCatching { clearCache() }
-        }
+        runCatching { clearCache() }
         val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
         if (activeRoot != null && activeRoot.packageName?.toString() in targetPackages) {
             return activeRoot
@@ -257,9 +255,7 @@ class GeminiAccessibilityService : AccessibilityService() {
                     handler = handler,
                     rootProvider = { findTargetAppRoot(GeminiAccessibilityNodeFinder.GEMINI_ACCESSIBILITY_PACKAGES) },
                     allRootsProvider = {
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                            runCatching { clearCache() }
-                        }
+                        runCatching { clearCache() }
                         val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
                         val winRoots = runCatching { windows.mapNotNull { it.root } }.getOrNull().orEmpty()
                         val combined = (listOfNotNull(activeRoot) + winRoots).distinct()

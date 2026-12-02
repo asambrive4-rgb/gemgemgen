@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.verticalScroll
+import com.example.gemgemgen.ui.rememberSyncedTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -141,7 +143,7 @@ internal fun SnippetManageCategoriesContent(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             val inputValue = if (editingTarget != null) editingName else newCategoryName
-            OutlinedTextField(
+            val categoryNameState = rememberSyncedTextFieldState(
                 value = inputValue,
                 onValueChange = { raw ->
                     val filtered = raw.filterNot { it.isWhitespace() }
@@ -151,6 +153,10 @@ internal fun SnippetManageCategoriesContent(
                         newCategoryName = filtered
                     }
                 },
+                resetKey = editingTarget
+            )
+            OutlinedTextField(
+                state = categoryNameState,
                 placeholder = {
                     Text(
                         text = if (editingTarget != null) {
@@ -162,7 +168,8 @@ internal fun SnippetManageCategoriesContent(
                         fontSize = 12.sp
                     )
                 },
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
+                inputTransformation = NoWhitespaceTransformation,
                 textStyle = MaterialTheme.typography.bodyMedium,
                 shape = RoundedCornerShape(10.dp),
                 colors = appTextFieldColors(),

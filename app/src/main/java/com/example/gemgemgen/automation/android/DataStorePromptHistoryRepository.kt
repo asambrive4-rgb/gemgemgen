@@ -5,19 +5,21 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.gemgemgen.automation.domain.PromptHistoryItem
 import com.example.gemgemgen.automation.usecase.PromptHistoryRepository
-import java.io.IOException
+import com.example.gemgemgen.core.android.DataStoreInitialLoadGate
+import com.example.gemgemgen.core.android.safeData
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.jsonArray
@@ -35,38 +37,51 @@ class DataStorePromptHistoryRepository(
 
     @Volatile
     private var cachedItems: List<PromptHistoryItem> = emptyList()
+    private val loadGate = DataStoreInitialLoadGate()
+    private val writeMutex = Mutex()
 
-    val historyFlow: Flow<List<PromptHistoryItem>> = dataStore.data
-        .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+    val historyFlow: Flow<List<PromptHistoryItem>> = dataStore.safeData
         .map { preferences ->
-            parseHistoryItems(preferences[KEY_HISTORY_ITEMS]).also {
-                cachedItems = it
-            }
+            parseHistoryItems(preferences[KEY_HISTORY_ITEMS])
         }
 
     init {
         scope.launch {
-            historyFlow.collect {
-                // Flow emission updates cachedItems
-            }
+            loadGate.ensureLoaded(::loadInitialFromDataStore)
         }
     }
 
+    private suspend fun loadInitialFromDataStore() {
+        cachedItems = historyFlow.first()
+    }
+
+    private fun ensureLoadedSync() {
+        loadGate.awaitLoaded(::loadInitialFromDataStore)
+    }
+
     override fun load(): List<PromptHistoryItem> {
+        ensureLoadedSync()
         return cachedItems
     }
 
     override fun save(items: List<PromptHistoryItem>) {
-        cachedItems = items
+        ensureLoadedSync()
+        val snapshot = items.toList()
+        cachedItems = snapshot
         scope.launch {
-            saveAsync(items)
+            saveAsync(snapshot)
         }
     }
 
     suspend fun saveAsync(items: List<PromptHistoryItem>) {
-        val jsonString = serializeHistoryItems(items)
-        dataStore.edit { preferences ->
-            preferences[KEY_HISTORY_ITEMS] = jsonString
+        loadGate.ensureLoaded(::loadInitialFromDataStore)
+        val snapshot = items.toList()
+        cachedItems = snapshot
+        val jsonString = serializeHistoryItems(snapshot)
+        writeMutex.withLock {
+            dataStore.edit { preferences ->
+                preferences[KEY_HISTORY_ITEMS] = jsonString
+            }
         }
     }
 

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.gemgemgen.ui.rememberSyncedTextFieldState
 import com.example.gemgemgen.ui.theme.AppTheme
 import com.example.gemgemgen.ui.theme.NeuButton
 import com.example.gemgemgen.ui.theme.NeuInsetBed
@@ -202,15 +204,24 @@ fun AccountIsolatedLoginContent(
         }
 
         // 계정 별칭 및 구글 이메일 입력란
+        val aliasState = rememberSyncedTextFieldState(
+            value = aliasInput,
+            onValueChange = { aliasInput = it },
+            resetKey = targetProfile.id
+        )
+        val emailState = rememberSyncedTextFieldState(
+            value = emailInput,
+            onValueChange = { emailInput = it },
+            resetKey = targetProfile.id
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             OutlinedTextField(
-                value = aliasInput,
-                onValueChange = { aliasInput = it },
+                state = aliasState,
                 label = { Text("계정 별칭 (예: 작업용 1)", fontSize = 11.sp) },
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 textStyle = MaterialTheme.typography.bodySmall,
                 colors = appTextFieldColors(),
                 shape = RoundedCornerShape(12.dp),
@@ -218,10 +229,9 @@ fun AccountIsolatedLoginContent(
             )
 
             OutlinedTextField(
-                value = emailInput,
-                onValueChange = { emailInput = it },
+                state = emailState,
                 label = { Text("구글 이메일 (선택)", fontSize = 11.sp) },
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 textStyle = MaterialTheme.typography.bodySmall,
                 colors = appTextFieldColors(),
                 shape = RoundedCornerShape(12.dp),

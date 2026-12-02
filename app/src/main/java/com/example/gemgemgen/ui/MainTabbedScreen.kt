@@ -1,6 +1,7 @@
-// 역할: 상단 고정 탭 전환과 하단 키보드 반응형 키보드 닫기 바를 제공하고 화면 간 0ms 무지연 전환을 조율합니다.
+// 역할: 상단 고정 탭 전환과 하단 키보드 반응형 키보드 닫기 바를 제공하고 화면 간 0ms 무지연 전환, 예측형 뒤로가기 및 비활성 탭 격리를 조율합니다.
 package com.example.gemgemgen.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,14 +32,18 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -65,11 +70,24 @@ internal fun MainTabbedScreen(
     val isKeyboardVisible = rememberIsImeVisible()
     val focusManager = LocalFocusManager.current
     val saveableStateHolder = rememberSaveableStateHolder()
-    val visitedTabs = rememberSaveable { mutableStateListOf<MainTab>() }
+    val visitedTabs = rememberSaveable(
+        saver = listSaver(
+            save = { list -> list.map(MainTab::name) },
+            restore = { names ->
+                mutableStateListOf<MainTab>().apply {
+                    addAll(names.mapNotNull { name -> MainTab.entries.firstOrNull { it.name == name } })
+                }
+            }
+        )
+    ) { mutableStateListOf<MainTab>() }
     LaunchedEffect(selectedTab) {
         if (!visitedTabs.contains(selectedTab)) {
             visitedTabs.add(selectedTab)
         }
+    }
+
+    BackHandler(enabled = selectedTab != MainTab.AUTOMATION) {
+        onSelectTab(MainTab.AUTOMATION)
     }
 
     Column(
@@ -214,6 +232,14 @@ private fun TabPageContent(
         modifier = Modifier
             .fillMaxSize()
             .zIndex(if (isSelected) 1f else 0f)
+            .focusProperties { canFocus = isSelected }
+            .then(
+                if (!isSelected) {
+                    Modifier.clearAndSetSemantics { hideFromAccessibility() }
+                } else {
+                    Modifier
+                }
+            )
             .graphicsLayer {
                 alpha = if (isSelected) 1f else 0f
             }

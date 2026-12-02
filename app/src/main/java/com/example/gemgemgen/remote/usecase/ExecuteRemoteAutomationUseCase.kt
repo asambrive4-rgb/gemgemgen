@@ -4,6 +4,7 @@ package com.example.gemgemgen.remote.usecase
 import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.usecase.AutomationRunRequest
 import com.example.gemgemgen.automation.usecase.ExecuteAutomationLoopUseCase
+import com.example.gemgemgen.remote.domain.DEFAULT_RECEIVER_LABEL
 import com.example.gemgemgen.remote.domain.RemoteAutomationRequest
 import com.example.gemgemgen.remote.domain.RemoteExecutionConditions
 import com.example.gemgemgen.remote.domain.RemoteExecutionDecision
@@ -14,9 +15,11 @@ class ExecuteRemoteAutomationUseCase(
     suspend fun execute(
         request: RemoteAutomationRequest,
         conditions: RemoteExecutionConditions,
+        receiverName: String = DEFAULT_RECEIVER_LABEL,
         onStateChange: (AutomationRunState) -> Unit
     ): RemoteExecutionDecision {
-        val decision = conditions.decide(requiresWildcardDirectory = false)
+        val label = receiverName.trim().ifBlank { DEFAULT_RECEIVER_LABEL }
+        val decision = conditions.decide(requiresWildcardDirectory = false, receiverName = label)
         if (decision is RemoteExecutionDecision.Rejected) {
             onStateChange(AutomationRunState.Failure(decision.message))
             return decision
@@ -26,7 +29,7 @@ class ExecuteRemoteAutomationUseCase(
             automation.cancelAndAwait()
         }
 
-        onStateChange(AutomationRunState.Running("S25 FE가 요청을 수락했습니다."))
+        onStateChange(AutomationRunState.Running("${label}에서 요청을 수락했습니다."))
         automation.run(
             request = AutomationRunRequest(
                 promptTemplate = request.promptTemplate,
