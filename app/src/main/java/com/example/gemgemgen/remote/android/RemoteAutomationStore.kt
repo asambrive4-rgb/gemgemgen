@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.gemgemgen.automation.domain.AutomationMode
 import com.example.gemgemgen.core.android.DataStoreInitialLoadGate
+import com.example.gemgemgen.core.android.defaultPreferencesCorruptionHandler
 import com.example.gemgemgen.core.android.safeData
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -32,7 +33,8 @@ internal data class SavedRemoteEndpoint(
 )
 
 private val Context.remoteAutomationDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = RemoteAutomationStore.DATASTORE_NAME
+    name = RemoteAutomationStore.DATASTORE_NAME,
+    corruptionHandler = defaultPreferencesCorruptionHandler()
 )
 
 internal class RemoteAutomationStore(

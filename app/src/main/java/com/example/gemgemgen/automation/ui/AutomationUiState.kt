@@ -1,4 +1,4 @@
-// 역할: 자동화 메인 화면의 프롬프트 편집, 실험(연금술) 모드·프리셋 상태, 실행 상태, 다중 제미나이 계정 사용량 한도 상태 및 모달 가시성, 송신 기기 대기 계정 전환 상태·일시 알림(Snackbar), 상용구·카테고리 목록 및 직행 수정 대상, 추천 후보, 자동/예약 메모리 정리 등 UI 상태를 정의합니다.
+// 역할: 자동화 메인 화면의 프롬프트 편집, 실험(연금술) 모드·프리셋 상태, 실행 및 종료 후 시작 예약 상태, 다중 제미나이 계정 사용량 한도·자동화 후 반영 수렴 추적 상태 및 모달 가시성, 송신 기기 대기 계정 전환 상태·일시 알림(Snackbar), 상용구·카테고리 목록 및 직행 수정 대상, 추천 후보, 자동/예약 메모리 정리 등 UI 상태를 정의합니다.
 package com.example.gemgemgen.automation.ui
 
 import com.example.gemgemgen.automation.domain.AutomationExecutionPolicy
@@ -66,12 +66,16 @@ data class AutomationUiState(
     val variationPromptConfig: VariationPromptConfig = VariationPromptConfig.DEFAULT,
     val variationAutomationState: AutomationRunState = AutomationRunState.Idle,
     val showVariationPromptConfigDialog: Boolean = false,
+    val isStartScheduled: Boolean = false,
+    val isPreStartCleanupInProgress: Boolean = false,
     val isMemoryCleanupScheduled: Boolean = false,
     val autoMemoryCleanupEnabled: Boolean = AppDefaults.DEFAULT_AUTO_MEMORY_CLEANUP_ENABLED,
     val autoMemoryCleanupThresholdText: String = AppDefaults.DEFAULT_AUTO_MEMORY_CLEANUP_THRESHOLD.toString(),
     val cumulativeGeminiGenerationCount: Int = 0,
     /** 다중 계정(5개 이상) Google AI Pro 제미나이 사용량 모니터링 상태 */
     val multiGeminiUsageState: MultiGeminiUsageState = MultiGeminiUsageState(),
+    /** 자동화 종료 후 서버 반영 지연 수렴을 추적(폴링) 중인 계정 ID 집합 */
+    val pendingPostRunSyncAccountIds: Set<String> = emptySet(),
     /** 다중 계정 사용량 수직 목록 모달 다이얼로그 표시 여부 */
     val showMultiGeminiUsageDialog: Boolean = false,
     /** 송신(SENDER) 모드에서 수신 기기 선행(예약) 생성을 시작한 뒤 송신 기기가 나중에 따라 전환할 수 있는 대기 계정 정보 */
@@ -252,6 +256,27 @@ data class AutomationUiState(
         get() = autoMemoryCleanupEnabled &&
             selectedTargetApp == AutomationTargetApp.GEMINI &&
             cumulativeGeminiGenerationCount >= autoMemoryCleanupThreshold
+
+    val hasMemoryCleanupOnScheduledStart: Boolean
+        get() {
+            if (isMemoryCleanupScheduled) return true
+            if (!isRunning || !autoMemoryCleanupEnabled || selectedTargetApp != AutomationTargetApp.GEMINI) {
+                return false
+            }
+            val effectiveCumulativeCount = if (isPreStartCleanupInProgress) {
+                0
+            } else {
+                cumulativeGeminiGenerationCount
+            }
+            val currentRunCount = RepeatCountParser.parse(repeatCountText)
+            return effectiveCumulativeCount + currentRunCount >= autoMemoryCleanupThreshold
+        }
+
+    val isRepresentativePendingUsageSync: Boolean
+        get() {
+            val repId = multiGeminiUsageState.representativeAccount?.profile?.id ?: return false
+            return repId in pendingPostRunSyncAccountIds
+        }
 }
 
 data class MaintenanceState(

@@ -86,7 +86,8 @@ internal fun AutomationScreen(
                         GeminiUsageSummaryButton(
                             multiUsageState = uiState.multiGeminiUsageState,
                             onClick = actions::openMultiGeminiUsageDialog,
-                            onRefreshClick = { actions.refreshAllGeminiUsage(null) },
+                            onRefreshClick = actions::refreshRepresentativeGeminiUsage,
+                            isPendingUsageSync = uiState.isRepresentativePendingUsageSync,
                             pendingSwitchAlias = uiState.pendingSenderAccountSwitch?.displayLabel,
                             isPendingSwitchEnabled = uiState.canSwitchPendingSenderAccount,
                             isSwitchingPendingAccount = uiState.isMaintenanceBusy,
@@ -128,6 +129,9 @@ internal fun AutomationScreen(
                                 isRetryingRemote = uiState.isRetryingRemote,
                                 onRetryRemoteConnection = actions::retryRemoteConnection,
                                 hasPreStartMemoryCleanup = uiState.shouldAutoCleanMemoryBeforeStart,
+                                isStartScheduled = uiState.isStartScheduled,
+                                hasScheduledStartMemoryCleanup = uiState.hasMemoryCleanupOnScheduledStart,
+                                onToggleStartSchedule = actions::toggleStartSchedule,
                                 footerStatus = footerStatus
                             )
                         } else {
@@ -247,6 +251,8 @@ internal fun AutomationScreen(
                     onSelectRepresentativeAccount = actions::selectRepresentativeGeminiAccount,
                     onRefreshAccount = actions::refreshGeminiAccountUsage,
                     onRefreshAll = actions::refreshAllGeminiUsage,
+                    onTabSelected = actions::refreshStaleGeminiUsageForGroup,
+                    pendingSyncAccountIds = uiState.pendingPostRunSyncAccountIds,
                     onSwitchAccount = actions::switchGeminiAccount,
                     onReserveAccount = if (uiState.automationMode == AutomationMode.SENDER) {
                         actions::reserveGeminiAccount
@@ -259,7 +265,7 @@ internal fun AutomationScreen(
                     onMoveAccountGroup = actions::moveGeminiAccountGroup,
                     onToggleManualExhaustion = actions::toggleGeminiAccountManualExhaustion,
                     onToggleAccountSuspension = actions::toggleGeminiAccountSuspension,
-                    onToggleMainOnlyMode = actions::toggleGeminiMainOnlyMode,
+                    onSetExclusiveAccountGroup = actions::setGeminiExclusiveAccountGroup,
                     snackbarMessageId = uiState.snackbarMessage?.id,
                     snackbarMessageText = uiState.snackbarMessage?.text,
                     onConsumeSnackbarMessage = actions::consumeSnackbarMessage,

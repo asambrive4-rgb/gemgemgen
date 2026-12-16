@@ -1,4 +1,4 @@
-﻿// 역할: 가상 키보드 노출 시 시작/중지 제어, 개수 조절 스텝퍼, 문단 편집 및 에디터 액션 버튼을 단일 행으로 제공합니다.
+// 역할: 가상 키보드 노출 시 시작/중지 제어, 실행 중 다음 시작 예약 칩, 개수 조절 스텝퍼, 문단 편집 및 에디터 액션 버튼을 단일 행으로 제공합니다.
 package com.example.gemgemgen.automation.ui
 
 import androidx.compose.foundation.horizontalScroll
@@ -127,6 +127,13 @@ internal fun KeyboardPromptAccessoryBar(
                 AutomationProgressBadge(
                     text = countBadgeText
                 )
+                if (uiState.automationMode != AutomationMode.RECEIVER) {
+                    AutomationScheduleStartChip(
+                        isScheduled = uiState.isStartScheduled,
+                        hasPreStartMemoryCleanup = uiState.hasMemoryCleanupOnScheduledStart,
+                        onClick = actions::toggleStartSchedule
+                    )
+                }
             }
         }
 

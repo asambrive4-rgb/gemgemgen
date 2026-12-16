@@ -108,7 +108,7 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
                 autoRecoverJob?.cancel()
                 autoRecoverJob = null
                 pendingReconnect = false
-                discovery.stop()
+                discovery.close()
                 endpoint = null
                 appContext.stopService(RemoteAutomationReceiverService.intent(appContext))
             }
@@ -132,7 +132,7 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
                 autoRecoverJob?.cancel()
                 autoRecoverJob = null
                 pendingReconnect = false
-                discovery.stop()
+                discovery.close()
                 endpoint = null
                 ContextCompat.startForegroundService(
                     appContext,
@@ -594,6 +594,7 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
 
     private fun onServiceResolved(resolved: RemoteEndpoint) {
         if (resolved.receiverId == store.installationId()) return
+        if (status.value.mode != AutomationMode.SENDER) return
         resolved.address.hostAddress?.let { host ->
             store.saveLastEndpoint(
                 SavedRemoteEndpoint(
@@ -634,37 +635,52 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
             pendingReconnect = false
         }
         RemoteAutomationStateHub.update {
-            it.copy(
-                discoveredDeviceName = resolved.name,
-                isPaired = isPaired,
-                connectionMessage = when {
-                    isPaired -> "${resolved.name} 연결됨"
-                    !resolved.isPaired -> "${resolved.name} 발견됨 · 재연결을 눌러주세요."
-                    else -> "${resolved.name} 발견됨 · 재연결을 눌러주세요."
-                }
-            )
+            if (it.mode == AutomationMode.SENDER) {
+                it.copy(
+                    discoveredDeviceName = resolved.name,
+                    isPaired = isPaired,
+                    connectionMessage = when {
+                        isPaired -> "${resolved.name} 연결됨"
+                        !resolved.isPaired -> "${resolved.name} 발견됨 · 재연결을 눌러주세요."
+                        else -> "${resolved.name} 발견됨 · 재연결을 눌러주세요."
+                    }
+                )
+            } else {
+                it
+            }
         }
     }
 
     private fun onServiceLost(serviceName: String) {
+        if (status.value.mode != AutomationMode.SENDER) return
         val current = endpoint ?: return
         if (current.name != serviceName) return
         endpoint = null
         RemoteAutomationStateHub.update {
-            it.copy(
-                discoveredDeviceName = "",
-                isPaired = false,
-                connectionMessage = if (isWifiConnected()) {
-                    "S25 FE를 찾지 못했습니다. 수신 모드와 Wi-Fi를 확인해주세요."
-                } else {
-                    "Wi-Fi에 연결되어 있지 않습니다."
-                }
-            )
+            if (it.mode == AutomationMode.SENDER) {
+                it.copy(
+                    discoveredDeviceName = "",
+                    isPaired = false,
+                    connectionMessage = if (isWifiConnected()) {
+                        "S25 FE를 찾지 못했습니다. 수신 모드와 Wi-Fi를 확인해주세요."
+                    } else {
+                        "Wi-Fi에 연결되어 있지 않습니다."
+                    }
+                )
+            } else {
+                it
+            }
         }
     }
 
     private fun onDiscoveryError(message: String) {
-        RemoteAutomationStateHub.update { it.copy(connectionMessage = message) }
+        RemoteAutomationStateHub.update {
+            if (it.mode == AutomationMode.SENDER) {
+                it.copy(connectionMessage = message)
+            } else {
+                it
+            }
+        }
     }
 
     private suspend fun triggerFastRecoverAndRestart() {
@@ -889,7 +905,7 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
         unregisterWifiCallback()
         autoRecoverJob?.cancel()
         autoRecoverJob = null
-        discovery.stop()
+        discovery.close()
         endpoint = null
         scope.cancel()
         synchronized(activeRequestLock) {

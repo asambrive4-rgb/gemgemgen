@@ -71,6 +71,12 @@ enum class AppThemeMode(
         title = "다크 모드"
     );
 
+    fun isDark(systemInDark: Boolean): Boolean = when (this) {
+        SYSTEM -> systemInDark
+        LIGHT -> false
+        DARK -> true
+    }
+
     companion object {
         val DEFAULT = SYSTEM
 

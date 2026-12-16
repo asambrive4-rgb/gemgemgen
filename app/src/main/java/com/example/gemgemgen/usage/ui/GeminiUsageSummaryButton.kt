@@ -1,4 +1,4 @@
-// 역할: 메인 화면 프롬프트 에디터 하단에 대표 계정의 제미나이 사용률(%·만료 자동 보정)과 70%/90% 주의·경고 컬러를 공통 NeuCard·NeuButton 기반 토스 스타일로 표시하고, 송신(SENDER) 모드 예약 생성 시 대기 중인 송신 기기 계정 전환 캡슐([전환 + X])과 즉시 새로고침 버튼·다중 계정 모달 진입을 제공하는 요약 바입니다.
+// 역할: 메인 화면 프롬프트 에디터 하단에 대표 계정의 제미나이 사용률(%·만료 자동 보정·주간 소진/수동 제외/사용 금지 표시)과 70%/90% 주의·경고 컬러를 공통 NeuCard·NeuButton 기반 토스 스타일로 표시하고, 송신(SENDER) 모드 예약 생성 시 대기 중인 송신 기기 계정 전환 캡슐([전환 + X]), 자동화 직후 반영 중 표시, 대표 계정 즉시 강제 새로고침 버튼·다중 계정 모달 진입을 제공하는 요약 바입니다.
 package com.example.gemgemgen.usage.ui
 
 import androidx.compose.foundation.Image
@@ -79,6 +79,7 @@ fun GeminiUsageSummaryButton(
     onClick: () -> Unit,
     onRefreshClick: () -> Unit,
     modifier: Modifier = Modifier,
+    isPendingUsageSync: Boolean = false,
     pendingSwitchAlias: String? = null,
     isPendingSwitchEnabled: Boolean = true,
     isSwitchingPendingAccount: Boolean = false,
@@ -101,6 +102,8 @@ fun GeminiUsageSummaryButton(
     val badgeText = multiUsageState.summaryBadgeText(nowMillis)
     val resetTimeText = multiUsageState.summaryResetTimeText(nowMillis)
     val summaryButtonText = multiUsageState.summaryButtonText(nowMillis)
+    val isRepresentativeRefreshing = multiUsageState.representativeAccount?.isRefreshing == true
+    val hasTrailingSummaryInfo = resetTimeText != null || (isPendingUsageSync && !isRepresentativeRefreshing)
 
     val containerColor = when (warningLevel) {
         GeminiUsageWarningLevel.WARNING -> AppTheme.colors.error.copy(alpha = 0.14f)
@@ -143,7 +146,7 @@ fun GeminiUsageSummaryButton(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = if (resetTimeText != null) 6.dp else 0.dp)
+                        .padding(end = if (hasTrailingSummaryInfo) 6.dp else 0.dp)
                 ) {
                     Image(
                         imageVector = GeminiGradientLogo,
@@ -196,16 +199,34 @@ fun GeminiUsageSummaryButton(
                     }
                 }
 
-                resetTimeText?.let { resetTime ->
-                    Text(
-                        text = resetTime,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = AppTheme.colors.textSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                if (hasTrailingSummaryInfo) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (isPendingUsageSync && !isRepresentativeRefreshing) {
+                            Text(
+                                text = "반영 중",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AppTheme.colors.primary,
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        resetTimeText?.let { resetTime ->
+                            Text(
+                                text = resetTime,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AppTheme.colors.textSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -223,7 +244,7 @@ fun GeminiUsageSummaryButton(
 
         NeuButton(
             onClick = onRefreshClick,
-            enabled = !multiUsageState.isAnyRefreshing,
+            enabled = !multiUsageState.isEmpty && !isRepresentativeRefreshing,
             isPrimary = false,
             shape = shape,
             elevation = 2.dp,
@@ -240,7 +261,7 @@ fun GeminiUsageSummaryButton(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                if (multiUsageState.isAnyRefreshing) {
+                if (isRepresentativeRefreshing) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,

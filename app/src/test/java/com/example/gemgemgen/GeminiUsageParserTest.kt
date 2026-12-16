@@ -1,4 +1,4 @@
-// 역할: 제미나이 사용량 DOM 본문 파싱, 리셋 시간 계산·만료 시 경고/뱃지 0% 자동 보정, 불필요 리소스 차단, 계정 정렬 및 요약 상태를 검증합니다.
+// 역할: 제미나이 사용량 DOM 본문 파싱, 영문·한국어 리셋 시간 계산·만료 시 경고/뱃지 0% 자동 보정, 주간 소진·수동 제외·사용 금지 요약 상태, 다단계 수렴 폴링 정책, 불필요 리소스 차단, 계정 정렬 및 신선도 판별을 검증합니다.
 package com.example.gemgemgen
 
 import com.example.gemgemgen.usage.android.MultiProfileGeminiUsageFetcher
@@ -6,9 +6,11 @@ import com.example.gemgemgen.usage.domain.GeminiAccountProfile
 import com.example.gemgemgen.usage.domain.GeminiAccountUsageEntry
 import com.example.gemgemgen.usage.domain.GeminiQuotaExhaustionReason
 import com.example.gemgemgen.usage.domain.GeminiUsageParser
+import com.example.gemgemgen.usage.domain.GeminiUsagePostRunRefreshPolicy
 import com.example.gemgemgen.usage.domain.GeminiUsageState
 import com.example.gemgemgen.usage.domain.GeminiUsageWarningLevel
 import com.example.gemgemgen.usage.domain.MultiGeminiUsageState
+import com.example.gemgemgen.usage.domain.PostRunUsageSnapshot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -633,5 +635,181 @@ class GeminiUsageParserTest {
         assertEquals(GeminiUsageWarningLevel.NORMAL, state2.summaryWarningLevel(nowMillis))
         assertEquals("0%", state2.summaryBadgeText(nowMillis))
         assertNull(expiredByFiveHourElapsedAccount.quotaExhaustionReason(nowMillis))
+    }
+
+    @Test
+    fun parseTargetTime_englishAmPmAndMonthFormats_formatsAndExpiresCorrectly() {
+        assertEquals("14:00", GeminiUsageParser.formatShortResetTime("Resets at 2:00 PM"))
+        assertEquals("14:00", GeminiUsageParser.formatShortResetTime("Resets at 2 PM"))
+        assertEquals("12:00", GeminiUsageParser.formatShortResetTime("12:00 PM"))
+        assertEquals("00:00", GeminiUsageParser.formatShortResetTime("12:00 AM"))
+        assertEquals("10/19/09:00", GeminiUsageParser.formatShortResetTime("Resets Mon, Oct 19, 9:00 AM"))
+        assertEquals("10/19/14:00", GeminiUsageParser.formatShortResetTime("Oct 19, 14:00"))
+
+        val cal1500 = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.OCTOBER, 16, 15, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val cal1100 = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.OCTOBER, 16, 11, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val remainingPast = GeminiUsageParser.computeRemainingResetMillis(
+            rawText = "Resets at 2:00 PM",
+            nowMillis = cal1500.timeInMillis,
+            updatedAt = cal1100.timeInMillis,
+            isFiveHourWindow = true
+        )
+        assertNotNull(remainingPast)
+        assertTrue("11시에 조회한 2:00 PM 초기화는 15:00 기준 이미 만료(<= 0)여야 함", remainingPast!! <= 0L)
+
+        val remainingOct19 = GeminiUsageParser.computeRemainingResetMillis(
+            rawText = "Resets Mon, Oct 19, 9:00 AM",
+            nowMillis = cal1500.timeInMillis,
+            updatedAt = cal1100.timeInMillis,
+            isFiveHourWindow = false
+        )
+        assertNotNull(remainingOct19)
+        assertTrue(remainingOct19!! > 2L * 24L * 3600_000L)
+    }
+
+    @Test
+    fun summaryBadgeAndWarning_reflectsWeeklyExhaustedManualExhaustedAndSuspended() {
+        val nowMillis = 1_760_000_000_000L
+        val weeklyExhausted = GeminiAccountUsageEntry(
+            profile = GeminiAccountProfile(id = "acc_w", alias = "주간소진", sortOrder = 0),
+            usageState = GeminiUsageState.Success(
+                fiveHourPercent = 25,
+                fiveHourResetText = "2시간 후",
+                weeklyPercent = 100,
+                weeklyResetText = "10월 19일 오전 9:00에 초기화",
+                updatedAt = nowMillis
+            )
+        )
+        val weeklyState = MultiGeminiUsageState(accounts = listOf(weeklyExhausted), selectedAccountId = "acc_w")
+        assertEquals("주간 100%", weeklyState.summaryBadgeText(nowMillis))
+        assertEquals(GeminiUsageWarningLevel.WARNING, weeklyState.summaryWarningLevel(nowMillis))
+        assertEquals("10/19/09:00", weeklyState.summaryResetTimeText(nowMillis))
+
+        val manualExhausted = GeminiAccountUsageEntry(
+            profile = GeminiAccountProfile(
+                id = "acc_m",
+                alias = "수동제외",
+                sortOrder = 0,
+                manualExhaustedUntilMillis = nowMillis + 3600_000L
+            ),
+            usageState = GeminiUsageState.Success(
+                fiveHourPercent = 70,
+                fiveHourResetText = "2시간 후",
+                weeklyPercent = 50,
+                weeklyResetText = "3일 후",
+                updatedAt = nowMillis
+            )
+        )
+        val manualState = MultiGeminiUsageState(accounts = listOf(manualExhausted), selectedAccountId = "acc_m")
+        assertEquals("수동 제외", manualState.summaryBadgeText(nowMillis))
+        assertEquals(GeminiUsageWarningLevel.WARNING, manualState.summaryWarningLevel(nowMillis))
+
+        val suspended = GeminiAccountUsageEntry(
+            profile = GeminiAccountProfile(id = "acc_s", alias = "금지", sortOrder = 0, isSuspended = true),
+            usageState = GeminiUsageState.Success(
+                fiveHourPercent = 10,
+                fiveHourResetText = "2시간 후",
+                weeklyPercent = 20,
+                weeklyResetText = "3일 후",
+                updatedAt = nowMillis
+            )
+        )
+        val suspendedState = MultiGeminiUsageState(accounts = listOf(suspended), selectedAccountId = "acc_s")
+        assertEquals("사용 금지", suspendedState.summaryBadgeText(nowMillis))
+        assertEquals(GeminiUsageWarningLevel.WARNING, suspendedState.summaryWarningLevel(nowMillis))
+        assertNull(suspendedState.summaryResetTimeText(nowMillis))
+    }
+
+    @Test
+    fun postRunRefreshPolicy_handlesEarlyStopErrorRetryAndAuthRequired() {
+        val baseline = PostRunUsageSnapshot(fiveHourPercent = 50, weeklyPercent = 40)
+        // 1차(0번)에서 100% 도달 시 즉시 종료
+        assertTrue(
+            GeminiUsagePostRunRefreshPolicy.shouldStopAfterAttempt(
+                attemptIndex = 0,
+                totalAttempts = 3,
+                baseline = baseline,
+                previousSuccess = null,
+                result = GeminiUsageState.Success(100, "2시간 후", 45, "3일 후", 1000L)
+            )
+        )
+        // 1차(0번)에서 Error 발생 시 다음 회차 재시도를 위해 계속 진행
+        assertFalse(
+            GeminiUsagePostRunRefreshPolicy.shouldStopAfterAttempt(
+                attemptIndex = 0,
+                totalAttempts = 3,
+                baseline = baseline,
+                previousSuccess = null,
+                result = GeminiUsageState.Error("일시 오류")
+            )
+        )
+        // AuthRequired 시 즉시 종료
+        assertTrue(
+            GeminiUsagePostRunRefreshPolicy.shouldStopAfterAttempt(
+                attemptIndex = 0,
+                totalAttempts = 3,
+                baseline = baseline,
+                previousSuccess = null,
+                result = GeminiUsageState.AuthRequired
+            )
+        )
+        // 1차 80%(상승) -> 2차 80%(동일 수렴) 시 조기 종료
+        val firstSuccess = PostRunUsageSnapshot(fiveHourPercent = 80, weeklyPercent = 45)
+        assertTrue(
+            GeminiUsagePostRunRefreshPolicy.shouldStopAfterAttempt(
+                attemptIndex = 1,
+                totalAttempts = 3,
+                baseline = baseline,
+                previousSuccess = firstSuccess,
+                result = GeminiUsageState.Success(80, "2시간 후", 45, "3일 후", 2000L)
+            )
+        )
+        // 1차 50%(아직 미반영) -> 2차 50%(여전히 미반영) 시에는 3차까지 계속 확인
+        val unchangedFirst = PostRunUsageSnapshot(fiveHourPercent = 50, weeklyPercent = 40)
+        assertFalse(
+            GeminiUsagePostRunRefreshPolicy.shouldStopAfterAttempt(
+                attemptIndex = 1,
+                totalAttempts = 3,
+                baseline = baseline,
+                previousSuccess = unchangedFirst,
+                result = GeminiUsageState.Success(50, "2시간 후", 40, "3일 후", 2000L)
+            )
+        )
+    }
+
+    @Test
+    fun needsBackgroundRefresh_checksFreshnessErrorsExpiryAuthAndSuspension() {
+        val nowMillis = 1_760_500_000_000L
+        val fresh = GeminiAccountUsageEntry(
+            profile = GeminiAccountProfile(id = "a", alias = "A"),
+            usageState = GeminiUsageState.Success(30, "2시간 후", 40, "3일 후", updatedAt = nowMillis - 10_000L)
+        )
+        assertFalse(fresh.needsBackgroundRefresh(nowMillis, maxAgeMillis = 30_000L))
+        assertTrue(fresh.needsBackgroundRefresh(nowMillis, maxAgeMillis = 5_000L))
+
+        val errorWithCache = GeminiAccountUsageEntry(
+            profile = GeminiAccountProfile(id = "b", alias = "B"),
+            usageState = GeminiUsageState.Error("timeout"),
+            cachedSuccess = GeminiUsageState.Success(30, "2시간 후", 40, "3일 후", updatedAt = nowMillis)
+        )
+        assertTrue(errorWithCache.needsBackgroundRefresh(nowMillis, maxAgeMillis = 60_000L))
+
+        val authReq = GeminiAccountUsageEntry(
+            profile = GeminiAccountProfile(id = "c", alias = "C"),
+            usageState = GeminiUsageState.AuthRequired
+        )
+        assertFalse(authReq.needsBackgroundRefresh(nowMillis, maxAgeMillis = 0L))
+
+        val suspended = GeminiAccountUsageEntry(
+            profile = GeminiAccountProfile(id = "d", alias = "D", isSuspended = true),
+            usageState = GeminiUsageState.Loading
+        )
+        assertFalse(suspended.needsBackgroundRefresh(nowMillis, maxAgeMillis = 0L))
     }
 }

@@ -24,6 +24,7 @@ class RecordAutomationHistoryUseCase(
                     flowImageCount = request.flowImageCount
                 )
             )
+            lastRunSnapshotStore.clearDraft()
             promptHistoryStore?.record(
                 prompt = request.promptTemplate
             )

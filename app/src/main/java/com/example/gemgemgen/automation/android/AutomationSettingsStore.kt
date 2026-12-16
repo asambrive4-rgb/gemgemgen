@@ -14,6 +14,7 @@ import com.example.gemgemgen.automation.domain.SystemInstructionPrompt
 import com.example.gemgemgen.automation.domain.VariationPromptConfig
 import com.example.gemgemgen.automation.usecase.AutomationSettingsRepository
 import com.example.gemgemgen.core.AppDefaults
+import com.example.gemgemgen.core.android.defaultPreferencesCorruptionHandler
 import com.example.gemgemgen.core.android.safeData
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +24,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 private val Context.automationDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = AutomationSettingsStore.DATASTORE_NAME
+    name = AutomationSettingsStore.DATASTORE_NAME,
+    corruptionHandler = defaultPreferencesCorruptionHandler()
 )
 
 /**

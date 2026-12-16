@@ -880,6 +880,147 @@ class AutomationViewModelTest {
     }
 
     @Test
+    fun toggleStartSchedule_ignoredWhenIdleAndTogglesWhenRunning() {
+        val runner = HoldingPromptAutomationGateway(AutomationRunState.Running("running"))
+        val viewModel = viewModel(automationRunner = automation(service = runner))
+        viewModel.promptEditor.onPromptTemplateChange("first")
+
+        // 대기 중에는 예약 토글 무시
+        viewModel.toggleStartSchedule()
+        assertFalse(viewModel.uiState.value.isStartScheduled)
+
+        // 실행 중에는 토글 ON/OFF 가능
+        assertEquals(AutomationStartDecision.Started, viewModel.runAutomation())
+        viewModel.toggleStartSchedule()
+        assertTrue(viewModel.uiState.value.isStartScheduled)
+
+        viewModel.toggleStartSchedule()
+        assertFalse(viewModel.uiState.value.isStartScheduled)
+    }
+
+    @Test
+    fun toggleStartSchedule_onSuccess_startsOnceWithLatestPromptAndResetsFlag() {
+        val runner = HoldingPromptAutomationGateway(AutomationRunState.Running("running"))
+        val viewModel = viewModel(automationRunner = automation(service = runner))
+        viewModel.promptEditor.onPromptTemplateChange("first prompt")
+        viewModel.onRepeatCountChange("1")
+        assertEquals(AutomationStartDecision.Started, viewModel.runAutomation())
+
+        // 실행 중 예약 ON + 다음 프롬프트로 수정
+        viewModel.toggleStartSchedule()
+        assertTrue(viewModel.uiState.value.isStartScheduled)
+        viewModel.promptEditor.onPromptTemplateChange("second prompt")
+
+        // 1차 자동화 완료 (마커 + 본문)
+        runner.doneCallback?.invoke()
+        runner.doneCallback?.invoke()
+
+        // 300ms 지연 후 최신 프롬프트로 2차 자동화가 시작되고 예약은 1회성으로 OFF 복귀
+        waitUntil(timeoutMillis = 2000) { runner.sentPrompts.any { it.contains("second prompt") } }
+        assertFalse(viewModel.uiState.value.isStartScheduled)
+        assertTrue(viewModel.uiState.value.isRunning)
+    }
+
+    @Test
+    fun toggleStartSchedule_onFailureOrStop_cancelsWithoutRestart() {
+        val runner = HoldingPromptAutomationGateway(AutomationRunState.Running("running"))
+        val viewModel = viewModel(automationRunner = automation(service = runner))
+        viewModel.promptEditor.onPromptTemplateChange("first prompt")
+        assertEquals(AutomationStartDecision.Started, viewModel.runAutomation())
+
+        viewModel.toggleStartSchedule()
+        assertTrue(viewModel.uiState.value.isStartScheduled)
+        val countBeforeFailure = runner.sentPrompts.size
+
+        // 실패 시 예약 취소 및 재시작 안 함
+        runner.stateCallback?.invoke(AutomationRunState.Failure("오류 발생"))
+        assertFalse(viewModel.uiState.value.isStartScheduled)
+        Thread.sleep(400)
+        assertEquals(countBeforeFailure, runner.sentPrompts.size)
+
+        // 수동 중지 시에도 예약 취소 및 재시작 안 함
+        assertEquals(AutomationStartDecision.Started, viewModel.runAutomation())
+        viewModel.toggleStartSchedule()
+        assertTrue(viewModel.uiState.value.isStartScheduled)
+        val countBeforeStop = runner.sentPrompts.size
+        viewModel.cancelAutomation()
+        assertFalse(viewModel.uiState.value.isStartScheduled)
+        Thread.sleep(400)
+        assertEquals(countBeforeStop, runner.sentPrompts.size)
+    }
+
+    @Test
+    fun toggleStartSchedule_whenPromptEmptyAtFinish_cancelsWithSnackbar() {
+        val runner = HoldingPromptAutomationGateway(AutomationRunState.Running("running"))
+        val viewModel = viewModel(automationRunner = automation(service = runner))
+        viewModel.promptEditor.onPromptTemplateChange("first prompt")
+        viewModel.onRepeatCountChange("1")
+        assertEquals(AutomationStartDecision.Started, viewModel.runAutomation())
+
+        viewModel.toggleStartSchedule()
+        viewModel.promptEditor.onPromptTemplateChange("")
+
+        runner.doneCallback?.invoke()
+        runner.doneCallback?.invoke()
+
+        waitUntil(timeoutMillis = 2000) {
+            viewModel.uiState.value.snackbarMessage?.text == AutomationUiText.START_SCHEDULE_EMPTY_PROMPT_TEXT
+        }
+        assertFalse(viewModel.uiState.value.isRunning)
+        assertFalse(viewModel.uiState.value.isStartScheduled)
+    }
+
+    @Test
+    fun toggleStartSchedule_withMemoryCleanupScheduled_runsCleanupBeforeNextStart() {
+        val gateway = FakeMemoryCleanupGateway(MemoryCleanupResult.Success)
+        val runner = HoldingPromptAutomationGateway(AutomationRunState.Running("running"))
+        val viewModel = viewModel(
+            automationRunner = automation(service = runner),
+            cleanMemoryGateway = gateway
+        )
+        viewModel.promptEditor.onPromptTemplateChange("first prompt")
+        viewModel.onRepeatCountChange("1")
+        assertEquals(AutomationStartDecision.Started, viewModel.runAutomation())
+
+        viewModel.toggleStartSchedule()
+        viewModel.cleanDeviceMemory()
+        assertTrue(viewModel.uiState.value.isStartScheduled)
+        assertTrue(viewModel.uiState.value.isMemoryCleanupScheduled)
+        assertTrue(viewModel.uiState.value.hasMemoryCleanupOnScheduledStart)
+
+        viewModel.promptEditor.onPromptTemplateChange("after cleanup prompt")
+        runner.doneCallback?.invoke()
+        runner.doneCallback?.invoke()
+
+        waitUntil(timeoutMillis = 2000) {
+            gateway.cleanCount == 1 && runner.sentPrompts.any { it.contains("after cleanup prompt") }
+        }
+        assertEquals(1, gateway.cleanCount)
+        assertFalse(viewModel.uiState.value.isStartScheduled)
+        assertFalse(viewModel.uiState.value.isMemoryCleanupScheduled)
+    }
+
+    @Test
+    fun toggleStartSchedule_doesNotShowCleanupIconDuringPreStartCleanup() {
+        val stateDuringPreStartCleanup = AutomationUiState(
+            automationState = AutomationRunState.Running("메모리 정리 중..."),
+            selectedTargetApp = AutomationTargetApp.GEMINI,
+            autoMemoryCleanupEnabled = true,
+            autoMemoryCleanupThresholdText = "20",
+            cumulativeGeminiGenerationCount = 20,
+            repeatCountText = "5",
+            isPreStartCleanupInProgress = true
+        )
+        assertTrue(stateDuringPreStartCleanup.shouldAutoCleanMemoryBeforeStart)
+        assertFalse(stateDuringPreStartCleanup.hasMemoryCleanupOnScheduledStart)
+
+        val stateWithManualSchedule = stateDuringPreStartCleanup.copy(
+            isMemoryCleanupScheduled = true
+        )
+        assertTrue(stateWithManualSchedule.hasMemoryCleanupOnScheduledStart)
+    }
+
+    @Test
     fun cleanDeviceMemory_blocksDuplicateCallsUntilFirstCompletes() {
         val gateway = ControlledMemoryCleanupGateway()
         val viewModel = viewModel(
@@ -1554,13 +1695,33 @@ class AutomationViewModelTest {
     @Test
     fun openMultiGeminiUsageDialog_withCachedRepresentative_doesNotTriggerAnyRefresh() {
         val fetched = java.util.Collections.synchronizedList(mutableListOf<String>())
-        val repository = multiUsageRepository(fetched, withCache = true)
+        val repository = multiUsageRepository(
+            fetched = fetched,
+            withCache = true,
+            updatedAt = System.currentTimeMillis()
+        )
         val viewModel = viewModel(multiGeminiUsageRepository = repository)
 
         viewModel.openMultiGeminiUsageDialog()
 
         assertTrue(viewModel.uiState.value.showMultiGeminiUsageDialog)
         assertTrue(fetched.isEmpty())
+    }
+
+    @Test
+    fun openMultiGeminiUsageDialog_withStaleCachedRepresentative_triggersSmartRefresh() {
+        val fetched = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val repository = multiUsageRepository(
+            fetched = fetched,
+            withCache = true,
+            updatedAt = 1L
+        )
+        val viewModel = viewModel(multiGeminiUsageRepository = repository)
+
+        viewModel.openMultiGeminiUsageDialog()
+
+        assertTrue(viewModel.uiState.value.showMultiGeminiUsageDialog)
+        assertEquals(listOf("acc_1", "acc_2", "acc_3"), fetched.toList())
     }
 
     @Test
@@ -1571,12 +1732,15 @@ class AutomationViewModelTest {
 
         viewModel.openMultiGeminiUsageDialog()
 
-        assertEquals(listOf("acc_1"), fetched.toList())
+        assertEquals(listOf("acc_1", "acc_2", "acc_3"), fetched.toList())
     }
 
     private fun multiUsageRepository(
         fetched: MutableList<String>,
-        withCache: Boolean
+        withCache: Boolean,
+        updatedAt: Long = System.currentTimeMillis(),
+        nowProvider: () -> Long = System::currentTimeMillis,
+        onFetch: ((com.example.gemgemgen.usage.domain.GeminiAccountProfile) -> com.example.gemgemgen.usage.domain.GeminiUsageState)? = null
     ): com.example.gemgemgen.usage.usecase.MultiGeminiUsageRepository {
         val profiles = (1..3).map { idx ->
             com.example.gemgemgen.usage.domain.GeminiAccountProfile(
@@ -1592,7 +1756,7 @@ class AutomationViewModelTest {
             fiveHourResetText = "1시간 후",
             weeklyPercent = 20,
             weeklyResetText = "10/19 오전 9시",
-            updatedAt = 1L
+            updatedAt = updatedAt
         )
         val snapshot = com.example.gemgemgen.usage.usecase.PersistedMultiGeminiUsageSnapshot(
             profiles = profiles,
@@ -1615,11 +1779,13 @@ class AutomationViewModelTest {
         return com.example.gemgemgen.usage.usecase.MultiGeminiUsageRepository(
             remoteDataSource = { profile ->
                 fetched.add(profile.id)
-                com.example.gemgemgen.usage.usecase.GeminiUsageFetchResult(success)
+                val usageState = onFetch?.invoke(profile) ?: success.copy(updatedAt = nowProvider())
+                com.example.gemgemgen.usage.usecase.GeminiUsageFetchResult(usageState)
             },
             localDataSource = local,
             scope = CoroutineScope(Dispatchers.Unconfined),
             dispatchers = AppDispatchers(io = Dispatchers.Unconfined, main = Dispatchers.Unconfined),
+            nowProvider = nowProvider,
             autoRefreshOnInit = false
         )
     }
@@ -1645,7 +1811,11 @@ class AutomationViewModelTest {
         multiGeminiUsageRepository: com.example.gemgemgen.usage.usecase.MultiGeminiUsageRepository? = null,
         dispatchers: AppDispatchers = AppDispatchers(io = Dispatchers.Unconfined, main = Dispatchers.Unconfined),
         coroutineScope: CoroutineScope = CoroutineScope(Dispatchers.Unconfined),
-        postAutomationUsageRefreshDelayMillis: Long = 10_000L
+        postAutomationUsageRefreshDelayMillis: Long = 10_000L,
+        postAutomationFollowUpDelaysMillis: List<Long> = com.example.gemgemgen.usage.domain.GeminiUsagePostRunRefreshPolicy.DEFAULT_FOLLOW_UP_DELAYS_MS,
+        nowProvider: () -> Long = System::currentTimeMillis,
+        storageSafetyNotifier: com.example.gemgemgen.core.StorageSafetyNotifier? = null,
+        draftAutoSaveDelayMillis: Long = 0L
     ): AutomationViewModel {
         val resolvedRemote = manageRemoteAutomation ?: ManageRemoteAutomationUseCase(
             FakeRemoteGateway()
@@ -1685,7 +1855,11 @@ class AutomationViewModelTest {
             runVariationPrompt = runVariationPrompt,
             dispatchers = dispatchers,
             coroutineScope = coroutineScope,
-            postAutomationUsageRefreshDelayMillis = postAutomationUsageRefreshDelayMillis
+            postAutomationUsageRefreshDelayMillis = postAutomationUsageRefreshDelayMillis,
+            postAutomationFollowUpDelaysMillis = postAutomationFollowUpDelaysMillis,
+            nowProvider = nowProvider,
+            storageSafetyNotifier = storageSafetyNotifier,
+            draftAutoSaveDelayMillis = draftAutoSaveDelayMillis
         )
     }
 
@@ -1849,7 +2023,8 @@ class AutomationViewModelTest {
     private class FakeLastRunSnapshotStorage(
         var promptTemplate: String = "",
         var repeatCountText: String = "",
-        var targetApp: String = ""
+        var targetApp: String = "",
+        var draftPrompt: String? = null
     ) : LastRunSnapshotRepository {
         override fun load(): LastRunSnapshot? {
             if (promptTemplate.isBlank() && repeatCountText.isBlank()) return null
@@ -1864,6 +2039,16 @@ class AutomationViewModelTest {
             promptTemplate = snapshot.promptTemplate
             repeatCountText = snapshot.repeatCountText
             targetApp = snapshot.targetApp.storageValue
+        }
+
+        override fun loadDraft(): String? = draftPrompt
+
+        override fun saveDraft(draft: String) {
+            draftPrompt = draft
+        }
+
+        override fun clearDraft() {
+            draftPrompt = null
         }
     }
 
@@ -2392,6 +2577,194 @@ class AutomationViewModelTest {
     }
 
     @Test
+    fun postAutomationUsageRefresh_tracksMultiStepConvergenceUntilLimit100() {
+        val fetched = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val responses = java.util.concurrent.ConcurrentLinkedQueue(
+            listOf(70, 90, 100)
+        )
+        val baseNow = System.currentTimeMillis()
+        val repository = multiUsageRepository(
+            fetched = fetched,
+            withCache = true,
+            updatedAt = baseNow,
+            onFetch = {
+                val pct = responses.poll() ?: 100
+                com.example.gemgemgen.usage.domain.GeminiUsageState.Success(
+                    fiveHourPercent = pct,
+                    fiveHourResetText = "2시간 후",
+                    weeklyPercent = 30,
+                    weeklyResetText = "3일 후",
+                    updatedAt = System.currentTimeMillis()
+                )
+            }
+        )
+        val viewModel = viewModel(
+            multiGeminiUsageRepository = repository,
+            postAutomationUsageRefreshDelayMillis = 10L,
+            postAutomationFollowUpDelaysMillis = listOf(10L, 10L)
+        )
+        viewModel.promptEditor.onPromptTemplateChange("test prompt")
+
+        assertEquals(AutomationStartDecision.Started, viewModel.runAutomation())
+        waitUntil { viewModel.uiState.value.automationState == AutomationRunState.Success }
+
+        waitUntil {
+            fetched.size == 3 && viewModel.uiState.value.pendingPostRunSyncAccountIds.isEmpty()
+        }
+        assertEquals(listOf("acc_1", "acc_1", "acc_1"), fetched.toList())
+        assertEquals("100%", viewModel.uiState.value.multiGeminiUsageState.summaryBadgeText())
+    }
+
+    @Test
+    fun postAutomationUsageRefresh_stopsEarlyWhenIncreasedAndStabilized() {
+        val fetched = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val responses = java.util.concurrent.ConcurrentLinkedQueue(
+            listOf(80, 80, 95)
+        )
+        val baseNow = System.currentTimeMillis()
+        val repository = multiUsageRepository(
+            fetched = fetched,
+            withCache = true,
+            updatedAt = baseNow,
+            onFetch = {
+                val pct = responses.poll() ?: 95
+                com.example.gemgemgen.usage.domain.GeminiUsageState.Success(
+                    fiveHourPercent = pct,
+                    fiveHourResetText = "2시간 후",
+                    weeklyPercent = 20,
+                    weeklyResetText = "3일 후",
+                    updatedAt = System.currentTimeMillis()
+                )
+            }
+        )
+        val viewModel = viewModel(
+            multiGeminiUsageRepository = repository,
+            postAutomationUsageRefreshDelayMillis = 10L,
+            postAutomationFollowUpDelaysMillis = listOf(10L, 10L)
+        )
+        viewModel.promptEditor.onPromptTemplateChange("test prompt")
+
+        assertEquals(AutomationStartDecision.Started, viewModel.runAutomation())
+        waitUntil { viewModel.uiState.value.pendingPostRunSyncAccountIds.isEmpty() && fetched.size == 2 }
+        Thread.sleep(35)
+        // baseline(10%) 대비 1차(80%) 상승 후 2차(80%) 동일 -> 3차(95%)는 생략하고 조기 종료
+        assertEquals(listOf("acc_1", "acc_1"), fetched.toList())
+    }
+
+    @Test
+    fun postAutomationUsageRefresh_stopsImmediatelyWhen100PercentOnFirstAttempt() {
+        val fetched = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val repository = multiUsageRepository(
+            fetched = fetched,
+            withCache = true,
+            updatedAt = System.currentTimeMillis(),
+            onFetch = {
+                com.example.gemgemgen.usage.domain.GeminiUsageState.Success(
+                    fiveHourPercent = 100,
+                    fiveHourResetText = "2시간 후",
+                    weeklyPercent = 40,
+                    weeklyResetText = "3일 후",
+                    updatedAt = System.currentTimeMillis()
+                )
+            }
+        )
+        val viewModel = viewModel(
+            multiGeminiUsageRepository = repository,
+            postAutomationUsageRefreshDelayMillis = 10L,
+            postAutomationFollowUpDelaysMillis = listOf(10L, 10L)
+        )
+        viewModel.promptEditor.onPromptTemplateChange("test prompt")
+
+        assertEquals(AutomationStartDecision.Started, viewModel.runAutomation())
+        waitUntil { viewModel.uiState.value.pendingPostRunSyncAccountIds.isEmpty() && fetched.isNotEmpty() }
+        Thread.sleep(35)
+        assertEquals(listOf("acc_1"), fetched.toList())
+    }
+
+    @Test
+    fun postAutomationUsageRefresh_perAccountTrackingDoesNotCancelPreviousAccountOnReserve() {
+        val fetched = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val repository = multiUsageRepository(
+            fetched = fetched,
+            withCache = true,
+            updatedAt = System.currentTimeMillis(),
+            onFetch = { profile ->
+                val pct = if (profile.id == "acc_1") 60 else 45
+                com.example.gemgemgen.usage.domain.GeminiUsageState.Success(
+                    fiveHourPercent = pct,
+                    fiveHourResetText = "2시간 후",
+                    weeklyPercent = 25,
+                    weeklyResetText = "3일 후",
+                    updatedAt = System.currentTimeMillis()
+                )
+            }
+        )
+        val remoteGateway = RecordingReserveRemoteGateway(completeImmediately = true)
+        val manageRemote = ManageRemoteAutomationUseCase(remoteGateway)
+        val maintenance = AppMaintenanceUseCase(remoteSenderGateway = manageRemote)
+        val viewModel = viewModel(
+            appMaintenance = maintenance,
+            manageRemoteAutomation = manageRemote,
+            multiGeminiUsageRepository = repository,
+            postAutomationUsageRefreshDelayMillis = 40L,
+            postAutomationFollowUpDelaysMillis = listOf(60L)
+        )
+        viewModel.onAutomationModeSelected(AutomationMode.SENDER)
+        viewModel.promptEditor.onPromptTemplateChange("multi account prompt")
+
+        // acc_1 원격 실행 완료 -> 40ms/60ms 추적 시작
+        assertEquals(AutomationStartDecision.RemoteStarted, viewModel.runAutomation())
+        waitUntil { viewModel.uiState.value.automationState == AutomationRunState.Success }
+        remoteGateway.resetToIdle()
+
+        // acc_1 추적이 완료되기 전에 곧바로 acc_2 예약 실행
+        viewModel.reserveGeminiAccount("acc_2")
+        waitUntil { viewModel.uiState.value.automationState == AutomationRunState.Success }
+
+        waitUntil {
+            fetched.count { it == "acc_1" } >= 1 &&
+                fetched.count { it == "acc_2" } >= 1 &&
+                viewModel.uiState.value.pendingPostRunSyncAccountIds.isEmpty()
+        }
+        assertTrue(fetched.contains("acc_1"))
+        assertTrue(fetched.contains("acc_2"))
+    }
+
+    @Test
+    fun onForegroundResumed_andManualRefreshActions_behaveAsExpected() {
+        val fetched = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var nowMillis = 1_760_500_000_000L
+        val repository = multiUsageRepository(
+            fetched = fetched,
+            withCache = true,
+            updatedAt = nowMillis - 120_000L, // 2분 전 갱신(stale)
+            nowProvider = { nowMillis }
+        )
+        val viewModel = viewModel(
+            multiGeminiUsageRepository = repository,
+            nowProvider = { nowMillis }
+        )
+
+        // 포그라운드 복귀 시 오래된 대표 계정(acc_1)만 자동 갱신
+        viewModel.onForegroundResumed()
+        assertEquals(listOf("acc_1"), fetched.toList())
+
+        // 방금 갱신된 직후 다시 포그라운드 복귀 시 스킵
+        fetched.clear()
+        viewModel.onForegroundResumed()
+        assertTrue(fetched.isEmpty())
+
+        // 대표 계정 수동 강제 새로고침은 신선도와 무관하게 대표(acc_1)만 즉시 갱신
+        viewModel.refreshRepresentativeGeminiUsage()
+        assertEquals(listOf("acc_1"), fetched.toList())
+
+        // 전체 새로고침은 방금 갱신된 대표(acc_1)를 포함해 모든 계정을 스킵 없이 강제 갱신
+        fetched.clear()
+        viewModel.refreshAllGeminiUsage(null)
+        assertEquals(listOf("acc_1", "acc_2", "acc_3"), fetched.toList())
+    }
+
+    @Test
     fun onEditSuggestionCandidate_forSnippet_opensDialogInDirectEditMode_andPreservesPromptAndCursor() {
         val targetSnippet = PromptSnippet(
             id = "snip_1",
@@ -2475,6 +2848,37 @@ class AutomationViewModelTest {
         viewModel.showPromptSnippetDialog()
         assertTrue(viewModel.uiState.value.showPromptSnippetDialog)
         assertNull(viewModel.uiState.value.initialEditingSnippetId)
+    }
+
+    @Test
+    fun draftAutoSave_persistsUnsavedPromptAndRestoresWithSnackbarOnColdStart() {
+        val storage = FakeLastRunSnapshotStorage(
+            promptTemplate = "last executed prompt",
+            repeatCountText = "2"
+        )
+        val store = LastRunSnapshotStore(storage)
+        val viewModel1 = viewModel(lastRunSnapshotStore = store, draftAutoSaveDelayMillis = 0L)
+
+        assertEquals("last executed prompt", viewModel1.uiState.value.promptTemplate)
+        assertNull(storage.draftPrompt)
+
+        viewModel1.promptEditor.onPromptTemplateChange("editing new unsaved prompt")
+        assertEquals("editing new unsaved prompt", storage.draftPrompt)
+
+        // 앱 재시작 시뮬레이션: 작성 중이던 Draft 복원 및 스낵바 안내 확인
+        val viewModel2 = viewModel(lastRunSnapshotStore = store, draftAutoSaveDelayMillis = 0L)
+        assertEquals("editing new unsaved prompt", viewModel2.uiState.value.promptTemplate)
+        assertEquals(AutomationViewModel.DRAFT_RESTORED_MESSAGE, viewModel2.uiState.value.snackbarMessage?.text)
+    }
+
+    @Test
+    fun storageSafetyNotifier_surfacesEventAsSnackbar() {
+        val notifier = com.example.gemgemgen.core.StorageSafetyNotifier()
+        val viewModel = viewModel(storageSafetyNotifier = notifier)
+
+        notifier.notify(storeName = "prompt_snippets", message = "상용구 저장에 실패했습니다.")
+
+        assertEquals("상용구 저장에 실패했습니다.", viewModel.uiState.value.snackbarMessage?.text)
     }
 
     private class RecordingReserveRemoteGateway(

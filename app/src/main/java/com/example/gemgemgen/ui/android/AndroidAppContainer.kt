@@ -64,15 +64,16 @@ class AndroidAppContainer(
 ) {
     private val appContext = context.applicationContext
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val storageSafetyNotifier = com.example.gemgemgen.core.StorageSafetyNotifier()
 
     private val lastRunSnapshotStore by lazy {
         LastRunSnapshotStore(
-            DataStoreLastRunSnapshotRepository(appContext)
+            DataStoreLastRunSnapshotRepository(appContext, safetyNotifier = storageSafetyNotifier)
         )
     }
     private val promptHistoryStore by lazy {
         PromptHistoryStore(
-            DataStorePromptHistoryRepository(appContext)
+            DataStorePromptHistoryRepository(appContext, safetyNotifier = storageSafetyNotifier)
         )
     }
     private val clipboardGateway by lazy { AndroidClipboardGateway(appContext) }
@@ -108,8 +109,8 @@ class AndroidAppContainer(
 
     val themePaletteStore = com.example.gemgemgen.ui.theme.ThemePaletteStore(appContext, appScope)
     val promptWorkspace = PromptWorkspace()
-    val promptSnippetRepository by lazy { PromptSnippetStore(appContext) }
-    val promptExperimentRepository by lazy { com.example.gemgemgen.automation.android.PromptExperimentStore(appContext) }
+    val promptSnippetRepository by lazy { PromptSnippetStore(appContext, safetyNotifier = storageSafetyNotifier) }
+    val promptExperimentRepository by lazy { com.example.gemgemgen.automation.android.PromptExperimentStore(appContext, safetyNotifier = storageSafetyNotifier) }
     val automationSettingsStore by lazy { com.example.gemgemgen.automation.android.AutomationSettingsStore(appContext) }
     val multiGeminiUsageRepository by lazy {
         MultiGeminiUsageRepository(
@@ -162,7 +163,8 @@ class AndroidAppContainer(
             ),
             automationSettingsStore = automationSettingsStore,
             multiGeminiUsageRepository = multiGeminiUsageRepository,
-            wildcardLinkedFilesRepository = wildcardFolderRepository
+            wildcardLinkedFilesRepository = wildcardFolderRepository,
+            storageSafetyNotifier = storageSafetyNotifier
         )
     }
 

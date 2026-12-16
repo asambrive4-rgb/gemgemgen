@@ -1,4 +1,4 @@
-// 역할: Jetpack DataStore를 통해 자동화 실행 전 시스템 애니메이션 배율 백업 데이터를 로컬에 영구 저장하고 복구합니다.
+// 역할: Jetpack DataStore를 통해 자동화 실행 전 시스템 애니메이션 배율 백업 데이터를 손상 방어·직렬 쓰기와 함께 영구 저장하고 복구합니다.
 package com.example.gemgemgen.automation.android
 
 import android.content.Context
@@ -11,6 +11,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.gemgemgen.automation.usecase.AnimationScaleBackupStore
 import com.example.gemgemgen.automation.usecase.AnimationScales
 import com.example.gemgemgen.core.android.DataStoreInitialLoadGate
+import com.example.gemgemgen.core.android.SerialDataStoreWriter
+import com.example.gemgemgen.core.android.defaultPreferencesCorruptionHandler
 import com.example.gemgemgen.core.android.safeData
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,11 +21,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 private val Context.animationScaleBackupDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = DataStoreAnimationScaleBackupStore.DATASTORE_NAME
+    name = DataStoreAnimationScaleBackupStore.DATASTORE_NAME,
+    corruptionHandler = defaultPreferencesCorruptionHandler()
 )
 
 class DataStoreAnimationScaleBackupStore(
@@ -35,7 +36,7 @@ class DataStoreAnimationScaleBackupStore(
     @Volatile
     private var cachedScales: AnimationScales? = null
     private val loadGate = DataStoreInitialLoadGate()
-    private val writeMutex = Mutex()
+    private val writer = SerialDataStoreWriter(scope = scope)
 
     val scalesFlow: Flow<AnimationScales?> = dataStore.safeData
         .map { preferences ->
@@ -52,7 +53,7 @@ class DataStoreAnimationScaleBackupStore(
 
     init {
         scope.launch {
-            loadGate.ensureLoaded(::loadInitialFromDataStore)
+            loadGate.ensureLoadedSafely(::loadInitialFromDataStore) {}
         }
     }
 
@@ -61,7 +62,7 @@ class DataStoreAnimationScaleBackupStore(
     }
 
     private fun ensureLoadedSync() {
-        loadGate.awaitLoaded(::loadInitialFromDataStore)
+        loadGate.awaitLoadedSafely(::loadInitialFromDataStore) {}
     }
 
     override fun load(): AnimationScales? {
@@ -72,38 +73,45 @@ class DataStoreAnimationScaleBackupStore(
     override fun save(scales: AnimationScales) {
         ensureLoadedSync()
         cachedScales = scales
-        scope.launch {
-            saveAsync(scales)
+        writer.enqueue {
+            persistLatestScales()
         }
     }
 
     suspend fun saveAsync(scales: AnimationScales) {
-        loadGate.ensureLoaded(::loadInitialFromDataStore)
+        loadGate.ensureLoadedSafely(::loadInitialFromDataStore) {}
         cachedScales = scales
-        writeMutex.withLock {
-            dataStore.edit { preferences ->
-                preferences[KEY_HAS_BACKUP] = true
-                preferences[KEY_WINDOW_SCALE] = scales.windowScale
-                preferences[KEY_TRANSITION_SCALE] = scales.transitionScale
-                preferences[KEY_ANIMATOR_SCALE] = scales.animatorScale
-            }
+        writer.writeNow {
+            persistLatestScales()
         }
     }
 
     override fun clear() {
         ensureLoadedSync()
         cachedScales = null
-        scope.launch {
-            clearAsync()
+        writer.enqueue {
+            persistLatestScales()
         }
     }
 
     suspend fun clearAsync() {
-        loadGate.ensureLoaded(::loadInitialFromDataStore)
+        loadGate.ensureLoadedSafely(::loadInitialFromDataStore) {}
         cachedScales = null
-        writeMutex.withLock {
-            dataStore.edit { preferences ->
+        writer.writeNow {
+            persistLatestScales()
+        }
+    }
+
+    private suspend fun persistLatestScales() {
+        val latest = cachedScales
+        dataStore.edit { preferences ->
+            if (latest == null) {
                 preferences.clear()
+            } else {
+                preferences[KEY_HAS_BACKUP] = true
+                preferences[KEY_WINDOW_SCALE] = latest.windowScale
+                preferences[KEY_TRANSITION_SCALE] = latest.transitionScale
+                preferences[KEY_ANIMATOR_SCALE] = latest.animatorScale
             }
         }
     }

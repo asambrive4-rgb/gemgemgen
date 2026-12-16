@@ -1,4 +1,4 @@
-// 역할: 앱 복원 시 사용할 마지막 자동화 실행 설정 스냅샷 데이터 모델과 저장소를 정의합니다.
+// 역할: 앱 복원 시 사용할 마지막 자동화 실행 설정 스냅샷 및 작성 중 프롬프트 임시 저장(Draft) 모델과 저장소를 정의합니다.
 package com.example.gemgemgen.automation.usecase
 
 import com.example.gemgemgen.automation.domain.AutomationTargetApp
@@ -18,6 +18,9 @@ data class LastRunSnapshot(
 interface LastRunSnapshotRepository {
     fun load(): LastRunSnapshot?
     fun save(snapshot: LastRunSnapshot)
+    fun loadDraft(): String? = null
+    fun saveDraft(draft: String) {}
+    fun clearDraft() {}
 }
 
 class LastRunSnapshotStore(
@@ -38,5 +41,20 @@ class LastRunSnapshotStore(
                 repeatCountText = RepeatCountParser.normalizeInput(snapshot.repeatCountText)
             )
         )
+    }
+
+    fun loadDraft(): String? =
+        repository.loadDraft()?.takeIf { it.isNotBlank() }
+
+    fun saveDraft(draft: String) {
+        if (draft.isBlank()) {
+            repository.clearDraft()
+        } else {
+            repository.saveDraft(draft)
+        }
+    }
+
+    fun clearDraft() {
+        repository.clearDraft()
     }
 }

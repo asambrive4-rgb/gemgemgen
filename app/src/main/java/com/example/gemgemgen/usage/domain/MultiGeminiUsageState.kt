@@ -1,4 +1,4 @@
-// 역할: 다중 제미나이 계정의 개별 사용량 항목과 전체 목록 상태, 메인만 사용 모드 및 비상 예외 허용, 5시간·주간 리셋 만료 자동 보정, 정렬 키 사전 계산(Decorate-Sort-Undecorate) 기반 메인/서브 그룹별 즉각 분류·정렬, 소진 판별·사유(당분간 사용 금지 포함), 대표 계정 요약 규칙을 정의합니다.
+// 역할: 다중 제미나이 계정의 개별 사용량 항목과 전체 목록 상태, 메인/서브 그룹 전용 사용 모드 및 비상 예외 허용, 5시간·주간 리셋 만료 자동 보정, 백그라운드 신선도 판별, 정렬 키 사전 계산(Decorate-Sort-Undecorate) 기반 메인/서브 그룹별 즉각 분류·정렬, 소진 판별·사유(주간 100%·수동 제외·사용 금지 포함), 대표 계정 요약 규칙을 정의합니다.
 package com.example.gemgemgen.usage.domain
 
 /**
@@ -174,6 +174,24 @@ data class GeminiAccountUsageEntry(
         return quotaExhaustionReason(nowMillis) != null
     }
 
+    /**
+     * 백그라운드 스마트 새로고침(모달 열기, 탭 전환, 포그라운드 복귀, 계정 전환)이 필요한 오래된/만료 상태인지 판별합니다.
+     * - 사용 금지·현재 새로고침 중·재로그인 필요(AuthRequired) 계정은 자동 백그라운드 조회에서 제외합니다.
+     * - 아직 성공 데이터가 없거나 오류 상태, 5시간/주간 리셋 시각이 지났거나 [maxAgeMillis] 이상 경과한 경우 true를 반환합니다.
+     */
+    fun needsBackgroundRefresh(
+        nowMillis: Long = System.currentTimeMillis(),
+        maxAgeMillis: Long
+    ): Boolean {
+        if (profile.isSuspended || isRefreshing) return false
+        if (usageState is GeminiUsageState.AuthRequired) return false
+        if (usageState is GeminiUsageState.Error) return true
+        val success = usageState as? GeminiUsageState.Success ?: return true
+        if (success.updatedAt <= 0L || nowMillis < success.updatedAt) return true
+        if (isFiveHourWindowExpired(nowMillis) || isWeeklyWindowExpired(nowMillis)) return true
+        return nowMillis - success.updatedAt >= maxAgeMillis
+    }
+
     /** 5시간 단기 한도 리셋까지 남은 시간(밀리초, 0 이하이거나 만료된 경우 null) */
     fun remainingMillisUntilFiveHourReset(nowMillis: Long = System.currentTimeMillis()): Long? {
         val success = displayedSuccess ?: return null
@@ -315,7 +333,7 @@ data class MultiGeminiUsageState(
     val selectedAccountId: String? = null,
     val isRefreshingAll: Boolean = false,
     val isInitialized: Boolean = false,
-    val isMainOnlyMode: Boolean = false
+    val exclusiveAccountGroup: GeminiAccountGroup? = null
 ) {
     /** 등록된 계정이 없는 빈 상태 여부 */
     val isEmpty: Boolean
@@ -332,6 +350,13 @@ data class MultiGeminiUsageState(
     /** 서브 그룹에 속한 계정 목록 */
     val subAccounts: List<GeminiAccountUsageEntry>
         get() = accounts.filter { it.profile.group == GeminiAccountGroup.SUB }
+
+    /** 특정 그룹에 속한 계정 목록 */
+    fun accountsForGroup(group: GeminiAccountGroup): List<GeminiAccountUsageEntry> =
+        when (group) {
+            GeminiAccountGroup.MAIN -> mainAccounts
+            GeminiAccountGroup.SUB -> subAccounts
+        }
 
     /** 메인 그룹에 속한 총 계정 수 */
     val mainAccountCount: Int
@@ -355,42 +380,45 @@ data class MultiGeminiUsageState(
 
     /**
      * 메인 화면 요약 버튼에 표시할 대표/현재 계정 항목.
-     * [isMainOnlyMode]가 true인 경우 메인 그룹 계정을 최우선으로 반환합니다.
+     * [exclusiveAccountGroup]이 설정된 경우 해당 그룹 계정을 최우선으로 반환합니다.
      * [selectedAccountId]와 일치하는 계정을 우선 반환하며, 없으면 첫 번째 계정을 반환합니다.
      */
     val representativeAccount: GeminiAccountUsageEntry?
         get() {
             val selected = accounts.firstOrNull { it.profile.id == selectedAccountId }
-            if (!isMainOnlyMode) {
-                return selected ?: accounts.firstOrNull()
-            }
-            if (selected != null && selected.profile.group == GeminiAccountGroup.MAIN) {
+            val targetGroup = exclusiveAccountGroup ?: return selected ?: accounts.firstOrNull()
+            if (selected != null && selected.profile.group == targetGroup) {
                 return selected
             }
-            val mainAvailable = availableAccountsSorted(GeminiAccountGroup.MAIN)
-            if (mainAvailable.isNotEmpty()) {
-                return mainAvailable.first()
+            val groupAvailable = availableAccountsSorted(targetGroup)
+            if (groupAvailable.isNotEmpty()) {
+                return groupAvailable.first()
             }
-            val firstMain = mainAccounts.firstOrNull()
-            if (firstMain != null) {
-                if (selected != null && selected.profile.group == GeminiAccountGroup.SUB) {
+            val firstInGroup = accountsForGroup(targetGroup).firstOrNull()
+            if (firstInGroup != null) {
+                if (selected != null && selected.profile.group != targetGroup) {
                     return selected
                 }
-                return firstMain
+                return firstInGroup
             }
             return selected ?: accounts.firstOrNull()
         }
 
     /**
      * 메인 화면 요약 버튼에 적용할 포인트 컬러 경고 단계.
-     * - 70% 이상: 주의 (CAUTION - 주황색)
-     * - 90% 이상: 경고 (WARNING - 빨간색)
+     * - 주간 100% 소진, 5시간 100% 소진, 수동 제외, 사용 금지 중 하나에 해당하면 WARNING(경고)
+     * - 그 외에는 5시간 단기 한도 기준 (70% 이상 CAUTION, 90% 이상 WARNING)
      */
     val summaryWarningLevel: GeminiUsageWarningLevel
         get() = summaryWarningLevel()
 
-    fun summaryWarningLevel(nowMillis: Long = System.currentTimeMillis()): GeminiUsageWarningLevel =
-        representativeAccount?.summaryWarningLevel(nowMillis) ?: GeminiUsageWarningLevel.NORMAL
+    fun summaryWarningLevel(nowMillis: Long = System.currentTimeMillis()): GeminiUsageWarningLevel {
+        val account = representativeAccount ?: return GeminiUsageWarningLevel.NORMAL
+        if (account.quotaExhaustionReason(nowMillis) != null) {
+            return GeminiUsageWarningLevel.WARNING
+        }
+        return account.summaryWarningLevel(nowMillis)
+    }
 
     /**
      * 메인 화면 요약 바 좌측에 표시할 대표 계정 라벨.
@@ -404,13 +432,20 @@ data class MultiGeminiUsageState(
 
     /**
      * 메인 화면 요약 바에 분리된 컬러 배지로 표시할 퍼센트/상태 텍스트.
-     * 예: `27%`, `로그인 필요`, `조회중`
+     * 예: `27%`, `주간 100%`, `수동 제외`, `사용 금지`, `로그인 필요`, `조회중`
      */
     val summaryBadgeText: String?
         get() = summaryBadgeText()
 
     fun summaryBadgeText(nowMillis: Long = System.currentTimeMillis()): String? {
         val account = representativeAccount ?: return null
+        when (account.quotaExhaustionReason(nowMillis)) {
+            GeminiQuotaExhaustionReason.WEEKLY_EXHAUSTED -> return "주간 100%"
+            GeminiQuotaExhaustionReason.SUSPENDED -> return "사용 금지"
+            GeminiQuotaExhaustionReason.MANUAL_EXHAUSTED -> return "수동 제외"
+            GeminiQuotaExhaustionReason.FIVE_HOUR_EXHAUSTED,
+            null -> Unit
+        }
         val success = account.displayedSuccess
         return when {
             success != null -> "${account.effectiveFiveHourPercent(nowMillis)}%"
@@ -421,8 +456,8 @@ data class MultiGeminiUsageState(
     }
 
     /**
-     * 메인 화면 요약 바에 퍼센트 배지 옆에 함께 표시할 단기 한도 초기화 시각.
-     * 만료되었거나 타이머 미시작인 경우에는 과거 시각을 숨깁니다.
+     * 메인 화면 요약 바에 퍼센트 배지 옆에 함께 표시할 단기/주간 한도 초기화 시각.
+     * 만료되었거나 타이머 미시작, 사용 금지인 경우에는 과거 시각을 숨깁니다.
      */
     val summaryResetTimeText: String?
         get() = summaryResetTimeText()
@@ -430,6 +465,15 @@ data class MultiGeminiUsageState(
     fun summaryResetTimeText(nowMillis: Long = System.currentTimeMillis()): String? {
         val account = representativeAccount ?: return null
         val success = account.displayedSuccess ?: return null
+        when (account.quotaExhaustionReason(nowMillis)) {
+            GeminiQuotaExhaustionReason.SUSPENDED -> return null
+            GeminiQuotaExhaustionReason.WEEKLY_EXHAUSTED -> {
+                if (account.isWeeklyWindowExpired(nowMillis)) return null
+                return GeminiUsageParser.formatShortResetTime(success.weeklyResetText)
+                    .takeIf { it.isNotBlank() }
+            }
+            else -> Unit
+        }
         if (account.isFiveHourWindowExpired(nowMillis) || account.isFiveHourTimerUnstarted(nowMillis)) {
             return null
         }
@@ -461,18 +505,19 @@ data class MultiGeminiUsageState(
 
     /**
      * 전체 그룹의 즉시 사용 가능/확인 중 계정 목록을 최적 사용 순서로 정렬합니다.
-     * [isMainOnlyMode]가 true인 경우 메인 그룹 계정을 최우선으로 반환하며,
-     * 메인 그룹 계정이 비어있거나 모두 소진된 경우에만 비상 예외로 서브 계정을 반환합니다.
+     * [exclusiveAccountGroup]이 설정된 경우 해당 그룹 계정을 최우선으로 반환하며,
+     * 해당 그룹 계정이 비어있거나 모두 소진된 경우에만 비상 예외로 전체 계정을 반환합니다.
      */
     fun availableAccountsSorted(
         nowMillis: Long = System.currentTimeMillis()
     ): List<GeminiAccountUsageEntry> {
-        if (isMainOnlyMode) {
-            val mainAvailable = availableAccountsSortedInternal(GeminiAccountGroup.MAIN, nowMillis)
-            if (mainAvailable.isNotEmpty()) {
-                return mainAvailable
+        val targetGroup = exclusiveAccountGroup
+        if (targetGroup != null) {
+            val groupAvailable = availableAccountsSortedInternal(targetGroup, nowMillis)
+            if (groupAvailable.isNotEmpty()) {
+                return groupAvailable
             }
-            // 비상 예외 허용: 메인 그룹 계정이 전멸한 경우 전체 계정(서브 포함) 반환
+            // 비상 예외 허용: 지정 그룹 계정이 전멸한 경우 전체 계정 반환
         }
         return availableAccountsSortedInternal(null, nowMillis)
     }
@@ -558,15 +603,21 @@ data class MultiGeminiUsageState(
 
     /**
      * 전체 계정을 최적 사용 순서로 정렬합니다.
-     * [isMainOnlyMode]가 true인 경우 메인 그룹 계정을 우선 정렬합니다.
+     * [exclusiveAccountGroup]이 설정된 경우 해당 그룹 계정을 우선 정렬합니다.
      */
     fun sortedAccountsForUsage(
         nowMillis: Long = System.currentTimeMillis()
     ): List<GeminiAccountUsageEntry> {
-        if (isMainOnlyMode) {
-            val mainSorted = sortedAccountsForUsage(GeminiAccountGroup.MAIN, nowMillis)
-            if (mainSorted.isNotEmpty()) {
-                return mainSorted + sortedAccountsForUsage(GeminiAccountGroup.SUB, nowMillis)
+        val targetGroup = exclusiveAccountGroup
+        if (targetGroup != null) {
+            val primarySorted = sortedAccountsForUsage(targetGroup, nowMillis)
+            if (primarySorted.isNotEmpty()) {
+                val otherGroup = if (targetGroup == GeminiAccountGroup.MAIN) {
+                    GeminiAccountGroup.SUB
+                } else {
+                    GeminiAccountGroup.MAIN
+                }
+                return primarySorted + sortedAccountsForUsage(otherGroup, nowMillis)
             }
         }
         return availableAccountsSorted(nowMillis) + exhaustedAccountsSorted(nowMillis)

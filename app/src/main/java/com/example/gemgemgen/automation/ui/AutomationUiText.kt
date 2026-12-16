@@ -17,6 +17,8 @@ object AutomationUiText {
     const val SELF_APP_TERMINATE_CANCELED_TEXT: String = "앱 종료를 취소했습니다."
     const val MEMORY_CLEANUP_SCHEDULED_TEXT: String = "자동화 종료 후 메모리 정리가 예약되었습니다."
     const val MEMORY_CLEANUP_SCHEDULE_CANCELED_TEXT: String = "메모리 정리 예약이 취소되었습니다."
+    const val START_SCHEDULE_EMPTY_PROMPT_TEXT: String = "프롬프트가 비어 있어 시작 예약을 취소했습니다."
+    const val START_SCHEDULE_CANCELED_TEXT: String = "조건이 충족되지 않아 시작 예약을 취소했습니다."
 
     fun paragraphMessage(key: PromptParagraphMessageKey): String {
         return when (key) {

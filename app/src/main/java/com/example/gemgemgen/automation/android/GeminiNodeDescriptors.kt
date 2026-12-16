@@ -9,11 +9,13 @@ internal object GeminiNodeDescriptors {
     object Input {
         const val CHAT_INPUT_TEXT = "com.google.android.googlequicksearchbox:id/assistant_robin_chat_input_text"
         const val COLLAPSED_INPUT_HALF_SHEET = "com.google.android.googlequicksearchbox:id/assistant_robin_input_collapsed_text_half_sheet"
+        const val CHAT_MODE_TOGGLE = "com.google.android.googlequicksearchbox:id/gemini_chat_input_chat_mode_toggle"
 
         val DEFAULT_INPUT_VIEW_IDS: List<String> = listOf(
             CHAT_INPUT_TEXT,
             COLLAPSED_INPUT_HALF_SHEET
         )
+        val CHAT_MODE_TOGGLE_IDS: List<String> = listOf(CHAT_MODE_TOGGLE)
     }
 
     /**
@@ -22,10 +24,14 @@ internal object GeminiNodeDescriptors {
     object Send {
         const val INPUT_SEND_BUTTON = "com.google.android.googlequicksearchbox:id/assistant_robin_input_send_button"
         const val CHAT_INPUT_SEND_BUTTON = "com.google.android.googlequicksearchbox:id/assistant_robin_chat_input_send_button"
+        const val INPUT_SEND_BUTTON_COMPOSE = "com.google.android.googlequicksearchbox:id/assistant_robin_input_send_button_compose"
 
         val DEFAULT_SEND_VIEW_IDS: List<String> = listOf(
             INPUT_SEND_BUTTON,
             CHAT_INPUT_SEND_BUTTON
+        )
+        val DEFAULT_COMPOSE_SEND_CONTAINER_IDS: List<String> = listOf(
+            INPUT_SEND_BUTTON_COMPOSE
         )
     }
 
@@ -148,6 +154,17 @@ internal object GeminiNodeDescriptors {
         )
 
         const val ANDROID_BUTTON2_CANCEL = "android:id/button2"
+
+        const val SYSTEMUI_CLOSE_WINDOW = "com.android.systemui:id/close_window"
+        const val SYSTEMUI_CAPTION_CLOSE_BUTTON = "com.android.systemui:id/caption_close_button"
+        const val SYSTEMUI_FREEFORM_CLOSE_BUTTON = "com.android.systemui:id/freeform_close_button"
+        const val ANDROID_CLOSE_WINDOW = "android:id/close_window"
+        val DEFAULT_WINDOW_CLOSE_BUTTON_IDS: List<String> = listOf(
+            SYSTEMUI_CLOSE_WINDOW,
+            SYSTEMUI_CAPTION_CLOSE_BUTTON,
+            SYSTEMUI_FREEFORM_CLOSE_BUTTON,
+            ANDROID_CLOSE_WINDOW
+        )
     }
 
     /**

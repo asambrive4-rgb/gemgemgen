@@ -24,6 +24,7 @@ interface AutomationScreenActions {
     fun onRepeatCountChange(value: String) {}
     fun onRunAutomation() {}
     fun cancelAutomation() {}
+    fun toggleStartSchedule() {}
     fun onAutomationModeSelected(mode: AutomationMode) {}
     fun disconnectRemoteDevice() {}
     fun retryRemoteConnection() {}
@@ -107,8 +108,10 @@ interface AutomationScreenActions {
     fun toggleGeminiAccountManualExhaustion(accountId: String, isExhausted: Boolean) {}
     fun toggleGeminiAccountSuspension(accountId: String, isSuspended: Boolean) {}
     fun refreshGeminiAccountUsage(accountId: String) {}
+    fun refreshRepresentativeGeminiUsage() {}
     fun refreshAllGeminiUsage(prioritizedGroup: GeminiAccountGroup? = null) {}
-    fun toggleGeminiMainOnlyMode(enabled: Boolean) {}
+    fun refreshStaleGeminiUsageForGroup(group: GeminiAccountGroup) {}
+    fun setGeminiExclusiveAccountGroup(group: GeminiAccountGroup?) {}
 
     // 테마 및 환경 설정
     fun refreshStatus() {}

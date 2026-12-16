@@ -1,9 +1,15 @@
-// 역할: Gemini 앱 화면의 접근성 패키지 식별 및 새 채팅 노드 탐색 설정을 검증합니다.
+// 역할: Gemini 앱 화면의 접근성 패키지 식별, 신규 Hydrogen UI 1순위·구형 UI Fallback 탐색 우선순위 및 사이드바 하단 '채팅' FAB 오클릭 방지 규칙을 검증합니다.
 package com.example.gemgemgen
 
 import com.example.gemgemgen.automation.android.GeminiAccessibilityNodeFinder
+import com.example.gemgemgen.automation.android.GeminiSendLookupPriority
+import com.example.gemgemgen.automation.android.GeminiSidebarNewChatFabCandidate
+import com.example.gemgemgen.automation.android.GeminiSidebarNewChatFabMatcher
+import com.example.gemgemgen.automation.android.GeminiSidebarNewChatPriority
+import com.example.gemgemgen.automation.android.NodeBounds
 import com.example.gemgemgen.core.AppDefaults
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,5 +25,99 @@ class GeminiAccessibilityNodeFinderTest {
     @Test
     fun inChatNewChatCandidates_containExpectedKeywords() {
         assertEquals("새 채팅", GeminiAccessibilityNodeFinder.NEW_CHAT_DESCRIPTION)
+        assertEquals("사이드바 닫기", GeminiAccessibilityNodeFinder.CLOSE_SIDEBAR_DESCRIPTION)
+        assertEquals(listOf("새 채팅", "New chat"), GeminiAccessibilityNodeFinder.TOOLBAR_NEW_CHAT_CANDIDATES)
+        assertTrue(GeminiAccessibilityNodeFinder.SIDEBAR_NEW_CHAT_FAB_LABELS.contains("채팅"))
+        assertTrue(GeminiAccessibilityNodeFinder.SEND_KEYWORDS.contains("보내기"))
+    }
+
+    @Test
+    fun lookupPriorities_placeHydrogenNewUiFirstAndLegacySecond() {
+        assertEquals(
+            listOf(
+                GeminiSendLookupPriority.COMPOSE_INNER_CLICKABLE,
+                GeminiSendLookupPriority.LEGACY_VIEW_ID,
+                GeminiSendLookupPriority.EXACT_KEYWORD
+            ),
+            GeminiAccessibilityNodeFinder.SEND_LOOKUP_PRIORITY
+        )
+        assertEquals(
+            listOf(
+                GeminiSidebarNewChatPriority.HYDROGEN_CHAT_FAB,
+                GeminiSidebarNewChatPriority.LEGACY_NEAREST_SEARCH
+            ),
+            GeminiAccessibilityNodeFinder.SIDEBAR_NEW_CHAT_PRIORITY
+        )
+    }
+
+    @Test
+    fun sidebarNewChatFabMatcher_selectsHydrogenBottomChatFab() {
+        val drawerBounds = NodeBounds(left = 0, top = 0, right = 1080, bottom = 2340)
+        val chatFab = GeminiSidebarNewChatFabCandidate(
+            text = "채팅",
+            isClickable = true,
+            isCheckable = false,
+            isInsideChatModeToggle = false,
+            bounds = NodeBounds(left = 792, top = 2046, right = 1027, bottom = 2172)
+        )
+        val threadNamedChat = GeminiSidebarNewChatFabCandidate(
+            text = "채팅",
+            clickableViewId = "thread_item",
+            isClickable = true,
+            isCheckable = true,
+            bounds = NodeBounds(left = 21, top = 1336, right = 1059, bottom = 1462)
+        )
+
+        val matched = GeminiSidebarNewChatFabMatcher.findSidebarChatFabCandidate(
+            candidates = listOf(threadNamedChat, chatFab),
+            containerBounds = drawerBounds
+        )
+        assertEquals(chatFab, matched)
+    }
+
+    @Test
+    fun sidebarNewChatFabMatcher_excludesChatModeToggleAndTopHalfAndThreadItems() {
+        val drawerBounds = NodeBounds(left = 0, top = 0, right = 1080, bottom = 2340)
+        val zeroStateToggle = GeminiSidebarNewChatFabCandidate(
+            text = "채팅",
+            isClickable = true,
+            isCheckable = false,
+            isInsideChatModeToggle = true,
+            bounds = NodeBounds(left = 380, top = 1000, right = 500, bottom = 1090)
+        )
+        val topHalfMenu = GeminiSidebarNewChatFabCandidate(
+            text = "채팅",
+            isClickable = true,
+            isCheckable = false,
+            bounds = NodeBounds(left = 21, top = 300, right = 1059, bottom = 426)
+        )
+        val checkableThread = GeminiSidebarNewChatFabCandidate(
+            text = "채팅",
+            isClickable = true,
+            isCheckable = true,
+            bounds = NodeBounds(left = 21, top = 1500, right = 1059, bottom = 1626)
+        )
+
+        val matched = GeminiSidebarNewChatFabMatcher.findSidebarChatFabCandidate(
+            candidates = listOf(zeroStateToggle, topHalfMenu, checkableThread),
+            containerBounds = drawerBounds
+        )
+        assertNull(matched)
+    }
+
+    @Test
+    fun sidebarNewChatFabMatcher_whenOnlyLegacyNewChatExists_returnsNull() {
+        val drawerBounds = NodeBounds(left = 0, top = 0, right = 1080, bottom = 2340)
+        val legacyNewChat = GeminiSidebarNewChatFabCandidate(
+            contentDescription = "새 채팅",
+            isClickable = true,
+            bounds = NodeBounds(left = 700, top = 150, right = 820, bottom = 240)
+        )
+
+        val matched = GeminiSidebarNewChatFabMatcher.findSidebarChatFabCandidate(
+            candidates = listOf(legacyNewChat),
+            containerBounds = drawerBounds
+        )
+        assertNull(matched)
     }
 }

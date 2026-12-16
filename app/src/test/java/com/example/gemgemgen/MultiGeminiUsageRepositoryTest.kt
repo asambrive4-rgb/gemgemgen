@@ -1,4 +1,4 @@
-// 역할: 5개 이상의 다중 제미나이 계정 추가·삭제(CRUD), 메인/서브 그룹 분리, 메인만 사용 모드 및 비상 예외 허용, 수동 소진/복구 및 당분간 사용 금지, 대표 자동 위임, 선택 탭 우선 스마트 새로고침, 유휴 WebView 메모리 즉시 해제 및 독립 쿠키 세션/이메일 오염 방지 규칙을 검증합니다.
+// 역할: 5개 이상의 다중 제미나이 계정 추가·삭제(CRUD), 메인/서브 그룹 분리, 메인/서브 그룹 전용 사용 모드(메인만 사용·서브만 사용) 및 비상 예외 허용, 수동 소진/복구 및 당분간 사용 금지, 대표 자동 위임, 선택 탭 우선 스마트·강제 새로고침, 유휴 WebView 메모리 즉시 해제 및 독립 쿠키 세션/이메일 오염 방지 규칙을 검증합니다.
 package com.example.gemgemgen
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
@@ -781,8 +781,8 @@ class MultiGeminiUsageRepositoryTest {
     }
 
     @Test
-    fun setMainOnlyMode_whenEnabled_prioritizesMainAccountsForRepresentativeAndDelegation() = runBlocking {
-        val fakeRemote = MultiProfileGeminiUsageRemoteDataSource { profile ->
+    fun setExclusiveAccountGroup_mainAndSub_prioritizesSelectedGroupForRepresentativeAndDelegation() = runBlocking {
+        val fakeRemote = MultiProfileGeminiUsageRemoteDataSource {
             GeminiUsageFetchResult(
                 usageState = GeminiUsageState.Success(
                     fiveHourPercent = 20,
@@ -808,15 +808,15 @@ class MultiGeminiUsageRepositoryTest {
         repository.addAccount(alias = "서브1", email = "sub1@gmail.com", accountId = "sub_1", group = GeminiAccountGroup.SUB)
         repository.addAccount(alias = "서브2", email = "sub2@gmail.com", accountId = "sub_2", group = GeminiAccountGroup.SUB)
 
-        // 초기 상태: 메인만 사용 꺼짐, 서브 계정을 대표로 수동 선택
-        assertFalse(repository.state.value.isMainOnlyMode)
+        // 초기 상태: 전용 모드 꺼짐, 서브 계정을 대표로 수동 선택
+        assertEquals(null, repository.state.value.exclusiveAccountGroup)
         repository.selectRepresentativeAccount("sub_1")
         assertEquals("sub_1", repository.state.value.selectedAccountId)
         assertEquals("sub_1", repository.state.value.representativeAccount?.profile?.id)
 
         // 1. '메인만 사용' 모드 ON: 대표 계정이 서브에서 메인의 사용 가능 1위 계정(main_1)으로 자동 교체됨
-        repository.setMainOnlyMode(true)
-        assertTrue(repository.state.value.isMainOnlyMode)
+        repository.setExclusiveAccountGroup(GeminiAccountGroup.MAIN)
+        assertEquals(GeminiAccountGroup.MAIN, repository.state.value.exclusiveAccountGroup)
         assertEquals("main_1", repository.state.value.selectedAccountId)
         assertEquals("main_1", repository.state.value.representativeAccount?.profile?.id)
 
@@ -824,10 +824,21 @@ class MultiGeminiUsageRepositoryTest {
         repository.setAccountManuallyExhausted("main_1", true)
         assertEquals("main_2", repository.state.value.selectedAccountId)
         assertEquals("main_2", repository.state.value.representativeAccount?.profile?.id)
+
+        // 3. '서브만 사용' 모드로 전환: 메인만 사용이 해제되고 대표 계정이 서브 1위 계정(sub_1)으로 자동 교체됨
+        repository.setExclusiveAccountGroup(GeminiAccountGroup.SUB)
+        assertEquals(GeminiAccountGroup.SUB, repository.state.value.exclusiveAccountGroup)
+        assertEquals("sub_1", repository.state.value.selectedAccountId)
+        assertEquals("sub_1", repository.state.value.representativeAccount?.profile?.id)
+
+        // 4. 현재 대표인 sub_1이 소진될 때: 다음 대표가 메인(main_2)이 아닌 다음 서브(sub_2)로 위임됨
+        repository.setAccountManuallyExhausted("sub_1", true)
+        assertEquals("sub_2", repository.state.value.selectedAccountId)
+        assertEquals("sub_2", repository.state.value.representativeAccount?.profile?.id)
     }
 
     @Test
-    fun setMainOnlyMode_emergencyFallback_allowsSubAccountWhenAllMainAccountsExhausted() = runBlocking {
+    fun setExclusiveAccountGroup_emergencyFallback_allowsOtherGroupWhenTargetGroupExhausted() = runBlocking {
         val fakeRemote = MultiProfileGeminiUsageRemoteDataSource {
             GeminiUsageFetchResult(usageState = GeminiUsageState.Loading)
         }
@@ -843,16 +854,118 @@ class MultiGeminiUsageRepositoryTest {
         repository.addAccount(alias = "메인1", email = "main1@gmail.com", accountId = "main_1", group = GeminiAccountGroup.MAIN)
         repository.addAccount(alias = "서브1", email = "sub1@gmail.com", accountId = "sub_1", group = GeminiAccountGroup.SUB)
 
-        repository.setMainOnlyMode(true)
-        assertTrue(repository.state.value.isMainOnlyMode)
-
-        // 메인1을 소진 상태로 전환 -> 메인 계정이 전멸함
+        // 메인만 사용 ON -> 메인1 소진 시 비상 예외로 서브1 반환
+        repository.setExclusiveAccountGroup(GeminiAccountGroup.MAIN)
+        assertEquals(GeminiAccountGroup.MAIN, repository.state.value.exclusiveAccountGroup)
         repository.setAccountManuallyExhausted("main_1", true)
+        val availableAfterMainExhausted = repository.state.value.availableAccountsSorted()
+        assertEquals(1, availableAfterMainExhausted.size)
+        assertEquals("sub_1", availableAfterMainExhausted.first().profile.id)
 
-        // 3. 비상 예외 허용: 모든 메인 계정이 소진되었을 때 사용 가능 목록에 서브1이 fallback으로 포함됨
-        val available = repository.state.value.availableAccountsSorted()
-        assertEquals(1, available.size)
-        assertEquals("sub_1", available.first().profile.id)
+        // 메인1 복구 후 서브만 사용 ON -> 서브1 소진 시 비상 예외로 메인1 반환
+        repository.setAccountManuallyExhausted("main_1", false)
+        repository.setExclusiveAccountGroup(GeminiAccountGroup.SUB)
+        assertEquals(GeminiAccountGroup.SUB, repository.state.value.exclusiveAccountGroup)
+        repository.setAccountManuallyExhausted("sub_1", true)
+        val availableAfterSubExhausted = repository.state.value.availableAccountsSorted()
+        assertEquals(1, availableAfterSubExhausted.size)
+        assertEquals("main_1", availableAfterSubExhausted.first().profile.id)
+    }
+
+    @Test
+    fun refreshStaleAccounts_refreshesOnlyStaleOrExpiredInTargetGroupAndRepresentative() = runBlocking {
+        val nowMillis = 1_760_500_000_000L
+        val profiles = listOf(
+            GeminiAccountProfile(id = "rep", alias = "대표(오래됨)", sortOrder = 0, group = GeminiAccountGroup.MAIN),
+            GeminiAccountProfile(id = "main_fresh", alias = "메인(신선)", sortOrder = 1, group = GeminiAccountGroup.MAIN),
+            GeminiAccountProfile(id = "main_expired", alias = "메인(만료)", sortOrder = 2, group = GeminiAccountGroup.MAIN),
+            GeminiAccountProfile(id = "sub_stale", alias = "서브(오래됨)", sortOrder = 3, group = GeminiAccountGroup.SUB),
+            GeminiAccountProfile(id = "main_suspended", alias = "메인(금지)", sortOrder = 4, group = GeminiAccountGroup.MAIN, isSuspended = true)
+        )
+        val cachedMap = mapOf(
+            "rep" to GeminiUsageState.Success(20, "2시간 후", 10, "3일 후", updatedAt = nowMillis - 40_000L),
+            "main_fresh" to GeminiUsageState.Success(30, "2시간 후", 20, "3일 후", updatedAt = nowMillis - 10_000L),
+            "main_expired" to GeminiUsageState.Success(80, "10분 후", 20, "3일 후", updatedAt = nowMillis - 20 * 60_000L),
+            "sub_stale" to GeminiUsageState.Success(10, "2시간 후", 20, "3일 후", updatedAt = nowMillis - 500_000L)
+        )
+        val fakeLocal = InMemoryMultiUsageLocalDataSource(
+            PersistedMultiGeminiUsageSnapshot(
+                profiles = profiles,
+                cachedUsageByAccountId = cachedMap,
+                selectedAccountId = "rep"
+            )
+        )
+        val fetchedIds = mutableListOf<String>()
+        val repository = MultiGeminiUsageRepository(
+            remoteDataSource = { profile ->
+                fetchedIds.add(profile.id)
+                GeminiUsageFetchResult(
+                    GeminiUsageState.Success(50, "3시간 후", 30, "4일 후", updatedAt = nowMillis)
+                )
+            },
+            localDataSource = fakeLocal,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            dispatchers = AppDispatchers(io = Dispatchers.Unconfined, main = Dispatchers.Unconfined),
+            nowProvider = { nowMillis },
+            autoRefreshOnInit = false
+        )
+
+        repository.refreshStaleAccounts(
+            group = GeminiAccountGroup.MAIN,
+            includeRepresentative = true,
+            representativeMaxAgeMillis = 30_000L,
+            groupAccountMaxAgeMillis = 120_000L
+        )
+
+        // rep(40s >= 30s)와 main_expired(만료됨)만 조회되고, main_fresh/sub_stale/main_suspended는 제외되어야 함
+        assertEquals(listOf("rep", "main_expired"), fetchedIds)
+    }
+
+    @Test
+    fun refreshAccountIfStale_andTriggerRefreshAllForceMode_behaveAsExpected() = runBlocking {
+        var nowMillis = 1_760_500_000_000L
+        val profiles = listOf(
+            GeminiAccountProfile(id = "acc_1", alias = "계정1", sortOrder = 0),
+            GeminiAccountProfile(id = "acc_2", alias = "계정2", sortOrder = 1)
+        )
+        val cachedMap = mapOf(
+            "acc_1" to GeminiUsageState.Success(20, "2시간 후", 10, "3일 후", updatedAt = nowMillis - 10_000L),
+            "acc_2" to GeminiUsageState.Success(30, "2시간 후", 20, "3일 후", updatedAt = nowMillis - 10_000L)
+        )
+        val fetchedIds = mutableListOf<String>()
+        val repository = MultiGeminiUsageRepository(
+            remoteDataSource = { profile ->
+                fetchedIds.add(profile.id)
+                GeminiUsageFetchResult(
+                    GeminiUsageState.Success(25, "2시간 후", 15, "3일 후", updatedAt = nowMillis)
+                )
+            },
+            localDataSource = InMemoryMultiUsageLocalDataSource(
+                PersistedMultiGeminiUsageSnapshot(
+                    profiles = profiles,
+                    cachedUsageByAccountId = cachedMap,
+                    selectedAccountId = "acc_1"
+                )
+            ),
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            dispatchers = AppDispatchers(io = Dispatchers.Unconfined, main = Dispatchers.Unconfined),
+            nowProvider = { nowMillis },
+            autoRefreshOnInit = false
+        )
+
+        // 10초 전 갱신이므로 60초 기준에서는 스킵
+        repository.refreshRepresentativeIfStale(maxAgeMillis = 60_000L)
+        assertTrue(fetchedIds.isEmpty())
+
+        // 70초 경과 후에는 대표 계정만 재조회
+        nowMillis += 70_000L
+        repository.refreshRepresentativeIfStale(maxAgeMillis = 60_000L)
+        assertEquals(listOf("acc_1"), fetchedIds)
+
+        // 수동 전체 새로고침(triggerRefreshAll 기본값 skipFreshWithinMillis = 0L)은 방금 갱신된 acc_1도 스킵하지 않고 모두 재조회
+        fetchedIds.clear()
+        repository.triggerRefreshAll()
+        assertEquals(listOf("acc_1", "acc_2"), fetchedIds)
     }
 
     private class InMemoryMultiUsageLocalDataSource(
@@ -892,8 +1005,8 @@ class MultiGeminiUsageRepositoryTest {
             snapshot = snapshot.copy(selectedAccountId = accountId)
         }
 
-        override suspend fun saveMainOnlyMode(isMainOnlyMode: Boolean) {
-            snapshot = snapshot.copy(isMainOnlyMode = isMainOnlyMode)
+        override suspend fun saveExclusiveAccountGroup(group: GeminiAccountGroup?) {
+            snapshot = snapshot.copy(exclusiveAccountGroup = group)
         }
     }
 }

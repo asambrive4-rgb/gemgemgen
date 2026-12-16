@@ -1,4 +1,4 @@
-// 역할: 렌더링된 제미나이 사용량 DOM 본문에서 한도 퍼센트·리셋 문구·이메일을 추출하고, 초기화까지 남은 시간 계산 및 5시간·주간 만료 보정 로직을 제공합니다.
+// 역할: 렌더링된 제미나이 사용량 DOM 본문에서 한도 퍼센트·리셋 문구·이메일을 추출하고, 한국어·영문(AM/PM·영문 월) 초기화 시각 파싱, 남은 시간 계산 및 5시간·주간 만료 보정 로직을 제공합니다.
 package com.example.gemgemgen.usage.domain
 
 import java.util.Calendar
@@ -50,6 +50,27 @@ object GeminiUsageParser {
 
     private val KOREAN_TARGET_TIME_REGEX = Regex(
         pattern = """(?:(\d{1,2})\s*(?:월|/)\s*(\d{1,2})\s*일?\s*)?(?:(오전|오후)\s*)?(\d{1,2})(?::(\d{2})|\s*시(?!간)(?:\s*(\d{1,2})\s*분)?)"""
+    )
+
+    private val ENGLISH_TARGET_TIME_REGEX = Regex(
+        pattern = """(?:(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,?\s*\d{4})?\s*,?\s*(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b""",
+        option = RegexOption.IGNORE_CASE
+    )
+
+    private val ENGLISH_MONTH_24H_TARGET_TIME_REGEX = Regex(
+        pattern = """(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,?\s*\d{4})?\s*,?\s*(?:at\s+)?(\d{1,2}):(\d{2})\b""",
+        option = RegexOption.IGNORE_CASE
+    )
+
+    private val ENGLISH_AM_PM_OR_MONTH_REGEX = Regex(
+        pattern = """\b(?:am|pm|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b""",
+        option = RegexOption.IGNORE_CASE
+    )
+
+    private val ENGLISH_MONTH_MAP = mapOf(
+        "jan" to 1, "feb" to 2, "mar" to 3, "apr" to 4,
+        "may" to 5, "jun" to 6, "jul" to 7, "aug" to 8,
+        "sep" to 9, "oct" to 10, "nov" to 11, "dec" to 12
     )
 
     private val RELATIVE_DAYS_REGEX = Regex("""(\d+)\s*(?:일|(?:d|day|days)\b)""", RegexOption.IGNORE_CASE)
@@ -146,6 +167,7 @@ object GeminiUsageParser {
         if (cleaned.isBlank()) return null
 
         val hasColonTimeOrAmPm = cleaned.contains(":") || cleaned.contains("오전") || cleaned.contains("오후") ||
+            ENGLISH_AM_PM_OR_MONTH_REGEX.containsMatchIn(cleaned) ||
             Regex("""\d{1,2}\s*(?:월|/)\s*\d{1,2}""").containsMatchIn(cleaned)
 
         if (!hasColonTimeOrAmPm || RELATIVE_TIME_REGEX.containsMatchIn(cleaned)) {
@@ -392,6 +414,41 @@ object GeminiUsageParser {
     }
 
     private fun parseTargetTime(text: String): ParsedTargetTime? {
+        ENGLISH_TARGET_TIME_REGEX.find(text)?.let { match ->
+            val month = ENGLISH_MONTH_MAP[match.groupValues[1].lowercase()]
+            val day = match.groupValues[2].toIntOrNull()
+            val rawHour = match.groupValues[3].toIntOrNull() ?: return@let
+            val minute = (match.groupValues[4].toIntOrNull() ?: 0).coerceIn(0, 59)
+            val amPm = match.groupValues[5].lowercase()
+            val hour24 = when {
+                amPm == "pm" && rawHour in 1..11 -> rawHour + 12
+                amPm == "am" && rawHour == 12 -> 0
+                amPm == "pm" && rawHour == 12 -> 12
+                else -> rawHour.coerceIn(0, 23)
+            }
+            val hasValidMonthDay = month != null && day != null && month in 1..12 && day in 1..31
+            return ParsedTargetTime(
+                month = if (hasValidMonthDay) month else null,
+                day = if (hasValidMonthDay) day else null,
+                hour24 = hour24,
+                minute = minute
+            )
+        }
+
+        ENGLISH_MONTH_24H_TARGET_TIME_REGEX.find(text)?.let { match ->
+            val month = ENGLISH_MONTH_MAP[match.groupValues[1].lowercase()]
+            val day = match.groupValues[2].toIntOrNull()
+            val hour24 = match.groupValues[3].toIntOrNull()?.coerceIn(0, 23) ?: return@let
+            val minute = (match.groupValues[4].toIntOrNull() ?: 0).coerceIn(0, 59)
+            val hasValidMonthDay = month != null && day != null && month in 1..12 && day in 1..31
+            return ParsedTargetTime(
+                month = if (hasValidMonthDay) month else null,
+                day = if (hasValidMonthDay) day else null,
+                hour24 = hour24,
+                minute = minute
+            )
+        }
+
         val match = KOREAN_TARGET_TIME_REGEX.find(text) ?: return null
         val month = match.groupValues[1].toIntOrNull()
         val day = match.groupValues[2].toIntOrNull()

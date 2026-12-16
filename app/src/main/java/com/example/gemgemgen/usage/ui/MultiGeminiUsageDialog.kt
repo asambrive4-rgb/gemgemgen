@@ -1,4 +1,4 @@
-// 역할: 다중 제미나이 계정의 메인/서브 탭 분리 목록(토스 침전 바닥형 3단계 표면 위계), 메인만 사용 토글, 수동 소진/복구 및 당분간 사용 금지 토글, 송신(SENDER) 모드 수신 기기 선행 예약 생성 버튼 및 모달 내부 스낵바, 선택 탭 우선 새로고침, 실시간 초기화 만료 반영 및 목록↔로그인 화면을 한 모달 안에서 전환하는 계정 사용량 다이얼로그 호스트(Single Dialog Host)를 제공합니다. (로그인 WebView 자체는 GeminiAccountLoginView가 담당)
+// 역할: 다중 제미나이 계정의 메인/서브 탭 분리 목록(토스 침전 바닥형 3단계 표면 위계), 메인/서브 탭별 전용 사용 토글(메인만 사용·서브만 사용), 수동 소진/복구 및 당분간 사용 금지 토글, 송신(SENDER) 모드 수신 기기 선행 예약 생성 버튼 및 모달 내부 스낵바, 선택 탭 우선 강제/스마트 새로고침, 자동화 직후 반영 확인 상태, 실시간 초기화 만료 반영 및 목록↔로그인 화면을 한 모달 안에서 전환하는 계정 사용량 다이얼로그 호스트(Single Dialog Host)를 제공합니다. (로그인 WebView 자체는 GeminiAccountLoginView가 담당)
 package com.example.gemgemgen.usage.ui
 
 import androidx.compose.animation.AnimatedContent
@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -101,13 +102,15 @@ fun MultiGeminiUsageDialog(
     onSelectRepresentativeAccount: (accountId: String) -> Unit,
     onRefreshAccount: (accountId: String) -> Unit,
     onRefreshAll: (GeminiAccountGroup?) -> Unit,
+    onTabSelected: ((GeminiAccountGroup) -> Unit)? = null,
+    pendingSyncAccountIds: Set<String> = emptySet(),
     onSwitchAccount: ((accountId: String) -> Unit)? = null,
     onReserveAccount: ((accountId: String) -> Unit)? = null,
     reserveAccountBlockReason: ((entry: GeminiAccountUsageEntry, nowMillis: Long) -> String?)? = null,
     onMoveAccountGroup: ((accountId: String, targetGroup: GeminiAccountGroup) -> Unit)? = null,
     onToggleManualExhaustion: ((accountId: String, isExhausted: Boolean) -> Unit)? = null,
     onToggleAccountSuspension: ((accountId: String, isSuspended: Boolean) -> Unit)? = null,
-    onToggleMainOnlyMode: ((Boolean) -> Unit)? = null,
+    onSetExclusiveAccountGroup: ((GeminiAccountGroup?) -> Unit)? = null,
     snackbarMessageId: Long? = null,
     snackbarMessageText: String? = null,
     onConsumeSnackbarMessage: ((Long) -> Unit)? = null,
@@ -117,13 +120,11 @@ fun MultiGeminiUsageDialog(
     var activeStage by remember {
         mutableStateOf<MultiUsageModalStage>(MultiUsageModalStage.AccountList)
     }
-    var selectedTab by remember(multiUsageState.representativeAccount?.profile?.id, multiUsageState.isMainOnlyMode) {
+    var selectedTab by remember {
         mutableStateOf(
-            if (multiUsageState.isMainOnlyMode) {
-                GeminiAccountGroup.MAIN
-            } else {
-                multiUsageState.representativeAccount?.profile?.group ?: GeminiAccountGroup.MAIN
-            }
+            multiUsageState.exclusiveAccountGroup
+                ?: multiUsageState.representativeAccount?.profile?.group
+                ?: GeminiAccountGroup.MAIN
         )
     }
 
@@ -185,11 +186,15 @@ fun MultiGeminiUsageDialog(
                     MultiAccountListContent(
                         multiUsageState = multiUsageState,
                         selectedTab = selectedTab,
-                        onTabSelected = { selectedTab = it },
+                        onTabSelected = { nextTab ->
+                            selectedTab = nextTab
+                            onTabSelected?.invoke(nextTab)
+                        },
                         onAddAccountClick = openNewAccountStage,
                         onRefreshAll = { onRefreshAll(selectedTab) },
                         onSelectRepresentativeAccount = onSelectRepresentativeAccount,
                         onRefreshAccount = onRefreshAccount,
+                        pendingSyncAccountIds = pendingSyncAccountIds,
                         onOpenAccountLogin = openExistingAccountStage,
                         onEditAccount = openExistingAccountStage,
                         onRemoveAccount = onRemoveAccount,
@@ -199,7 +204,7 @@ fun MultiGeminiUsageDialog(
                         onMoveAccountGroup = onMoveAccountGroup,
                         onToggleManualExhaustion = onToggleManualExhaustion,
                         onToggleAccountSuspension = onToggleAccountSuspension,
-                        onToggleMainOnlyMode = onToggleMainOnlyMode,
+                        onSetExclusiveAccountGroup = onSetExclusiveAccountGroup,
                         snackbarMessageId = snackbarMessageId,
                         snackbarMessageText = snackbarMessageText,
                         onConsumeSnackbarMessage = onConsumeSnackbarMessage,
@@ -239,6 +244,7 @@ private fun MultiAccountListContent(
     onRefreshAll: () -> Unit,
     onSelectRepresentativeAccount: (String) -> Unit,
     onRefreshAccount: (String) -> Unit,
+    pendingSyncAccountIds: Set<String> = emptySet(),
     onOpenAccountLogin: (GeminiAccountProfile) -> Unit,
     onEditAccount: (GeminiAccountProfile) -> Unit,
     onRemoveAccount: (String) -> Unit,
@@ -248,7 +254,7 @@ private fun MultiAccountListContent(
     onMoveAccountGroup: ((String, GeminiAccountGroup) -> Unit)? = null,
     onToggleManualExhaustion: ((accountId: String, isExhausted: Boolean) -> Unit)? = null,
     onToggleAccountSuspension: ((accountId: String, isSuspended: Boolean) -> Unit)? = null,
-    onToggleMainOnlyMode: ((Boolean) -> Unit)? = null,
+    onSetExclusiveAccountGroup: ((GeminiAccountGroup?) -> Unit)? = null,
     snackbarMessageId: Long? = null,
     snackbarMessageText: String? = null,
     onConsumeSnackbarMessage: ((Long) -> Unit)? = null,
@@ -313,33 +319,38 @@ private fun MultiAccountListContent(
                 }
             }
 
-            // 우측 액션: '메인만 사용' 컴팩트 토글 & 닫기(✕) 버튼
+            // 우측 액션: 현재 탭 기준 '메인만 사용' / '서브만 사용' 컴팩트 토글 & 닫기(✕) 버튼
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (onToggleMainOnlyMode != null) {
+                if (onSetExclusiveAccountGroup != null) {
+                    val isCurrentGroupExclusive = multiUsageState.exclusiveAccountGroup == selectedTab
+                    val toggleLabel = "${selectedTab.label}만 사용"
                     Row(
                         modifier = Modifier
+                            .defaultMinSize(minHeight = 36.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { onToggleMainOnlyMode(!multiUsageState.isMainOnlyMode) }
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .clickable {
+                                onSetExclusiveAccountGroup(if (isCurrentGroupExclusive) null else selectedTab)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
                             .semantics {
                                 role = Role.Switch
-                                contentDescription = "메인 계정만 사용: ${if (multiUsageState.isMainOnlyMode) "켜짐" else "꺼짐"}"
+                                contentDescription = "${selectedTab.label} 계정만 사용: ${if (isCurrentGroupExclusive) "켜짐" else "꺼짐"}"
                             },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Text(
-                            text = "메인만 사용",
+                            text = toggleLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (multiUsageState.isMainOnlyMode) brandHighlightColor else AppTheme.colors.textSecondary,
-                            fontWeight = if (multiUsageState.isMainOnlyMode) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isCurrentGroupExclusive) brandHighlightColor else AppTheme.colors.textSecondary,
+                            fontWeight = if (isCurrentGroupExclusive) FontWeight.SemiBold else FontWeight.Normal,
                             fontSize = 11.sp
                         )
                         MiniToggleSwitch(
-                            checked = multiUsageState.isMainOnlyMode,
+                            checked = isCurrentGroupExclusive,
                             activeColor = brandHighlightColor
                         )
                     }
@@ -485,6 +496,7 @@ private fun MultiAccountListContent(
                             accountEntry = accountEntry,
                             representativeId = representativeId,
                             nowMillis = nowMillis,
+                            isPendingUsageSync = accountEntry.profile.id in pendingSyncAccountIds,
                             onSelectRepresentativeAccount = onSelectRepresentativeAccount,
                             onRefreshAccount = onRefreshAccount,
                             onOpenAccountLogin = onOpenAccountLogin,
@@ -529,6 +541,7 @@ private fun MultiAccountListContent(
                             accountEntry = accountEntry,
                             representativeId = representativeId,
                             nowMillis = nowMillis,
+                            isPendingUsageSync = accountEntry.profile.id in pendingSyncAccountIds,
                             onSelectRepresentativeAccount = onSelectRepresentativeAccount,
                             onRefreshAccount = onRefreshAccount,
                             onOpenAccountLogin = onOpenAccountLogin,
@@ -562,6 +575,7 @@ private fun UsageAccountRowCardItem(
     accountEntry: GeminiAccountUsageEntry,
     representativeId: String?,
     nowMillis: Long,
+    isPendingUsageSync: Boolean,
     onSelectRepresentativeAccount: (String) -> Unit,
     onRefreshAccount: (String) -> Unit,
     onOpenAccountLogin: (GeminiAccountProfile) -> Unit,
@@ -608,6 +622,7 @@ private fun UsageAccountRowCardItem(
         onToggleAccountSuspension = onToggleAccountSuspension?.let { fn ->
             { isSuspended -> fn(accountEntry.profile.id, isSuspended) }
         },
+        isPendingUsageSync = isPendingUsageSync,
         nowMillis = nowMillis
     )
 }

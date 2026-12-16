@@ -1,4 +1,4 @@
-// 역할: Gemini 앱 패키지 범위 내에서 사이드바 고정 하단 프로필 카드 또는 상단 메뉴를 통해 Google 프로필(OneGoogle Bento)을 열어 대상 구글 계정으로 안전하게 자동 전환합니다.
+// 역할: Gemini 앱 패키지 범위 내에서 신규 Hydrogen UI(상단 프로필·대화방 '새 채팅'·사이드바 '채팅' FAB)를 1순위로, 구형 UI(사이드바 열기 및 하단 프로필 카드)를 2순위 Fallback으로 사용하여 Google 계정 자동 전환을 수행합니다.
 package com.example.gemgemgen.automation.android
 
 import android.os.Handler
@@ -30,6 +30,25 @@ internal data class GeminiAccountSwitchNodeLabels(
         "새 채팅",
         "New chat"
     ),
+    val tempChatCandidates: List<String> = listOf(
+        "새 임시 채팅",
+        "New temporary chat",
+        "임시 채팅",
+        "Temporary chat"
+    ),
+    val sidebarChatFabCandidates: List<String> = listOf(
+        "채팅",
+        "Chat"
+    ),
+    val sidebarSettingsCandidates: List<String> = listOf(
+        "설정",
+        "Settings"
+    ),
+    val moreOptionsCandidates: List<String> = listOf(
+        "옵션 더보기",
+        "More options"
+    ),
+    val chatModeToggleIds: List<String> = GeminiNodeDescriptors.Input.CHAT_MODE_TOGGLE_IDS,
     val openSidebarCandidates: List<String> = listOf(
         "사이드바 열기",
         "Open navigation drawer",
@@ -85,15 +104,30 @@ internal object GeminiSidebarProfileMatcher {
     private val NON_PROFILE_MENU_TEXTS = setOf(
         "새 채팅",
         "new chat",
+        "채팅",
+        "chat",
         "채팅 검색",
         "search chats",
         "spark",
+        "예약",
         "학생",
         "이미지",
         "동영상",
+        "더보기",
         "라이브러리",
         "notebooks",
-        "최근"
+        "새 노트북",
+        "전체",
+        "최근",
+        "설정",
+        "settings"
+    )
+    private val NON_PROFILE_MENU_DESCRIPTIONS = setOf(
+        "설정",
+        "settings",
+        "채팅 검색",
+        "search chats",
+        "채팅 필터링"
     )
 
     fun isSidebarOpen(
@@ -171,12 +205,17 @@ internal object GeminiSidebarProfileMatcher {
             return true
         }
         val selfDesc = candidate.contentDescription.trim()
-        if (selfDesc.isNotEmpty() && closeSidebarCandidates.any { selfDesc.equals(it, ignoreCase = true) }) {
+        if (selfDesc.isNotEmpty() && (
+                closeSidebarCandidates.any { selfDesc.equals(it, ignoreCase = true) } ||
+                    NON_PROFILE_MENU_DESCRIPTIONS.contains(selfDesc.lowercase())
+                )
+        ) {
             return true
         }
         if (candidate.childDescriptions.any { childDesc ->
                 val trimmed = childDesc.trim()
-                closeSidebarCandidates.any { trimmed.equals(it, ignoreCase = true) }
+                closeSidebarCandidates.any { trimmed.equals(it, ignoreCase = true) } ||
+                    NON_PROFILE_MENU_DESCRIPTIONS.contains(trimmed.lowercase())
             }
         ) {
             return true
@@ -215,6 +254,156 @@ internal object GeminiSidebarProfileMatcher {
     private const val MIN_SIDEBAR_PROFILE_WIDTH_PX = 250
 }
 
+internal object GeminiToolbarProfileTapCalculator {
+    fun calculateZeroStateProfileTapPoint(
+        toolbarBounds: NodeBounds,
+        tempChatClickableBounds: NodeBounds,
+        rightGroupContainerBounds: NodeBounds,
+        siblingClickableBoundsInGroup: List<NodeBounds> = emptyList()
+    ): Pair<Float, Float>? {
+        val toolbarWidth = toolbarBounds.right - toolbarBounds.left
+        val groupWidth = rightGroupContainerBounds.right - rightGroupContainerBounds.left
+        if (toolbarWidth <= 0 || groupWidth <= 0) return null
+        if (groupWidth >= (toolbarWidth * 2) / 3) return null
+
+        // 무료 계정의 '업그레이드' 버튼 등 중간 형제 버튼을 포함한 오른쪽 끝 경계 이후의 프로필 아바타 영역을 산출
+        val rightmostClickableEdge = (siblingClickableBoundsInGroup + tempChatClickableBounds)
+            .filter { it.left >= tempChatClickableBounds.left - SIBLING_OVERLAP_TOLERANCE_PX }
+            .maxOfOrNull { it.right }
+            ?: tempChatClickableBounds.right
+
+        if (rightGroupContainerBounds.right <= rightmostClickableEdge + MIN_PROFILE_BUTTON_WIDTH_PX) {
+            return null
+        }
+
+        val tapX = (rightmostClickableEdge + rightGroupContainerBounds.right) / 2f
+        val tapY = (tempChatClickableBounds.top + tempChatClickableBounds.bottom) / 2f
+        return tapX to tapY
+    }
+
+    private const val MIN_PROFILE_BUTTON_WIDTH_PX = 40
+    private const val SIBLING_OVERLAP_TOLERANCE_PX = 8
+}
+
+internal data class GeminiAccountSwitchScreenSnapshot(
+    val isBentoMenuVisible: Boolean = false,
+    val isSidebarOpen: Boolean = false,
+    val hasSidebarChatFab: Boolean = false,
+    val hasSidebarProfileCard: Boolean = false,
+    val hasExplicitProfileButton: Boolean = false,
+    val hasZeroStateToolbarProfile: Boolean = false,
+    val hasToolbarNewChat: Boolean = false,
+    val hasOpenSidebarButton: Boolean = false,
+    val hasToolbarSidebarTapPoint: Boolean = false,
+    val hasFallbackToolbarProfile: Boolean = false
+)
+
+internal data class GeminiAccountSwitchEntryState(
+    val sidebarHasNoProfileCard: Boolean = false,
+    val sidebarOpenedForLegacyFallback: Boolean = false,
+    val directProfileAttemptCount: Int = 0,
+    val toolbarNewChatAttemptCount: Int = 0,
+    val sidebarChatFabAttemptCount: Int = 0,
+    val newUiObservationElapsedMs: Long = 0L
+)
+
+internal sealed interface GeminiAccountSwitchEntryAction {
+    data object ProceedToCheckAccounts : GeminiAccountSwitchEntryAction
+    data object ClickSidebarChatFab : GeminiAccountSwitchEntryAction
+    data object ClickSidebarProfileCard : GeminiAccountSwitchEntryAction
+    data object ClickExplicitProfileButton : GeminiAccountSwitchEntryAction
+    data object TapZeroStateToolbarProfile : GeminiAccountSwitchEntryAction
+    data object ClickToolbarNewChat : GeminiAccountSwitchEntryAction
+    data object WaitForNewUiRender : GeminiAccountSwitchEntryAction
+    data object ClickOpenSidebar : GeminiAccountSwitchEntryAction
+    data object TapToolbarSidebar : GeminiAccountSwitchEntryAction
+    data object TapFallbackToolbarProfile : GeminiAccountSwitchEntryAction
+    data class Wait(val message: String) : GeminiAccountSwitchEntryAction
+}
+
+internal object GeminiAccountSwitchEntryPlanner {
+    const val NEW_UI_FALLBACK_GRACE_MS = 500L
+    const val MAX_ZERO_STATE_PROFILE_ATTEMPTS = 2
+    const val MAX_TOOLBAR_NEW_CHAT_ATTEMPTS = 2
+    const val MAX_SIDEBAR_CHAT_FAB_ATTEMPTS = 2
+
+    fun decide(
+        snapshot: GeminiAccountSwitchScreenSnapshot,
+        state: GeminiAccountSwitchEntryState
+    ): GeminiAccountSwitchEntryAction {
+        if (snapshot.isBentoMenuVisible) {
+            return GeminiAccountSwitchEntryAction.ProceedToCheckAccounts
+        }
+
+        if (snapshot.isSidebarOpen) {
+            // 사이드바 항상 열림 모드(태블릿 등)에서 '채팅' FAB 전환 후 우측 Zero State 프로필이 이미 노출되었다면 바로 탭
+            if (state.sidebarHasNoProfileCard && state.directProfileAttemptCount < MAX_ZERO_STATE_PROFILE_ATTEMPTS) {
+                if (snapshot.hasExplicitProfileButton) {
+                    return GeminiAccountSwitchEntryAction.ClickExplicitProfileButton
+                }
+                if (snapshot.hasZeroStateToolbarProfile) {
+                    return GeminiAccountSwitchEntryAction.TapZeroStateToolbarProfile
+                }
+            }
+
+            // 1순위: 신규 UI 사이드바 우측 하단 '채팅' 플로팅 버튼
+            if (snapshot.hasSidebarChatFab && state.sidebarChatFabAttemptCount < MAX_SIDEBAR_CHAT_FAB_ATTEMPTS) {
+                return GeminiAccountSwitchEntryAction.ClickSidebarChatFab
+            }
+
+            // 2순위: 구형 UI 사이드바 하단 프로필 카드 (유예 없이 즉시 클릭)
+            if (snapshot.hasSidebarProfileCard) {
+                return GeminiAccountSwitchEntryAction.ClickSidebarProfileCard
+            }
+
+            return GeminiAccountSwitchEntryAction.Wait("사이드바 내 프로필 또는 '채팅' 버튼을 찾고 있습니다.")
+        }
+
+        // 1순위 (신규 UI Idle / 첫 화면): 상단 우측 프로필 아바타 직접 탭
+        if (state.directProfileAttemptCount < MAX_ZERO_STATE_PROFILE_ATTEMPTS) {
+            if (snapshot.hasExplicitProfileButton) {
+                return GeminiAccountSwitchEntryAction.ClickExplicitProfileButton
+            }
+            if (snapshot.hasZeroStateToolbarProfile) {
+                return GeminiAccountSwitchEntryAction.TapZeroStateToolbarProfile
+            }
+        }
+
+        // 1순위 (신규 UI 대화방): 상단 툴바 '새 채팅' 클릭으로 첫 화면 이동 후 프로필 탭
+        if (snapshot.hasToolbarNewChat &&
+            state.toolbarNewChatAttemptCount < MAX_TOOLBAR_NEW_CHAT_ATTEMPTS &&
+            !state.sidebarOpenedForLegacyFallback
+        ) {
+            return GeminiAccountSwitchEntryAction.ClickToolbarNewChat
+        }
+
+        // 신규 UI 렌더링 지연 시 성급히 구형 UI 사이드바로 넘어가지 않도록 짧은 유예(약 500ms) 부여
+        if (!state.sidebarHasNoProfileCard &&
+            !state.sidebarOpenedForLegacyFallback &&
+            state.newUiObservationElapsedMs < NEW_UI_FALLBACK_GRACE_MS
+        ) {
+            return GeminiAccountSwitchEntryAction.WaitForNewUiRender
+        }
+
+        // 2순위 (구형 UI Fallback): 사이드바를 열어 하단 고정 프로필 카드 탐색
+        if (!state.sidebarHasNoProfileCard) {
+            if (snapshot.hasOpenSidebarButton) {
+                return GeminiAccountSwitchEntryAction.ClickOpenSidebar
+            }
+            if (snapshot.hasToolbarSidebarTapPoint) {
+                return GeminiAccountSwitchEntryAction.TapToolbarSidebar
+            }
+        }
+
+        // 최후 안전망: 툴바 우측 영역 좌표 Fallback
+        if (snapshot.hasFallbackToolbarProfile) {
+            return GeminiAccountSwitchEntryAction.TapFallbackToolbarProfile
+        }
+
+        return GeminiAccountSwitchEntryAction.Wait("Gemini 프로필 메뉴 또는 사이드바를 찾지 못했습니다.")
+    }
+}
+
 internal class GeminiAccountSwitchAutomation(
     private val targetEmail: String,
     private val targetAlias: String,
@@ -247,6 +436,12 @@ internal class GeminiAccountSwitchAutomation(
     private var lastProfileTapAtMillis = 0L
     private var lastExpandTapAtMillis = 0L
     private var profileTapAttemptCount = 0
+    private var sidebarHasNoProfileCard = false
+    private var sidebarOpenedForLegacyFallback = false
+    private var directToolbarProfileAttemptCount = 0
+    private var toolbarNewChatAttemptCount = 0
+    private var sidebarChatFabAttemptCount = 0
+    private var newUiObservationStartedAtMillis = 0L
     private var expandAttemptCount = 0
     private var scrollCount = 0
     private var returnBackCount = 0
@@ -279,6 +474,12 @@ internal class GeminiAccountSwitchAutomation(
         phaseStartedAtMillis = SystemClock.uptimeMillis()
         if (nextPhase == Phase.OPEN_PROFILE_MENU) {
             profileTapAttemptCount = 0
+            sidebarHasNoProfileCard = false
+            sidebarOpenedForLegacyFallback = false
+            directToolbarProfileAttemptCount = 0
+            toolbarNewChatAttemptCount = 0
+            sidebarChatFabAttemptCount = 0
+            newUiObservationStartedAtMillis = 0L
         }
         if (nextPhase == Phase.CHECK_OR_EXPAND_ACCOUNTS) {
             expandAttemptCount = 0
@@ -306,157 +507,255 @@ internal class GeminiAccountSwitchAutomation(
             }
 
             Phase.OPEN_PROFILE_MENU -> {
-                if (isBentoMenuVisible(allNodes())) {
-                    enter(Phase.CHECK_OR_EXPAND_ACCOUNTS)
-                    return
+                val nodeList = allNodes().toList()
+                val nodes = nodeList.asSequence()
+
+                val isBentoVisible = isBentoMenuVisible(nodes)
+                val isSidebarOpen = if (!isBentoVisible) isSidebarCurrentlyOpen(nodes) else false
+                val sidebarChatFab = if (isSidebarOpen) findSidebarChatFabNode(nodes) else null
+                val sidebarProfileNode = if (isSidebarOpen && sidebarChatFab == null) findSidebarProfileNode(nodes) else null
+                val explicitProfileNode = if (!isBentoVisible && (!isSidebarOpen || sidebarHasNoProfileCard)) {
+                    findExplicitProfileButtonNode(nodes)
+                } else {
+                    null
+                }
+                val zeroStateTap = if (!isBentoVisible && (!isSidebarOpen || sidebarHasNoProfileCard) && explicitProfileNode == null) {
+                    findZeroStateToolbarProfileTapPoint(nodes)
+                } else {
+                    null
+                }
+                val toolbarNewChatNode = if (!isBentoVisible && !isSidebarOpen && explicitProfileNode == null && zeroStateTap == null) {
+                    findToolbarNewChatNode(nodes)
+                } else {
+                    null
+                }
+                val openSidebarNode = if (!isBentoVisible && !isSidebarOpen && !sidebarHasNoProfileCard) {
+                    findOpenSidebarNode(nodes)
+                } else {
+                    null
+                }
+                val toolbarSidebarTapPoint = if (!isBentoVisible && !isSidebarOpen && !sidebarHasNoProfileCard && openSidebarNode == null) {
+                    findToolbarSidebarTapPoint(nodes)
+                } else {
+                    null
+                }
+                val fallbackToolbarProfileTapPoint = if (!isBentoVisible && !isSidebarOpen &&
+                    explicitProfileNode == null && zeroStateTap == null && toolbarNewChatNode == null
+                ) {
+                    findToolbarProfileTapPoint(nodes)
+                } else {
+                    null
                 }
 
-                // 1순위: 사이드바가 이미 열려 있는 상태라면 사이드바 하단 프로필 카드 클릭
-                val sidebarProfileNode = findSidebarProfileNode(allNodes())
-                if (sidebarProfileNode != null) {
-                    val now = SystemClock.uptimeMillis()
-                    if (now - lastProfileTapAtMillis >= PROFILE_TAP_COOLDOWN_MS) {
-                        lastProfileTapAtMillis = now
-                        val currentAttempt = profileTapAttemptCount
-                        profileTapAttemptCount += 1
+                val now = SystemClock.uptimeMillis()
+                if (newUiObservationStartedAtMillis == 0L) {
+                    newUiObservationStartedAtMillis = now
+                }
+                val elapsedObservationMs = now - newUiObservationStartedAtMillis
 
-                        val clicked = if (currentAttempt == 0) {
-                            AccessibilityNodeTraversal.clickNodeOrParent(
-                                sidebarProfileNode,
+                val action = GeminiAccountSwitchEntryPlanner.decide(
+                    snapshot = GeminiAccountSwitchScreenSnapshot(
+                        isBentoMenuVisible = isBentoVisible,
+                        isSidebarOpen = isSidebarOpen,
+                        hasSidebarChatFab = sidebarChatFab != null,
+                        hasSidebarProfileCard = sidebarProfileNode != null,
+                        hasExplicitProfileButton = explicitProfileNode != null,
+                        hasZeroStateToolbarProfile = zeroStateTap != null,
+                        hasToolbarNewChat = toolbarNewChatNode != null,
+                        hasOpenSidebarButton = openSidebarNode != null,
+                        hasToolbarSidebarTapPoint = toolbarSidebarTapPoint != null,
+                        hasFallbackToolbarProfile = fallbackToolbarProfileTapPoint != null
+                    ),
+                    state = GeminiAccountSwitchEntryState(
+                        sidebarHasNoProfileCard = sidebarHasNoProfileCard,
+                        sidebarOpenedForLegacyFallback = sidebarOpenedForLegacyFallback,
+                        directProfileAttemptCount = directToolbarProfileAttemptCount,
+                        toolbarNewChatAttemptCount = toolbarNewChatAttemptCount,
+                        sidebarChatFabAttemptCount = sidebarChatFabAttemptCount,
+                        newUiObservationElapsedMs = elapsedObservationMs
+                    )
+                )
+
+                when (action) {
+                    GeminiAccountSwitchEntryAction.ProceedToCheckAccounts -> {
+                        enter(Phase.CHECK_OR_EXPAND_ACCOUNTS)
+                    }
+
+                    GeminiAccountSwitchEntryAction.ClickSidebarChatFab -> {
+                        val fabNode = sidebarChatFab ?: return
+                        sidebarHasNoProfileCard = true
+                        if (now - lastSidebarTapAtMillis >= SIDEBAR_TAP_COOLDOWN_MS) {
+                            lastSidebarTapAtMillis = now
+                            sidebarChatFabAttemptCount += 1
+                            newUiObservationStartedAtMillis = 0L
+                            val clicked = AccessibilityNodeTraversal.clickNodeOrParent(
+                                fabNode,
                                 maxDepth = MAX_ANCESTOR_SEARCH_DEPTH
                             )
-                        } else {
-                            false
-                        }
-                        if (!clicked) {
-                            val tapPoint = findSidebarProfileTapPoint(sidebarProfileNode)
-                            if (tapPoint != null) {
-                                tapCoordinates(tapPoint.first, tapPoint.second) {
-                                    if (active && phase == Phase.OPEN_PROFILE_MENU) {
-                                        handler.postDelayed({ checkPhase() }, POST_TAP_SETTLE_MS)
-                                    }
-                                }
+                            if (clicked) {
+                                postOpenProfileMenuCheck(POST_SIDEBAR_OPEN_SETTLE_MS)
                                 return
                             }
-                        } else {
-                            handler.postDelayed(
-                                {
-                                    if (active && phase == Phase.OPEN_PROFILE_MENU) {
-                                        checkPhase()
-                                    }
-                                },
-                                POST_TAP_SETTLE_MS
-                            )
-                            return
-                        }
-                    }
-                    retryOrFail("사이드바 하단 Google 프로필 메뉴를 열지 못했습니다.") { checkPhase() }
-                    return
-                }
-
-                // 사이드바가 이미 열려 있는 상태에서 하단 프로필 노드가 아직 렌더링 중이거나 찾지 못한 경우,
-                // 하위 Fallback(툴바 탭 등)으로 내려가서 사이드바를 다시 닫아버리는 현상을 원천 차단합니다.
-                if (isSidebarCurrentlyOpen(allNodes())) {
-                    retryOrFail("사이드바 하단 Google 프로필 메뉴를 찾고 있습니다.") { checkPhase() }
-                    return
-                }
-
-                // 2순위: 사이드바가 닫혀 있는 상태라면 좌측 상단 '사이드바 열기' 클릭
-                val openSidebarNode = findOpenSidebarNode(allNodes())
-                if (openSidebarNode != null) {
-                    val now = SystemClock.uptimeMillis()
-                    if (now - lastSidebarTapAtMillis >= SIDEBAR_TAP_COOLDOWN_MS) {
-                        lastSidebarTapAtMillis = now
-                        val clicked = AccessibilityNodeTraversal.clickNodeOrParent(
-                            openSidebarNode,
-                            maxDepth = MAX_ANCESTOR_SEARCH_DEPTH
-                        )
-                        if (!clicked) {
-                            val bounds = openSidebarNode.nodeBounds()
+                            val bounds = fabNode.nodeBounds()
                             if (bounds != null) {
                                 tapCoordinates(bounds.centerX.toFloat(), bounds.centerY.toFloat()) {
-                                    if (active && phase == Phase.OPEN_PROFILE_MENU) {
-                                        handler.postDelayed({ checkPhase() }, POST_SIDEBAR_OPEN_SETTLE_MS)
-                                    }
+                                    postOpenProfileMenuCheck(POST_SIDEBAR_OPEN_SETTLE_MS)
                                 }
                                 return
                             }
-                        } else {
-                            handler.postDelayed(
-                                {
-                                    if (active && phase == Phase.OPEN_PROFILE_MENU) {
-                                        checkPhase()
-                                    }
-                                },
-                                POST_SIDEBAR_OPEN_SETTLE_MS
-                            )
-                            return
                         }
+                        retryOrFail("사이드바 '채팅' 버튼 전환을 대기하고 있습니다.") { checkPhase() }
                     }
-                    retryOrFail("사이드바 열기 반응을 대기하고 있습니다.") { checkPhase() }
-                    return
-                }
 
-                // 3순위 (Fallback): 툴바 좌측 상단 햄버거 영역 좌표 탭
-                val toolbarSidebarTapPoint = findToolbarSidebarTapPoint(allNodes())
-                if (toolbarSidebarTapPoint != null) {
-                    val now = SystemClock.uptimeMillis()
-                    if (now - lastSidebarTapAtMillis >= SIDEBAR_TAP_COOLDOWN_MS) {
-                        lastSidebarTapAtMillis = now
-                        tapCoordinates(toolbarSidebarTapPoint.first, toolbarSidebarTapPoint.second) {
-                            if (active && phase == Phase.OPEN_PROFILE_MENU) {
-                                handler.postDelayed({ checkPhase() }, POST_SIDEBAR_OPEN_SETTLE_MS)
+                    GeminiAccountSwitchEntryAction.ClickSidebarProfileCard -> {
+                        val profileNode = sidebarProfileNode ?: return
+                        if (now - lastProfileTapAtMillis >= PROFILE_TAP_COOLDOWN_MS) {
+                            lastProfileTapAtMillis = now
+                            val currentAttempt = profileTapAttemptCount
+                            profileTapAttemptCount += 1
+
+                            val clicked = if (currentAttempt == 0) {
+                                AccessibilityNodeTraversal.clickNodeOrParent(
+                                    profileNode,
+                                    maxDepth = MAX_ANCESTOR_SEARCH_DEPTH
+                                )
+                            } else {
+                                false
+                            }
+                            if (clicked) {
+                                postOpenProfileMenuCheck(POST_TAP_SETTLE_MS)
+                                return
+                            }
+                            val tapPoint = findSidebarProfileTapPoint(profileNode)
+                            if (tapPoint != null) {
+                                tapCoordinates(tapPoint.first, tapPoint.second) {
+                                    postOpenProfileMenuCheck(POST_TAP_SETTLE_MS)
+                                }
+                                return
                             }
                         }
-                        return
+                        retryOrFail("사이드바 하단 Google 프로필 메뉴를 열지 못했습니다.") { checkPhase() }
                     }
-                    retryOrFail("사이드바 열기 좌표 터치 후 대기 중입니다.") { checkPhase() }
-                    return
-                }
 
-                // 4순위 (Fallback): 새 채팅 홈 화면 등에서 우측 상단 프로필 버튼이 직접 노출된 경우
-                val explicitProfileNode = findExplicitProfileButtonNode(allNodes())
-                if (explicitProfileNode != null) {
-                    val now = SystemClock.uptimeMillis()
-                    if (now - lastProfileTapAtMillis >= PROFILE_TAP_COOLDOWN_MS) {
-                        lastProfileTapAtMillis = now
-                        val clicked = AccessibilityNodeTraversal.clickNodeOrParent(
-                            explicitProfileNode,
-                            maxDepth = MAX_ANCESTOR_SEARCH_DEPTH
-                        )
-                        if (clicked) {
-                            handler.postDelayed(
-                                {
-                                    if (active && phase == Phase.OPEN_PROFILE_MENU) {
-                                        checkPhase()
-                                    }
-                                },
-                                POST_TAP_SETTLE_MS
+                    GeminiAccountSwitchEntryAction.ClickExplicitProfileButton -> {
+                        val profileNode = explicitProfileNode ?: return
+                        if (now - lastProfileTapAtMillis >= PROFILE_TAP_COOLDOWN_MS) {
+                            lastProfileTapAtMillis = now
+                            directToolbarProfileAttemptCount += 1
+                            val clicked = AccessibilityNodeTraversal.clickNodeOrParent(
+                                profileNode,
+                                maxDepth = MAX_ANCESTOR_SEARCH_DEPTH
                             )
-                            return
-                        }
-                    }
-                    retryOrFail("Google 프로필 메뉴를 열지 못했습니다.") { checkPhase() }
-                    return
-                }
-
-                val tapPoint = findToolbarProfileTapPoint(allNodes())
-                if (tapPoint != null) {
-                    val now = SystemClock.uptimeMillis()
-                    if (now - lastProfileTapAtMillis >= PROFILE_TAP_COOLDOWN_MS) {
-                        lastProfileTapAtMillis = now
-                        tapCoordinates(tapPoint.first, tapPoint.second) {
-                            if (active && phase == Phase.OPEN_PROFILE_MENU) {
-                                handler.postDelayed({ checkPhase() }, POST_TAP_SETTLE_MS)
+                            if (clicked) {
+                                postOpenProfileMenuCheck(POST_TAP_SETTLE_MS)
+                                return
+                            }
+                            val bounds = profileNode.nodeBounds()
+                            if (bounds != null) {
+                                tapCoordinates(bounds.centerX.toFloat(), bounds.centerY.toFloat()) {
+                                    postOpenProfileMenuCheck(POST_TAP_SETTLE_MS)
+                                }
+                                return
                             }
                         }
-                        return
+                        retryOrFail("Google 프로필 메뉴를 열지 못했습니다.") { checkPhase() }
                     }
-                    retryOrFail("Google 프로필 메뉴가 열리지 않았습니다.") { checkPhase() }
-                    return
-                }
 
-                retryOrFail("Gemini 프로필 메뉴 또는 사이드바를 찾지 못했습니다.") { checkPhase() }
+                    GeminiAccountSwitchEntryAction.TapZeroStateToolbarProfile -> {
+                        val tapPoint = zeroStateTap ?: return
+                        if (now - lastProfileTapAtMillis >= PROFILE_TAP_COOLDOWN_MS) {
+                            lastProfileTapAtMillis = now
+                            directToolbarProfileAttemptCount += 1
+                            tapCoordinates(tapPoint.first, tapPoint.second) {
+                                postOpenProfileMenuCheck(POST_TAP_SETTLE_MS)
+                            }
+                            return
+                        }
+                        retryOrFail("Google 프로필 메뉴를 열지 못했습니다.") { checkPhase() }
+                    }
+
+                    GeminiAccountSwitchEntryAction.ClickToolbarNewChat -> {
+                        val newChatNode = toolbarNewChatNode ?: return
+                        if (now - lastSidebarTapAtMillis >= SIDEBAR_TAP_COOLDOWN_MS) {
+                            lastSidebarTapAtMillis = now
+                            toolbarNewChatAttemptCount += 1
+                            newUiObservationStartedAtMillis = 0L
+                            val clicked = AccessibilityNodeTraversal.clickNodeOrParent(
+                                newChatNode,
+                                maxDepth = MAX_ANCESTOR_SEARCH_DEPTH
+                            )
+                            if (clicked) {
+                                postOpenProfileMenuCheck(POST_SIDEBAR_OPEN_SETTLE_MS)
+                                return
+                            }
+                            val bounds = newChatNode.nodeBounds()
+                            if (bounds != null) {
+                                tapCoordinates(bounds.centerX.toFloat(), bounds.centerY.toFloat()) {
+                                    postOpenProfileMenuCheck(POST_SIDEBAR_OPEN_SETTLE_MS)
+                                }
+                                return
+                            }
+                        }
+                        retryOrFail("새 채팅 화면으로 전환 대기 중입니다.") { checkPhase() }
+                    }
+
+                    GeminiAccountSwitchEntryAction.WaitForNewUiRender -> {
+                        retryOrFail("신규 UI 프로필 버튼 확인 중입니다.") { checkPhase() }
+                    }
+
+                    GeminiAccountSwitchEntryAction.ClickOpenSidebar -> {
+                        val openNode = openSidebarNode ?: return
+                        if (now - lastSidebarTapAtMillis >= SIDEBAR_TAP_COOLDOWN_MS) {
+                            lastSidebarTapAtMillis = now
+                            sidebarOpenedForLegacyFallback = true
+                            val clicked = AccessibilityNodeTraversal.clickNodeOrParent(
+                                openNode,
+                                maxDepth = MAX_ANCESTOR_SEARCH_DEPTH
+                            )
+                            if (clicked) {
+                                postOpenProfileMenuCheck(POST_SIDEBAR_OPEN_SETTLE_MS)
+                                return
+                            }
+                            val bounds = openNode.nodeBounds()
+                            if (bounds != null) {
+                                tapCoordinates(bounds.centerX.toFloat(), bounds.centerY.toFloat()) {
+                                    postOpenProfileMenuCheck(POST_SIDEBAR_OPEN_SETTLE_MS)
+                                }
+                                return
+                            }
+                        }
+                        retryOrFail("사이드바 열기 반응을 대기하고 있습니다.") { checkPhase() }
+                    }
+
+                    GeminiAccountSwitchEntryAction.TapToolbarSidebar -> {
+                        val tapPoint = toolbarSidebarTapPoint ?: return
+                        if (now - lastSidebarTapAtMillis >= SIDEBAR_TAP_COOLDOWN_MS) {
+                            lastSidebarTapAtMillis = now
+                            sidebarOpenedForLegacyFallback = true
+                            tapCoordinates(tapPoint.first, tapPoint.second) {
+                                postOpenProfileMenuCheck(POST_SIDEBAR_OPEN_SETTLE_MS)
+                            }
+                            return
+                        }
+                        retryOrFail("사이드바 열기 좌표 터치 후 대기 중입니다.") { checkPhase() }
+                    }
+
+                    GeminiAccountSwitchEntryAction.TapFallbackToolbarProfile -> {
+                        val tapPoint = fallbackToolbarProfileTapPoint ?: return
+                        if (now - lastProfileTapAtMillis >= PROFILE_TAP_COOLDOWN_MS) {
+                            lastProfileTapAtMillis = now
+                            tapCoordinates(tapPoint.first, tapPoint.second) {
+                                postOpenProfileMenuCheck(POST_TAP_SETTLE_MS)
+                            }
+                            return
+                        }
+                        retryOrFail("Google 프로필 메뉴가 열리지 않았습니다.") { checkPhase() }
+                    }
+
+                    is GeminiAccountSwitchEntryAction.Wait -> {
+                        retryOrFail(action.message) { checkPhase() }
+                    }
+                }
             }
 
             Phase.CHECK_OR_EXPAND_ACCOUNTS -> {
@@ -751,11 +1050,173 @@ internal class GeminiAccountSwitchAutomation(
         return descMatch
     }
 
+    private fun findZeroStateToolbarProfileTapPoint(nodes: Sequence<AccessibilityNodeInfo>): Pair<Float, Float>? {
+        val toolbarNode = nodes.firstOrNull { node ->
+            node.viewIdResourceName != null && labels.toolbarViewIds.contains(node.viewIdResourceName)
+        } ?: return null
+        val toolbarBounds = toolbarNode.nodeBounds() ?: return null
+        return findZeroStateToolbarProfileTapPointFromToolbar(toolbarNode, toolbarBounds)
+    }
+
+    private fun findZeroStateToolbarProfileTapPointFromToolbar(
+        toolbarNode: AccessibilityNodeInfo,
+        toolbarBounds: NodeBounds
+    ): Pair<Float, Float>? {
+        val tempChatNode = AccessibilityNodeTraversal.lazyTraverse(toolbarNode, ::isGeminiPackage).firstOrNull { node ->
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val text = node.text?.toString()?.trim().orEmpty()
+            labels.tempChatCandidates.any { candidate ->
+                desc.equals(candidate, ignoreCase = true) || text.equals(candidate, ignoreCase = true)
+            }
+        } ?: return null
+
+        val tempChatClickable = AccessibilityNodeTraversal.findClickableNodeOrParent(
+            tempChatNode,
+            MAX_ANCESTOR_SEARCH_DEPTH
+        ) ?: tempChatNode
+        val tempChatBounds = tempChatClickable.nodeBounds() ?: return null
+        val toolbarWidth = toolbarBounds.right - toolbarBounds.left
+
+        var current: AccessibilityNodeInfo? = tempChatClickable.parent
+        var depth = 0
+        var rightGroupContainer: AccessibilityNodeInfo? = null
+        var rightGroupBounds: NodeBounds? = null
+        while (current != null && depth < 3) {
+            val bounds = current.nodeBounds()
+            if (bounds != null) {
+                val width = bounds.right - bounds.left
+                if (width < (toolbarWidth * 2) / 3 && bounds.right > tempChatBounds.right + MIN_PROFILE_BUTTON_WIDTH_PX) {
+                    rightGroupContainer = current
+                    rightGroupBounds = bounds
+                    break
+                }
+            }
+            current = current.parent
+            depth++
+        }
+
+        if (rightGroupContainer == null || rightGroupBounds == null) return null
+
+        val siblingClickableBounds = AccessibilityNodeTraversal.lazyTraverse(rightGroupContainer, ::isGeminiPackage)
+            .filter { it !== tempChatClickable && it.isClickable }
+            .mapNotNull { it.nodeBounds() }
+            .toList()
+
+        return GeminiToolbarProfileTapCalculator.calculateZeroStateProfileTapPoint(
+            toolbarBounds = toolbarBounds,
+            tempChatClickableBounds = tempChatBounds,
+            rightGroupContainerBounds = rightGroupBounds,
+            siblingClickableBoundsInGroup = siblingClickableBounds
+        )
+    }
+
+    private fun findToolbarNewChatNode(nodes: Sequence<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        val toolbarNode = nodes.firstOrNull { node ->
+            node.viewIdResourceName != null && labels.toolbarViewIds.contains(node.viewIdResourceName)
+        } ?: return null
+
+        return AccessibilityNodeTraversal.lazyTraverse(toolbarNode, ::isGeminiPackage).firstOrNull { node ->
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val text = node.text?.toString()?.trim().orEmpty()
+            labels.newChatCandidates.any { candidate ->
+                desc.equals(candidate, ignoreCase = true) || text.equals(candidate, ignoreCase = true)
+            }
+        }
+    }
+
+    private fun postOpenProfileMenuCheck(delayMillis: Long) {
+        handler.postDelayed(
+            {
+                if (active && phase == Phase.OPEN_PROFILE_MENU) {
+                    checkPhase()
+                }
+            },
+            delayMillis
+        )
+    }
+
+    private fun isInsideChatModeToggle(node: AccessibilityNodeInfo): Boolean {
+        var current: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (current != null && depth < MAX_CHAT_MODE_TOGGLE_ANCESTOR_DEPTH) {
+            val viewId = current.viewIdResourceName?.trim().orEmpty()
+            if (viewId.isNotEmpty() && labels.chatModeToggleIds.any { it.equals(viewId, ignoreCase = true) }) {
+                return true
+            }
+            current = current.parent
+            depth++
+        }
+        return false
+    }
+
+    private fun findSidebarChatFabNode(nodes: Sequence<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        val nodeList = nodes.toList()
+        if (!isSidebarCurrentlyOpen(nodeList.asSequence())) return null
+
+        val drawerNode = nodeList.firstOrNull { node ->
+            val viewId = node.viewIdResourceName?.trim().orEmpty()
+            viewId.isNotEmpty() && labels.sidebarDrawerContainerIds.any { it.equals(viewId, ignoreCase = true) }
+        }
+        val searchNodes: Sequence<AccessibilityNodeInfo> = if (drawerNode != null) {
+            AccessibilityNodeTraversal.lazyTraverseReverse(drawerNode, ::isGeminiPackage)
+        } else {
+            nodeList.asSequence()
+        }
+        val drawerBounds = drawerNode?.nodeBounds()
+        val drawerBottomHalfTop = drawerBounds?.let { it.top + (it.bottom - it.top) / 2 }
+
+        var bestCandidate: AccessibilityNodeInfo? = null
+        var bestBottom = Int.MIN_VALUE
+
+        for (node in searchNodes) {
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val labelMatched = labels.sidebarChatFabCandidates.any { candidate ->
+                text.equals(candidate, ignoreCase = true) || desc.equals(candidate, ignoreCase = true)
+            }
+            if (!labelMatched || isInsideChatModeToggle(node)) continue
+
+            val clickable = AccessibilityNodeTraversal.findClickableNodeOrParent(node, MAX_ANCESTOR_SEARCH_DEPTH)
+                ?: continue
+            if (!clickable.isClickable || clickable.isCheckable) continue
+
+            val viewId = clickable.viewIdResourceName?.trim().orEmpty()
+            if (viewId.isNotEmpty() && labels.sidebarThreadItemIds.any {
+                    viewId.equals(it, ignoreCase = true) || viewId.endsWith("/$it", ignoreCase = true)
+                }
+            ) {
+                continue
+            }
+
+            val bounds = clickable.nodeBounds()
+            if (drawerBottomHalfTop != null && bounds != null && bounds.top < drawerBottomHalfTop) {
+                continue
+            }
+
+            val bottom = bounds?.bottom ?: 0
+            if (bottom > bestBottom) {
+                bestBottom = bottom
+                bestCandidate = clickable
+            }
+        }
+        return bestCandidate
+    }
+
     private fun findToolbarProfileTapPoint(nodes: Sequence<AccessibilityNodeInfo>): Pair<Float, Float>? {
         val toolbarNode = nodes.firstOrNull { node ->
             node.viewIdResourceName != null && labels.toolbarViewIds.contains(node.viewIdResourceName)
         } ?: return null
         val toolbarBounds = toolbarNode.nodeBounds() ?: return null
+
+        // 대화방 상단에 '옵션 더보기'가 존재하면 프로필 아바타가 없는 화면이므로 오클릭 방지를 위해 즉시 null 반환
+        val hasMoreOptions = AccessibilityNodeTraversal.lazyTraverse(toolbarNode, ::isGeminiPackage).any { node ->
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val text = node.text?.toString()?.trim().orEmpty()
+            labels.moreOptionsCandidates.any { candidate ->
+                desc.equals(candidate, ignoreCase = true) || text.equals(candidate, ignoreCase = true)
+            }
+        }
+        if (hasMoreOptions) return null
 
         // 1순위: 툴바 내부의 '새 채팅' 버튼과 그 우측 그룹 컨테이너를 이용해 프로필 아바타 중심 좌표 산출
         val newChatNode = AccessibilityNodeTraversal.lazyTraverse(toolbarNode).firstOrNull { node ->
@@ -767,13 +1228,22 @@ internal class GeminiAccountSwitchAutomation(
         }
         val newChatBounds = newChatNode?.nodeBounds()
         val parentBounds = newChatNode?.parent?.nodeBounds()
+        val hasSiblingOnRight = newChatNode?.parent?.let { parent ->
+            newChatBounds != null && AccessibilityNodeTraversal.lazyTraverse(parent, ::isGeminiPackage).any { sibling ->
+                sibling !== newChatNode && sibling.isClickable &&
+                    (sibling.nodeBounds()?.left ?: Int.MIN_VALUE) >= newChatBounds.right - 8
+            }
+        } == true
         if (newChatBounds != null && parentBounds != null &&
+            !hasSiblingOnRight &&
             parentBounds.right > newChatBounds.right + MIN_PROFILE_BUTTON_WIDTH_PX
         ) {
             val tapX = (newChatBounds.right + parentBounds.right) / 2f
             val tapY = ((newChatBounds.top + newChatBounds.bottom) / 2f)
             return tapX to tapY
         }
+
+        findZeroStateToolbarProfileTapPointFromToolbar(toolbarNode, toolbarBounds)?.let { return it }
 
         // 2순위: 툴바 내부 우측 끝 액션 컨테이너의 오른쪽 정사각형 영역 중심 좌표 산출
         val rightContainerBounds = AccessibilityNodeTraversal.lazyTraverse(toolbarNode)
@@ -1140,6 +1610,7 @@ internal class GeminiAccountSwitchAutomation(
 
     private companion object {
         const val MAX_ANCESTOR_SEARCH_DEPTH = 5
+        const val MAX_CHAT_MODE_TOGGLE_ANCESTOR_DEPTH = 6
         const val MAX_ACCOUNT_LIST_SCROLLS = 4
         const val MAX_RETURN_BACKS = 2
         const val MIN_PROFILE_BUTTON_WIDTH_PX = 40

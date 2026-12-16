@@ -2,6 +2,7 @@
 package com.example.gemgemgen.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -93,6 +94,7 @@ internal fun MainTabbedScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(AppTheme.colors.canvas)
             .imePadding()
             .navigationBarsPadding()
     ) {

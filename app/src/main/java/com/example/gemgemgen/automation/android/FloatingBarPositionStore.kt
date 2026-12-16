@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.gemgemgen.core.android.defaultPreferencesCorruptionHandler
 import com.example.gemgemgen.core.android.safeData
 import kotlin.math.max
 import kotlin.math.min
@@ -48,7 +49,8 @@ internal class DefaultFloatingBarMetricsProvider(
 }
 
 private val Context.floatingBarDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = FloatingBarPositionStore.DATASTORE_NAME
+    name = FloatingBarPositionStore.DATASTORE_NAME,
+    corruptionHandler = defaultPreferencesCorruptionHandler()
 )
 
 internal class FloatingBarPositionStore(

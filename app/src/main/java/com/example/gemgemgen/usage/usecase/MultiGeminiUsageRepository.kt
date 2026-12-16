@@ -1,4 +1,4 @@
-// 역할: 다중 제미나이 계정(5개 이상, 메인/서브 그룹 분리)의 CRUD, 메인만 사용 모드 및 대표 자동 위임, 이메일/세션 교차 오염 방지, 비차단 인메모리 즉시 반응 및 비동기 DataStore 영속화 기반 계정 그룹 이동·수동 소진/복구·당분간 사용 금지, DataStore Warm Start 캐시 즉시 방출, 원격 대표 계정 동기화 및 스마트 새로고침을 조율하는 저장소입니다.
+// 역할: 다중 제미나이 계정(5개 이상, 메인/서브 그룹 분리)의 CRUD, 메인/서브 그룹 전용 사용 모드 및 대표 자동 위임, 이메일/세션 교차 오염 방지, 비차단 인메모리 즉시 반응 및 비동기 DataStore 영속화 기반 계정 그룹 이동·수동 소진/복구·당분간 사용 금지, DataStore Warm Start 캐시 즉시 방출, 원격 대표 계정 동기화, 스마트(신선도 기반) 및 강제 새로고침을 조율하는 저장소입니다.
 package com.example.gemgemgen.usage.usecase
 
 import com.example.gemgemgen.core.AppDispatchers
@@ -52,7 +52,7 @@ data class PersistedMultiGeminiUsageSnapshot(
     val profiles: List<GeminiAccountProfile> = emptyList(),
     val cachedUsageByAccountId: Map<String, GeminiUsageState.Success> = emptyMap(),
     val selectedAccountId: String? = null,
-    val isMainOnlyMode: Boolean = false
+    val exclusiveAccountGroup: GeminiAccountGroup? = null
 )
 
 /**
@@ -69,7 +69,7 @@ interface MultiGeminiUsageLocalDataSource {
     suspend fun saveAccountSuccess(accountId: String, state: GeminiUsageState.Success)
     suspend fun removeAccountData(accountId: String)
     suspend fun saveSelectedAccountId(accountId: String?)
-    suspend fun saveMainOnlyMode(isMainOnlyMode: Boolean) {}
+    suspend fun saveExclusiveAccountGroup(group: GeminiAccountGroup?) {}
 }
 
 /**
@@ -138,7 +138,7 @@ class MultiGeminiUsageRepository(
                     selectedAccountId = resolvedSelectedId,
                     isRefreshingAll = false,
                     isInitialized = true,
-                    isMainOnlyMode = snapshot.isMainOnlyMode
+                    exclusiveAccountGroup = snapshot.exclusiveAccountGroup
                 )
             }
 
@@ -527,28 +527,29 @@ class MultiGeminiUsageRepository(
     }
 
     /**
-     * '메인만 사용' 모드를 설정하고, 필요 시 대표 계정을 메인 계정으로 자동 교체하며 DataStore에 비동기 영속화합니다.
+     * '메인만 사용' / '서브만 사용' 전용 그룹 모드를 설정하고, 필요 시 대표 계정을 해당 그룹 계정으로 자동 교체하며 DataStore에 영속화합니다.
+     * [group]이 null이면 전용 제한을 해제합니다.
      */
-    suspend fun setMainOnlyMode(enabled: Boolean) {
+    suspend fun setExclusiveAccountGroup(group: GeminiAccountGroup?) {
         val (toPersistSelectedId, shouldSave) = mutationMutex.withLock {
             val current = _state.value
-            if (current.isMainOnlyMode == enabled) return@withLock null to false
+            if (current.exclusiveAccountGroup == group) return@withLock null to false
 
             var nextSelectedId = current.selectedAccountId
-            if (enabled) {
+            if (group != null) {
                 val currentRep = current.representativeAccount
-                if (currentRep == null || currentRep.profile.group != GeminiAccountGroup.MAIN) {
+                if (currentRep == null || currentRep.profile.group != group) {
                     val now = nowProvider()
-                    val mainAvailable = current.availableAccountsSorted(GeminiAccountGroup.MAIN, now)
-                    nextSelectedId = mainAvailable.firstOrNull()?.profile?.id
-                        ?: current.mainAccounts.firstOrNull()?.profile?.id
+                    val groupAvailable = current.availableAccountsSorted(group, now)
+                    nextSelectedId = groupAvailable.firstOrNull()?.profile?.id
+                        ?: current.accountsForGroup(group).firstOrNull()?.profile?.id
                         ?: nextSelectedId
                 }
             }
 
             _state.update {
                 it.copy(
-                    isMainOnlyMode = enabled,
+                    exclusiveAccountGroup = group,
                     selectedAccountId = nextSelectedId
                 )
             }
@@ -556,7 +557,7 @@ class MultiGeminiUsageRepository(
         }
 
         if (shouldSave) {
-            runCatching { localDataSource.saveMainOnlyMode(enabled) }
+            runCatching { localDataSource.saveExclusiveAccountGroup(group) }
             if (toPersistSelectedId != null) {
                 runCatching { localDataSource.saveSelectedAccountId(toPersistSelectedId) }
             }
@@ -564,11 +565,11 @@ class MultiGeminiUsageRepository(
     }
 
     /**
-     * 비동기 코루틴 스코프에서 '메인만 사용' 모드 변경을 트리거합니다.
+     * 비동기 코루틴 스코프에서 그룹 전용 사용 모드 변경을 트리거합니다.
      */
-    fun triggerSetMainOnlyMode(enabled: Boolean) {
+    fun triggerSetExclusiveAccountGroup(group: GeminiAccountGroup?) {
         scope.launch {
-            setMainOnlyMode(enabled)
+            setExclusiveAccountGroup(group)
         }
     }
 
@@ -733,6 +734,120 @@ class MultiGeminiUsageRepository(
     }
 
     /**
+     * 특정 계정이 만료되었거나 [maxAgeMillis] 이상 오래된 경우에만 새로고침합니다.
+     */
+    suspend fun refreshAccountIfStale(
+        accountId: String,
+        maxAgeMillis: Long
+    ): GeminiUsageState? {
+        val entry = _state.value.accounts.firstOrNull { it.profile.id == accountId } ?: return null
+        if (!entry.needsBackgroundRefresh(nowProvider(), maxAgeMillis)) {
+            return entry.usageState
+        }
+        return refreshAccount(accountId)
+    }
+
+    fun triggerRefreshAccountIfStale(
+        accountId: String,
+        maxAgeMillis: Long
+    ) {
+        scope.launch {
+            refreshAccountIfStale(accountId = accountId, maxAgeMillis = maxAgeMillis)
+        }
+    }
+
+    /**
+     * 대표 계정이 만료되었거나 [maxAgeMillis] 이상 오래된 경우에만 새로고침합니다.
+     */
+    suspend fun refreshRepresentativeIfStale(
+        maxAgeMillis: Long = DEFAULT_FOREGROUND_STALE_MS
+    ): GeminiUsageState? {
+        val repId = _state.value.representativeAccount?.profile?.id ?: return null
+        return refreshAccountIfStale(accountId = repId, maxAgeMillis = maxAgeMillis)
+    }
+
+    fun triggerRefreshRepresentativeIfStale(
+        maxAgeMillis: Long = DEFAULT_FOREGROUND_STALE_MS
+    ) {
+        scope.launch {
+            refreshRepresentativeIfStale(maxAgeMillis = maxAgeMillis)
+        }
+    }
+
+    /**
+     * 모달 열기·탭 전환 시 대표 계정 및 지정 그룹의 오래되거나 만료된 계정만 선별하여 순차 새로고침합니다.
+     * - 이미 일괄 새로고침이 진행 중이면 중복 대기하지 않고 즉시 반환합니다.
+     * - 새로고침이 필요한 계정이 없으면 상태를 건드리지 않고 즉시 반환합니다.
+     */
+    suspend fun refreshStaleAccounts(
+        group: GeminiAccountGroup?,
+        includeRepresentative: Boolean = true,
+        representativeMaxAgeMillis: Long = DEFAULT_MODAL_REP_STALE_MS,
+        groupAccountMaxAgeMillis: Long = DEFAULT_MODAL_GROUP_STALE_MS
+    ): Map<String, GeminiUsageState> {
+        if (refreshAllMutex.isLocked) return emptyMap()
+        return refreshAllMutex.withLock {
+            val currentState = _state.value
+            val entries = currentState.accounts
+            if (entries.isEmpty()) return@withLock emptyMap()
+
+            val repEntry = if (includeRepresentative) currentState.representativeAccount else null
+            val repId = repEntry?.profile?.id
+            val candidates = buildList {
+                if (repEntry != null) {
+                    add(repEntry.profile.id to representativeMaxAgeMillis)
+                }
+                val targetEntries = if (group != null) {
+                    entries.filter { it.profile.id != repId && it.profile.group == group }
+                } else {
+                    entries.filter { it.profile.id != repId }
+                }
+                targetEntries.forEach { add(it.profile.id to groupAccountMaxAgeMillis) }
+            }
+
+            val initialNow = nowProvider()
+            val staleTargets = candidates.filter { (accountId, maxAge) ->
+                val latest = _state.value.accounts.firstOrNull { it.profile.id == accountId }
+                latest != null && latest.needsBackgroundRefresh(initialNow, maxAge)
+            }
+            if (staleTargets.isEmpty()) return@withLock emptyMap()
+
+            val results = linkedMapOf<String, GeminiUsageState>()
+            try {
+                for ((accountId, maxAge) in staleTargets) {
+                    val latest = _state.value.accounts.firstOrNull { it.profile.id == accountId } ?: continue
+                    if (!latest.needsBackgroundRefresh(nowProvider(), maxAge)) continue
+                    val result = refreshAccountInternal(accountId)
+                    if (result != null) {
+                        results[accountId] = result
+                    }
+                }
+                results
+            } finally {
+                if (!_state.value.isAnyRefreshing) {
+                    runCatching { remoteDataSource.releaseIdleResources() }
+                }
+            }
+        }
+    }
+
+    fun triggerRefreshStaleAccounts(
+        group: GeminiAccountGroup?,
+        includeRepresentative: Boolean = true,
+        representativeMaxAgeMillis: Long = DEFAULT_MODAL_REP_STALE_MS,
+        groupAccountMaxAgeMillis: Long = DEFAULT_MODAL_GROUP_STALE_MS
+    ) {
+        scope.launch {
+            refreshStaleAccounts(
+                group = group,
+                includeRepresentative = includeRepresentative,
+                representativeMaxAgeMillis = representativeMaxAgeMillis,
+                groupAccountMaxAgeMillis = groupAccountMaxAgeMillis
+            )
+        }
+    }
+
+    /**
      * 등록된 계정을 스마트 순서(대표 계정 → 우선 그룹(현재 보고 있는 탭) → 나머지 그룹)로 1개씩 순차 새로고침합니다.
      *
      * @param prioritizedGroup 우선 새로고침할 탭 그룹 (미지정 시 대표 계정이 속한 그룹 우선)
@@ -804,7 +919,7 @@ class MultiGeminiUsageRepository(
 
     fun triggerRefreshAll(
         prioritizedGroup: GeminiAccountGroup? = null,
-        skipFreshWithinMillis: Long = DEFAULT_SMART_SKIP_FRESH_MS
+        skipFreshWithinMillis: Long = 0L
     ) {
         scope.launch {
             refreshAll(
@@ -862,5 +977,13 @@ class MultiGeminiUsageRepository(
     companion object {
         /** 연속 새로고침 시 45초 이내에 이미 정상 조회된 계정은 중복 스크래핑을 생략합니다. */
         const val DEFAULT_SMART_SKIP_FRESH_MS = 45_000L
+        /** 포그라운드 복귀 시 대표 계정 자동 갱신 기준(1분) */
+        const val DEFAULT_FOREGROUND_STALE_MS = 60_000L
+        /** 계정 전환 시 대상 계정 자동 갱신 기준(1분) */
+        const val DEFAULT_ACCOUNT_SWITCH_STALE_MS = 60_000L
+        /** 모달 열기 시 대표 계정 자동 갱신 기준(30초) */
+        const val DEFAULT_MODAL_REP_STALE_MS = 30_000L
+        /** 모달 열기/탭 전환 시 해당 탭 계정 자동 갱신 기준(2분) */
+        const val DEFAULT_MODAL_GROUP_STALE_MS = 120_000L
     }
 }

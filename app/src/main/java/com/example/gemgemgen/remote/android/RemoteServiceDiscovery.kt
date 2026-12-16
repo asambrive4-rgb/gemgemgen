@@ -6,14 +6,16 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import com.example.gemgemgen.remote.protocol.RemoteAutomationProtocol
 import java.net.Inet4Address
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -33,7 +35,10 @@ internal class RemoteServiceDiscovery(
     private var retryJob: Job? = null
     private val callbackLock = Any()
     private val activeCallbacks = LinkedHashMap<String, NsdManager.ServiceInfoCallback>()
-    private var callbackExecutor: ExecutorService? = null
+    // NsdManager는 unregisterServiceInfoCallback 이후에도 ConnectivityThread에서 비동기로
+    // onServiceInfoCallbackUnregistered 등을 이 Executor에 제출하므로, stop 시 shutdown하지 않는다.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val callbackExecutor: Executor = Dispatchers.IO.limitedParallelism(1).asExecutor()
 
     fun start() {
         synchronized(discoveryLock) {
@@ -57,6 +62,11 @@ internal class RemoteServiceDiscovery(
 
     fun stop() {
         stopInternal()
+    }
+
+    fun close() {
+        stopInternal()
+        retryScope.cancel()
     }
 
     private fun stopInternal(): CompletableDeferred<Unit>? {
@@ -88,18 +98,10 @@ internal class RemoteServiceDiscovery(
         callbacksToUnregister.forEach { callback ->
             runCatching { nsdManager.unregisterServiceInfoCallback(callback) }
         }
-        synchronized(callbackLock) {
-            callbackExecutor?.shutdownNow()
-            callbackExecutor = null
-        }
         return deferred
     }
 
     private fun startDiscoveryLocked(myGen: Long, allowRetry: Boolean) {
-        val executor = synchronized(callbackLock) {
-            callbackExecutor?.takeUnless { it.isShutdown }
-                ?: Executors.newSingleThreadExecutor().also { callbackExecutor = it }
-        }
         val created = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) = Unit
 
@@ -156,7 +158,12 @@ internal class RemoteServiceDiscovery(
                     runCatching { nsdManager.unregisterServiceInfoCallback(previousCallback) }
                 }
                 runCatching {
-                    nsdManager.registerServiceInfoCallback(serviceInfo, executor, infoCallback)
+                    nsdManager.registerServiceInfoCallback(serviceInfo, callbackExecutor, infoCallback)
+                }.onSuccess {
+                    if (generation.get() != myGen) {
+                        removeCallback(serviceName, infoCallback)
+                        runCatching { nsdManager.unregisterServiceInfoCallback(infoCallback) }
+                    }
                 }.onFailure {
                     removeCallback(serviceName, infoCallback)
                 }

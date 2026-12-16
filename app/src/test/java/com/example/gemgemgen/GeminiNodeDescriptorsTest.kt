@@ -16,6 +16,15 @@ class GeminiNodeDescriptorsTest {
         assertTrue(inputIds.contains("com.google.android.googlequicksearchbox:id/assistant_robin_chat_input_text"))
         assertTrue(inputIds.contains("com.google.android.googlequicksearchbox:id/assistant_robin_input_collapsed_text_half_sheet"))
         assertEquals(2, inputIds.size)
+
+        assertEquals(
+            "com.google.android.googlequicksearchbox:id/gemini_chat_input_chat_mode_toggle",
+            GeminiNodeDescriptors.Input.CHAT_MODE_TOGGLE
+        )
+        assertEquals(
+            listOf(GeminiNodeDescriptors.Input.CHAT_MODE_TOGGLE),
+            GeminiNodeDescriptors.Input.CHAT_MODE_TOGGLE_IDS
+        )
     }
 
     @Test
@@ -24,6 +33,15 @@ class GeminiNodeDescriptorsTest {
         assertTrue(sendIds.contains("com.google.android.googlequicksearchbox:id/assistant_robin_input_send_button"))
         assertTrue(sendIds.contains("com.google.android.googlequicksearchbox:id/assistant_robin_chat_input_send_button"))
         assertEquals(2, sendIds.size)
+
+        assertEquals(
+            "com.google.android.googlequicksearchbox:id/assistant_robin_input_send_button_compose",
+            GeminiNodeDescriptors.Send.INPUT_SEND_BUTTON_COMPOSE
+        )
+        assertEquals(
+            listOf(GeminiNodeDescriptors.Send.INPUT_SEND_BUTTON_COMPOSE),
+            GeminiNodeDescriptors.Send.DEFAULT_COMPOSE_SEND_CONTAINER_IDS
+        )
     }
 
     @Test

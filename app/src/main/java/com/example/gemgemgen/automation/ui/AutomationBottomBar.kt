@@ -1,4 +1,4 @@
-// 역할: 자동화 화면 하단에 고정되어 시작·중지·원격 실행을 제어하고 송신 모드 원터치 연결·새로고침 알약 또는 최신 실행·유지보수 상태를 단일 행으로 표시하는 무테두리 플로팅 액션 독 UI를 제공합니다.
+// 역할: 자동화 화면 하단에 고정되어 시작·중지·원격 실행과 실행 중 다음 시작 예약 칩을 제어하고 송신 모드 원터치 연결·새로고침 알약 또는 최신 실행·유지보수 상태를 단일 행으로 표시하는 무테두리 플로팅 액션 독 UI를 제공합니다.
 package com.example.gemgemgen.automation.ui
 
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -56,6 +57,9 @@ internal fun AutomationBottomBar(
     isRetryingRemote: Boolean = false,
     onRetryRemoteConnection: () -> Unit = {},
     hasPreStartMemoryCleanup: Boolean = false,
+    isStartScheduled: Boolean = false,
+    hasScheduledStartMemoryCleanup: Boolean = false,
+    onToggleStartSchedule: () -> Unit = {},
     footerStatus: FooterStatusInfo? = null,
     modifier: Modifier = Modifier
 ) {
@@ -112,6 +116,14 @@ internal fun AutomationBottomBar(
                         .weight(1f)
                         .padding(start = 4.dp)
                 )
+                if (isRunning) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    AutomationScheduleStartChip(
+                        isScheduled = isStartScheduled,
+                        hasPreStartMemoryCleanup = hasScheduledStartMemoryCleanup,
+                        onClick = onToggleStartSchedule
+                    )
+                }
             }
         }
     }
@@ -432,6 +444,69 @@ internal fun AutomationRunButton(
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1
+            )
+        }
+    }
+}
+
+private val ScheduledStartPurple = Color(0xFF7C3AED)
+
+@Composable
+internal fun AutomationScheduleStartChip(
+    isScheduled: Boolean,
+    hasPreStartMemoryCleanup: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val containerColor = if (isScheduled) {
+        ScheduledStartPurple
+    } else {
+        AppTheme.colors.insetBed.copy(alpha = 0.65f)
+    }
+    val contentColor = if (isScheduled) {
+        Color.White
+    } else {
+        AppTheme.colors.textSecondary.copy(alpha = 0.62f)
+    }
+    val description = when {
+        isScheduled && hasPreStartMemoryCleanup -> "다음 시작 예약됨, 시작 전 메모리 정리 예정. 탭하여 예약 취소"
+        isScheduled -> "다음 시작 예약됨. 탭하여 예약 취소"
+        hasPreStartMemoryCleanup -> "완료 후 다음 시작 예약, 시작 전 메모리 정리 예정"
+        else -> "완료 후 다음 시작 예약"
+    }
+
+    NeuButton(
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
+        isPrimary = false,
+        elevation = if (isScheduled) 2.dp else 0.dp,
+        containerColor = containerColor,
+        contentColor = contentColor,
+        shape = RoundedCornerShape(12.dp),
+        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
+        modifier = modifier
+            .height(34.dp)
+            .semantics {
+                role = Role.Button
+                contentDescription = description
+            }
+    ) {
+        Text(
+            text = "예약",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (isScheduled) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false
+        )
+        if (hasPreStartMemoryCleanup) {
+            Spacer(modifier = Modifier.width(3.dp))
+            Icon(
+                imageVector = Icons.Default.CleaningServices,
+                contentDescription = null,
+                modifier = Modifier.size(13.dp)
             )
         }
     }

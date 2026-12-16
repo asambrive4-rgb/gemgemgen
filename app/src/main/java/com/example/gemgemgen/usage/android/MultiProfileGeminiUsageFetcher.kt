@@ -1,4 +1,4 @@
-// 역할: 단일 공유 WebView와 조기 스크립트 주입·MutationObserver·CookieVault 세션 격리를 활용하여 다중 계정 제미나이 사용량을 초고속으로 수집하고 로그인 세션을 관리합니다.
+// 역할: 단일 공유 WebView, HTTP 캐시 우회(no-cache), DOM 안정화 대기·MutationObserver·CookieVault 세션 격리 및 로그인 세션 경합 차단을 활용하여 다중 계정 제미나이 사용량을 정확하게 수집·관리합니다.
 package com.example.gemgemgen.usage.android
 
 import android.annotation.SuppressLint
@@ -28,6 +28,8 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -54,6 +56,8 @@ class MultiProfileGeminiUsageFetcher(
     private val sanitizedProfilesInSession = HashSet<String>()
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cookieVault = GeminiAccountCookieVault(appContext)
+    private val activeLoginWebViewIds = HashSet<Int>()
+    private val loginSessionActive = MutableStateFlow(false)
 
     @Volatile
     private var activeCookieProfileName: String? = null
@@ -63,21 +67,41 @@ class MultiProfileGeminiUsageFetcher(
     }
 
     override suspend fun fetchUsage(profile: GeminiAccountProfile): GeminiUsageFetchResult {
-        return sessionMutex.withLock {
-            // DataStore 읽기 + JSON 파싱을 IO에서 먼저 끝내 메모리 캐시에 올려 둡니다.
-            withContext(Dispatchers.IO) {
-                cookieVault.loadCookiesForProfile(profile.webViewProfileName)
-            }
-            withContext(Dispatchers.Main) {
-                val webView = getOrCreateSharedWebView()
-                switchCookieSessionToProfileOnMain(profile.webViewProfileName, webView)
+        while (true) {
+            // 인앱 로그인 WebView가 공유 CookieManager를 사용 중일 때는 백그라운드 조회를 대기하여 세션 경합/오염 방지
+            loginSessionActive.first { !it }
+            val resultOrRetry = sessionMutex.withLock {
+                if (loginSessionActive.value) {
+                    null
+                } else {
+                    // DataStore 읽기 + JSON 파싱을 IO에서 먼저 끝내 메모리 캐시에 올려 둡니다.
+                    withContext(Dispatchers.IO) {
+                        cookieVault.loadCookiesForProfile(profile.webViewProfileName)
+                    }
+                    val (result, rawCookiesForSuccess) = withContext(Dispatchers.Main) {
+                        val webView = getOrCreateSharedWebView()
+                        switchCookieSessionToProfileOnMain(profile.webViewProfileName, webView)
 
-                val result = performWebViewScrapeOnMain(webView)
-                if (result.usageState is GeminiUsageState.Success && !profile.isConflictingDetectedEmail(result.detectedEmail.orEmpty())) {
-                    snapshotActiveCookiesOnMain(profile.webViewProfileName)
+                        val scrapeResult = performWebViewScrapeOnMain(webView)
+                        val capturedRaw = if (
+                            scrapeResult.usageState is GeminiUsageState.Success &&
+                            !profile.isConflictingDetectedEmail(scrapeResult.detectedEmail.orEmpty())
+                        ) {
+                            captureRawCookiesOnMain()
+                        } else {
+                            null
+                        }
+                        scrapeResult to capturedRaw
+                    }
+                    if (rawCookiesForSuccess != null) {
+                        withContext(Dispatchers.IO) {
+                            persistCapturedCookiesOnIo(profile.webViewProfileName, rawCookiesForSuccess)
+                        }
+                    }
+                    result
                 }
-                result
             }
+            if (resultOrRetry != null) return resultOrRetry
         }
     }
 
@@ -132,6 +156,8 @@ class MultiProfileGeminiUsageFetcher(
         clearExistingCookies: Boolean
     ) {
         val prepareAction = {
+            activeLoginWebViewIds.add(System.identityHashCode(webView))
+            loginSessionActive.value = true
             val profileName = profile.webViewProfileName
             val cookieManager = CookieManager.getInstance()
             cookieManager.setAcceptCookie(true)
@@ -140,7 +166,7 @@ class MultiProfileGeminiUsageFetcher(
             webView.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                cacheMode = WebSettings.LOAD_DEFAULT
+                cacheMode = WebSettings.LOAD_NO_CACHE
                 userAgentString = sanitizeWebViewUserAgent(userAgentString)
             }
 
@@ -232,6 +258,10 @@ class MultiProfileGeminiUsageFetcher(
                 webView.clearHistory()
                 (webView.parent as? ViewGroup)?.removeView(webView)
                 webView.destroy()
+            }
+            activeLoginWebViewIds.remove(System.identityHashCode(webView))
+            if (activeLoginWebViewIds.isEmpty()) {
+                loginSessionActive.value = false
             }
             Unit
         }
@@ -419,7 +449,7 @@ class MultiProfileGeminiUsageFetcher(
                 webView.resumeTimers()
             }
             mainHandler.postDelayed(timeoutRunnable, NATIVE_SAFETY_TIMEOUT_MS)
-            webView.loadUrl(GeminiUsageParser.USAGE_URL)
+            webView.loadUrl(GeminiUsageParser.USAGE_URL, NO_CACHE_HEADERS)
         }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -442,7 +472,7 @@ class MultiProfileGeminiUsageFetcher(
                 loadsImagesAutomatically = false
                 blockNetworkImage = true
                 mediaPlaybackRequiresUserGesture = true
-                cacheMode = WebSettings.LOAD_DEFAULT
+                cacheMode = WebSettings.LOAD_NO_CACHE
                 userAgentString = sanitizeWebViewUserAgent(userAgentString)
             }
         }.also { created ->
@@ -502,34 +532,46 @@ class MultiProfileGeminiUsageFetcher(
         }
     }
 
+    private fun captureRawCookiesOnMain(): Map<String, String?> {
+        val cookieManager = CookieManager.getInstance()
+        return GeminiAccountCookieVault.TRACKED_GOOGLE_ORIGINS.associateWith { origin ->
+            cookieManager.getCookie(origin)
+        }
+    }
+
+    private fun persistCapturedCookiesOnIo(
+        profileName: String,
+        rawByOrigin: Map<String, String?>
+    ) {
+        if (profileName.isBlank()) return
+        runCatching {
+            CookieManager.getInstance().flush()
+            val captured = LinkedHashMap<String, List<String>>()
+            for ((origin, rawCookie) in rawByOrigin) {
+                val tokens = GeminiAccountCookieVault.splitCookieHeader(rawCookie)
+                if (tokens.isNotEmpty()) {
+                    captured[origin] = tokens
+                }
+            }
+            if (captured.isNotEmpty()) {
+                val existing = cookieVault.loadCookiesForProfile(profileName)
+                val existingHasAuth = GeminiAccountCookieVault.hasAuthenticatedSessionCookies(existing)
+                val capturedHasAuth = GeminiAccountCookieVault.hasAuthenticatedSessionCookies(captured)
+                // 이미 인증된 세션 쿠키가 저장되어 있는 계정은 비로그인/리다이렉트 상태의 임시 쿠키(NID만 있는 상태)로 덮어쓰지 않음
+                if (capturedHasAuth || !existingHasAuth) {
+                    cookieVault.saveCookiesForProfile(profileName, captured)
+                }
+            }
+        }
+    }
+
     private fun snapshotActiveCookiesOnMain(profileName: String) {
         if (profileName.isBlank()) return
         runCatching {
-            val cookieManager = CookieManager.getInstance()
             // 메인에서는 원시 쿠키 문자열만 읽고, 파싱·직렬화·디스크 저장·flush는 IO로 넘깁니다.
-            val rawByOrigin = GeminiAccountCookieVault.TRACKED_GOOGLE_ORIGINS.associateWith { origin ->
-                cookieManager.getCookie(origin)
-            }
+            val rawByOrigin = captureRawCookiesOnMain()
             ioScope.launch {
-                runCatching {
-                    cookieManager.flush()
-                    val captured = LinkedHashMap<String, List<String>>()
-                    for ((origin, rawCookie) in rawByOrigin) {
-                        val tokens = GeminiAccountCookieVault.splitCookieHeader(rawCookie)
-                        if (tokens.isNotEmpty()) {
-                            captured[origin] = tokens
-                        }
-                    }
-                    if (captured.isNotEmpty()) {
-                        val existing = cookieVault.loadCookiesForProfile(profileName)
-                        val existingHasAuth = GeminiAccountCookieVault.hasAuthenticatedSessionCookies(existing)
-                        val capturedHasAuth = GeminiAccountCookieVault.hasAuthenticatedSessionCookies(captured)
-                        // 이미 인증된 세션 쿠키가 저장되어 있는 계정은 비로그인/리다이렉트 상태의 임시 쿠키(NID만 있는 상태)로 덮어쓰지 않음
-                        if (capturedHasAuth || !existingHasAuth) {
-                            cookieVault.saveCookiesForProfile(profileName, captured)
-                        }
-                    }
-                }
+                persistCapturedCookiesOnIo(profileName, rawByOrigin)
             }
         }
     }
@@ -545,6 +587,7 @@ class MultiProfileGeminiUsageFetcher(
             webView.stopLoading()
             webView.webViewClient = WebViewClient()
             webView.removeJavascriptInterface(BRIDGE_NAME)
+            webView.loadUrl(BLANK_URL)
         }
     }
 
@@ -610,9 +653,15 @@ class MultiProfileGeminiUsageFetcher(
         const val BLANK_URL = "about:blank"
         const val POLL_INTERVAL_MS = 80L
         const val MAX_POLL_DURATION_MS = 12_000L
+        private const val DOM_SETTLE_MS = 350L
+        private const val ZERO_SKELETON_GRACE_MS = 1_200L
         private const val MAX_POLL_ATTEMPTS = (MAX_POLL_DURATION_MS / POLL_INTERVAL_MS).toInt()
         private const val NATIVE_SAFETY_TIMEOUT_MS = 14_000L
         private const val NATIVE_POLL_TICK_SCRIPT = "window.__gemPollTick && window.__gemPollTick()"
+        private val NO_CACHE_HEADERS = mapOf(
+            "Cache-Control" to "no-cache, no-store, must-revalidate",
+            "Pragma" to "no-cache"
+        )
 
         private val BLOCKED_SUBRESOURCE_EXTENSIONS = listOf(
             // 폰트
@@ -704,6 +753,9 @@ class MultiProfileGeminiUsageFetcher(
                 var done = false;
                 var lastRunAt = 0;
                 var maxAttempts = $MAX_POLL_ATTEMPTS;
+                var lastCandidate = null;
+                var lastSignature = '';
+                var candidateChangedAt = 0;
 
                 function detectAccountEmail(bodyText) {
                     var emailRegex = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
@@ -763,6 +815,20 @@ class MultiProfileGeminiUsageFetcher(
                     window.__gemPollTick = null;
                 }
 
+                function emitCandidate(candidate) {
+                    if (!candidate) return;
+                    if (window.$BRIDGE_NAME && window.$BRIDGE_NAME.onUsageParsed) {
+                        window.$BRIDGE_NAME.onUsageParsed(
+                            candidate.firstValue,
+                            candidate.firstReset,
+                            candidate.secondValue,
+                            candidate.secondReset,
+                            candidate.detectedEmail,
+                            candidate.bodyText
+                        );
+                    }
+                }
+
                 function runCheck(isTimeout) {
                     if (done) return;
                     lastRunAt = Date.now();
@@ -788,8 +854,6 @@ class MultiProfileGeminiUsageFetcher(
                     }
 
                     if (matches.length >= 2) {
-                        cleanup();
-
                         var first = matches[0];
                         var second = matches[1];
                         var betweenSegment = bodyText.substring(first.end, second.start);
@@ -800,20 +864,41 @@ class MultiProfileGeminiUsageFetcher(
                         var secondReset = extractResetLine(afterSecond, betweenSegment.slice(-200), '주간 주기 자동 초기화', firstReset);
                         var detectedEmail = detectAccountEmail(bodyText);
 
-                        if (window.$BRIDGE_NAME && window.$BRIDGE_NAME.onUsageParsed) {
-                            window.$BRIDGE_NAME.onUsageParsed(
-                                first.value,
-                                firstReset,
-                                second.value,
-                                secondReset,
-                                detectedEmail,
-                                bodyText
-                            );
+                        var sig = first.value + '|' + second.value + '|' + firstReset + '|' + secondReset + '|' + detectedEmail;
+                        var now = Date.now();
+                        if (sig !== lastSignature) {
+                            lastSignature = sig;
+                            candidateChangedAt = now;
+                        }
+                        lastCandidate = {
+                            firstValue: first.value,
+                            firstReset: firstReset,
+                            secondValue: second.value,
+                            secondReset: secondReset,
+                            detectedEmail: detectedEmail,
+                            bodyText: bodyText
+                        };
+
+                        var isZeroSkeleton = (
+                            first.value === 0 &&
+                            second.value === 0 &&
+                            firstReset === '5시간 주기 자동 초기화' &&
+                            secondReset === '주간 주기 자동 초기화'
+                        );
+                        var requiredSettleMs = isZeroSkeleton ? $ZERO_SKELETON_GRACE_MS : $DOM_SETTLE_MS;
+                        if (now - candidateChangedAt >= requiredSettleMs || isTimeout || attempts >= maxAttempts) {
+                            cleanup();
+                            emitCandidate(lastCandidate);
                         }
                         return;
                     }
 
                     if (isTimeout || attempts >= maxAttempts) {
+                        if (lastCandidate) {
+                            cleanup();
+                            emitCandidate(lastCandidate);
+                            return;
+                        }
                         cleanup();
                         if (href.indexOf('accounts.google.com') !== -1) {
                             if (window.$BRIDGE_NAME && window.$BRIDGE_NAME.onAuthRequired) {

@@ -1,4 +1,4 @@
-// 역할: Jetpack DataStore와 kotlinx.serialization을 사용해 다중 제미나이 계정 프로필 목록(수동 소진·사용 금지 플래그 포함), 대표 계정 선택 상태, 메인만 사용 모드 및 계정별 마지막 성공 사용량 스냅샷을 영구 저장합니다.
+// 역할: Jetpack DataStore와 kotlinx.serialization을 사용해 다중 제미나이 계정 프로필 목록(수동 소진·사용 금지 플래그 포함), 대표 계정 선택 상태, 메인/서브 그룹 전용 사용 모드 및 계정별 마지막 성공 사용량 스냅샷을 영구 저장합니다.
 package com.example.gemgemgen.usage.android
 
 import android.content.Context
@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.gemgemgen.core.android.safeData
+import com.example.gemgemgen.usage.domain.GeminiAccountGroup
 import com.example.gemgemgen.usage.domain.GeminiAccountProfile
 import com.example.gemgemgen.usage.domain.GeminiUsageState
 import com.example.gemgemgen.usage.usecase.MultiGeminiUsageLocalDataSource
@@ -42,13 +43,16 @@ class DataStoreMultiGeminiUsageDataSource(
             val profiles = parseProfilesJson(preferences[KEY_ACCOUNTS_JSON])
             val cachedMap = parseCachedUsagesJson(preferences[KEY_CACHED_USAGES_JSON])
             val selectedAccountId = preferences[KEY_SELECTED_ACCOUNT_ID]?.takeIf { it.isNotBlank() }
-            val isMainOnlyMode = preferences[KEY_IS_MAIN_ONLY_MODE] ?: false
+            val exclusiveAccountGroup = parseExclusiveAccountGroup(
+                rawGroup = preferences[KEY_EXCLUSIVE_ACCOUNT_GROUP],
+                legacyMainOnly = preferences[KEY_IS_MAIN_ONLY_MODE]
+            )
 
             PersistedMultiGeminiUsageSnapshot(
                 profiles = profiles,
                 cachedUsageByAccountId = cachedMap,
                 selectedAccountId = selectedAccountId,
-                isMainOnlyMode = isMainOnlyMode
+                exclusiveAccountGroup = exclusiveAccountGroup
             )
         }
 
@@ -127,9 +131,14 @@ class DataStoreMultiGeminiUsageDataSource(
         }
     }
 
-    override suspend fun saveMainOnlyMode(isMainOnlyMode: Boolean) {
+    override suspend fun saveExclusiveAccountGroup(group: GeminiAccountGroup?) {
         dataStore.edit { preferences ->
-            preferences[KEY_IS_MAIN_ONLY_MODE] = isMainOnlyMode
+            if (group != null) {
+                preferences[KEY_EXCLUSIVE_ACCOUNT_GROUP] = group.name
+            } else {
+                preferences.remove(KEY_EXCLUSIVE_ACCOUNT_GROUP)
+            }
+            preferences.remove(KEY_IS_MAIN_ONLY_MODE)
         }
     }
 
@@ -192,6 +201,17 @@ class DataStoreMultiGeminiUsageDataSource(
         val KEY_CACHED_USAGES_JSON = stringPreferencesKey("multi_gemini_cached_usages_json")
         val KEY_SELECTED_ACCOUNT_ID = stringPreferencesKey("multi_gemini_selected_account_id")
         val KEY_IS_MAIN_ONLY_MODE = booleanPreferencesKey("multi_gemini_is_main_only_mode")
+        val KEY_EXCLUSIVE_ACCOUNT_GROUP = stringPreferencesKey("multi_gemini_exclusive_account_group")
+
+        fun parseExclusiveAccountGroup(
+            rawGroup: String?,
+            legacyMainOnly: Boolean?
+        ): GeminiAccountGroup? {
+            if (!rawGroup.isNullOrBlank()) {
+                return GeminiAccountGroup.entries.firstOrNull { it.name == rawGroup }
+            }
+            return if (legacyMainOnly == true) GeminiAccountGroup.MAIN else null
+        }
 
         fun serializeProfilesJson(profiles: List<GeminiAccountProfile>): String {
             return usageJson.encodeToString(profiles)

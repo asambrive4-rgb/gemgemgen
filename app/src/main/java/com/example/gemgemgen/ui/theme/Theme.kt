@@ -24,11 +24,7 @@ fun GemgemgenTheme(
     content: @Composable () -> Unit
 ) {
     val systemInDark = isSystemInDarkTheme()
-    val isDark = when (themeMode) {
-        AppThemeMode.SYSTEM -> systemInDark
-        AppThemeMode.LIGHT -> false
-        AppThemeMode.DARK -> true
-    }
+    val isDark = themeMode.isDark(systemInDark)
 
     val appColors = palette.toAppColors(isDark = isDark)
 

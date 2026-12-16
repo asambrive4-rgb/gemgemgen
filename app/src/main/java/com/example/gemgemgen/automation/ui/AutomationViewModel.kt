@@ -1,4 +1,4 @@
-// 역할: 화면 액션 인터페이스 구현, 프롬프트 편집, 실험 세트 관리, 상용구/연동 와일드카드 자동완성·롱프레스 직행 편집 및 일괄 치환, 제미나이 사용량 모니터링, 수신 기기 선행 예약 생성·송신 단독 계정 전환, 메모리 정리를 총괄 관리하는 뷰모델입니다.
+// 역할: 화면 액션 인터페이스 구현, 프롬프트 편집 및 작성 중 Draft 자동 임시 저장·복구, 저장소 안전 이벤트 스낵바 안내, 실험 세트 관리, 상용구/연동 와일드카드 자동완성·롱프레스 직행 편집 및 일괄 치환, 제미나이 사용량 모니터링, 수신 기기 선행 예약 생성·송신 단독 계정 전환, 종료 후 시작 예약 및 메모리 정리를 총괄 관리하는 뷰모델입니다.
 package com.example.gemgemgen.automation.ui
 
 import androidx.compose.foundation.text.input.TextFieldState
@@ -38,18 +38,23 @@ import com.example.gemgemgen.core.ClipboardGateway
 import com.example.gemgemgen.core.PromptHandoffEvent
 import com.example.gemgemgen.core.PromptWorkspace
 import com.example.gemgemgen.core.SoundAlertGateway
+import com.example.gemgemgen.core.StorageSafetyNotifier
 import com.example.gemgemgen.environment.usecase.EnvironmentGateway
 import com.example.gemgemgen.automation.domain.AutomationMode
 import com.example.gemgemgen.automation.domain.RemoteActionResult
 import com.example.gemgemgen.remote.domain.formatCompactRemoteDeviceName
 import com.example.gemgemgen.remote.usecase.ManageRemoteAutomationUseCase
 import com.example.gemgemgen.usage.domain.GeminiAccountGroup
+import com.example.gemgemgen.usage.domain.GeminiUsagePostRunRefreshPolicy
+import com.example.gemgemgen.usage.domain.GeminiUsageState
+import com.example.gemgemgen.usage.domain.PostRunUsageSnapshot
 import com.example.gemgemgen.usage.usecase.MultiGeminiUsageRepository
 import com.example.gemgemgen.wildcard.usecase.WildcardFileRepository
 import com.example.gemgemgen.wildcard.usecase.WildcardLinkedFilesRepository
 import com.example.gemgemgen.wildcard.usecase.loadWildcardSets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,6 +67,7 @@ import kotlinx.coroutines.withContext
 
 private data class AutomationInitialState(
     val lastRunSnapshot: LastRunSnapshot?,
+    val draftPrompt: String? = null,
     val historyItems: List<PromptHistoryItem>,
     val instructionConfig: PromptInstructionConfig,
     val variationConfig: VariationPromptConfig,
@@ -94,11 +100,15 @@ class AutomationViewModel(
     private val multiGeminiUsageRepository: MultiGeminiUsageRepository? = null,
     private val wildcardLinkedFilesRepository: WildcardLinkedFilesRepository? = null,
     coroutineScope: CoroutineScope? = null,
-    private val postAutomationUsageRefreshDelayMillis: Long = 10_000L
+    private val postAutomationUsageRefreshDelayMillis: Long = GeminiUsagePostRunRefreshPolicy.DEFAULT_INITIAL_DELAY_MS,
+    private val postAutomationFollowUpDelaysMillis: List<Long> = GeminiUsagePostRunRefreshPolicy.DEFAULT_FOLLOW_UP_DELAYS_MS,
+    private val nowProvider: () -> Long = System::currentTimeMillis,
+    private val storageSafetyNotifier: StorageSafetyNotifier? = null,
+    private val draftAutoSaveDelayMillis: Long = DEFAULT_DRAFT_AUTO_SAVE_DELAY_MS
 ) : ViewModel(), AutomationScreenActions {
     private val scope = coroutineScope ?: viewModelScope
     private var automationPreparationJob: Job? = null
-    private var postAutomationUsageRefreshJob: Job? = null
+    private val postAutomationUsageRefreshJobs = mutableMapOf<String, Job>()
     private var isRemoteRunActive = false
     private var activeRunTargetApp: AutomationTargetApp? = null
     private var activeRunRequestedCount: Int = 0
@@ -107,7 +117,13 @@ class AutomationViewModel(
     private var isPreStartSwitchInProgress: Boolean = false
     private var pendingPreparationSwitch: PendingSenderAccountSwitch? = null
     private var activeRunUsageRefreshAccountId: String? = null
+    private var activeRunUsageBaseline: PostRunUsageSnapshot? = null
+    private var scheduledStartJob: Job? = null
     private var nextSnackbarMessageId: Long = 1L
+    private var isInitialStateLoaded: Boolean = false
+    private var lastPersistedDraftText: String? = null
+    private var lastExecutedPromptTemplate: String? = null
+    private var draftAutoSaveJob: Job? = null
     override val promptEditor: PromptEditorCoordinator = PromptEditorCoordinator(
         clipboardGateway = clipboardGateway,
         scope = scope,
@@ -136,6 +152,13 @@ class AutomationViewModel(
                 }
             }
         }
+        storageSafetyNotifier?.let { notifier ->
+            scope.launch {
+                notifier.events.collect { event ->
+                    emitSnackbar(event.message)
+                }
+            }
+        }
         scope.launch {
             promptEditor.editorUiState.collect { editorState ->
                 _uiState.update { current ->
@@ -143,6 +166,9 @@ class AutomationViewModel(
                         promptTemplate = editorState.promptTemplate,
                         editor = editorState
                     )
+                }
+                if (isInitialStateLoaded) {
+                    scheduleDraftAutoSave(editorState.promptTemplate)
                 }
             }
         }
@@ -224,14 +250,25 @@ class AutomationViewModel(
 
     // AutomationScreenActions 인터페이스 위임 구현
     override fun onRunAutomation() { runAutomation() }
+    override fun toggleStartSchedule() {
+        val current = _uiState.value
+        if (!current.isRunning || current.automationMode == AutomationMode.RECEIVER) return
+        _uiState.update { it.copy(isStartScheduled = !it.isStartScheduled) }
+    }
     override fun onRunVariation(selectedText: String?) { runVariation(selectedText) }
     override fun onConfirmAccessibilityPrompt() { confirmAccessibilityPrompt() }
 
     override fun openMultiGeminiUsageDialog() {
         _uiState.update { it.copy(showMultiGeminiUsageDialog = true) }
         val multiState = _uiState.value.multiGeminiUsageState
-        if (multiState.accounts.isNotEmpty() && multiState.representativeAccount?.displayedSuccess == null) {
-            multiGeminiUsageRepository?.triggerRefreshRepresentativeAccount()
+        if (multiState.accounts.isNotEmpty()) {
+            val initialTab = multiState.exclusiveAccountGroup
+                ?: multiState.representativeAccount?.profile?.group
+                ?: GeminiAccountGroup.MAIN
+            multiGeminiUsageRepository?.triggerRefreshStaleAccounts(
+                group = initialTab,
+                includeRepresentative = true
+            )
         }
     }
 
@@ -263,6 +300,7 @@ class AutomationViewModel(
     }
 
     override fun removeGeminiAccount(accountId: String) {
+        cancelPostAutomationUsageRefresh(accountId)
         _uiState.update { current ->
             if (current.pendingSenderAccountSwitch?.accountId == accountId) {
                 current.copy(pendingSenderAccountSwitch = null)
@@ -316,6 +354,12 @@ class AutomationViewModel(
         }
 
         val mode = _uiState.value.automationMode
+        if (mode == AutomationMode.SENDER && willStartSwitch) {
+            multiGeminiUsageRepository?.triggerRefreshAccountIfStale(
+                accountId = accountId,
+                maxAgeMillis = MultiGeminiUsageRepository.DEFAULT_ACCOUNT_SWITCH_STALE_MS
+            )
+        }
         executeMaintenance(
             canExecute = AutomationUiState::canSwitchGeminiAccount,
             unavailableMessage = AutomationUiText::geminiAccountSwitchUnavailableMessage,
@@ -327,6 +371,16 @@ class AutomationViewModel(
                     alias = profile.displayAlias,
                     mode = mode
                 )
+            },
+            onSuccess = if (mode != AutomationMode.SENDER) {
+                {
+                    multiGeminiUsageRepository?.triggerRefreshAccountIfStale(
+                        accountId = accountId,
+                        maxAgeMillis = MultiGeminiUsageRepository.DEFAULT_ACCOUNT_SWITCH_STALE_MS
+                    )
+                }
+            } else {
+                null
             }
         )
     }
@@ -359,7 +413,6 @@ class AutomationViewModel(
             selectedItem = state.selectedExperimentItem
         )
         promptEditor.onAutomationStarted(state.promptTemplate)
-        postAutomationUsageRefreshJob?.cancel()
         promptEditor.cancelParagraphSelection()
 
         val request = AutomationRunRequest(
@@ -437,6 +490,10 @@ class AutomationViewModel(
 
             if (result is MaintenanceResult.Success) {
                 selectRepresentativeGeminiAccount(pending.accountId)
+                multiGeminiUsageRepository?.triggerRefreshAccountIfStale(
+                    accountId = pending.accountId,
+                    maxAgeMillis = MultiGeminiUsageRepository.DEFAULT_ACCOUNT_SWITCH_STALE_MS
+                )
                 _uiState.update { current ->
                     current.copy(
                         pendingSenderAccountSwitch = if (current.pendingSenderAccountSwitch == pending) {
@@ -498,20 +555,26 @@ class AutomationViewModel(
         multiGeminiUsageRepository?.triggerRefreshAccount(accountId)
     }
 
+    override fun refreshRepresentativeGeminiUsage() {
+        multiGeminiUsageRepository?.triggerRefreshRepresentativeAccount()
+    }
+
     override fun refreshAllGeminiUsage(prioritizedGroup: GeminiAccountGroup?) {
-        multiGeminiUsageRepository?.triggerRefreshAll(prioritizedGroup = prioritizedGroup)
+        multiGeminiUsageRepository?.triggerRefreshAll(
+            prioritizedGroup = prioritizedGroup,
+            skipFreshWithinMillis = 0L
+        )
     }
 
-    override fun toggleGeminiMainOnlyMode(enabled: Boolean) {
-        multiGeminiUsageRepository?.triggerSetMainOnlyMode(enabled)
+    override fun refreshStaleGeminiUsageForGroup(group: GeminiAccountGroup) {
+        multiGeminiUsageRepository?.triggerRefreshStaleAccounts(
+            group = group,
+            includeRepresentative = false
+        )
     }
 
-    private fun refreshGeminiUsage(accountId: String? = null) {
-        if (accountId != null) {
-            multiGeminiUsageRepository?.triggerRefreshAccount(accountId)
-        } else {
-            multiGeminiUsageRepository?.triggerRefreshRepresentativeAccount()
-        }
+    override fun setGeminiExclusiveAccountGroup(group: GeminiAccountGroup?) {
+        multiGeminiUsageRepository?.triggerSetExclusiveAccountGroup(group)
     }
 
     override fun onToggleCopyPromptOnStart(enabled: Boolean) {
@@ -1352,7 +1415,8 @@ class AutomationViewModel(
         unavailableMessage: (AutomationUiState) -> String,
         startingText: String,
         canceledText: String,
-        action: suspend () -> MaintenanceResult
+        action: suspend () -> MaintenanceResult,
+        onSuccess: (() -> Unit)? = null
     ) {
         val state = _uiState.value
         if (!canExecute(state)) {
@@ -1374,6 +1438,9 @@ class AutomationViewModel(
             }
 
             _uiState.update { it.copy(maintenanceState = MaintenanceState(isBusy = false, message = result.displayMessage)) }
+            if (result is MaintenanceResult.Success) {
+                onSuccess?.invoke()
+            }
         }
     }
 
@@ -1413,7 +1480,7 @@ class AutomationViewModel(
     override fun hideSettings() =
         _uiState.update { it.copy(showSettings = false, showAccessibilityPrompt = false) }
 
-    fun runAutomation(): AutomationStartDecision {
+    fun runAutomation(forceCleanBeforeStart: Boolean = false): AutomationStartDecision {
         promptEditor.syncPromptTemplateFromTextField()
         val state = uiState.value
         val isStartInProgress = automationPreparationJob?.isActive == true
@@ -1441,7 +1508,6 @@ class AutomationViewModel(
         )
 
         promptEditor.onAutomationStarted(state.promptTemplate)
-        postAutomationUsageRefreshJob?.cancel()
 
         promptEditor.cancelParagraphSelection()
         val request = AutomationRunRequest(
@@ -1451,13 +1517,40 @@ class AutomationViewModel(
             flowImageCount = state.flowImageCount
         )
 
+        val repAccountId = if (state.selectedTargetApp == AutomationTargetApp.GEMINI) {
+            state.multiGeminiUsageState.representativeAccount?.profile?.id
+        } else {
+            null
+        }
         launchPreparedAutomation(
             request = request,
             isRemote = decision is AutomationStartDecision.RemoteStarted,
             mode = state.automationMode,
-            shouldCleanBeforeStart = state.shouldAutoCleanMemoryBeforeStart
+            shouldCleanBeforeStart = forceCleanBeforeStart || state.shouldAutoCleanMemoryBeforeStart,
+            usageRefreshAccountId = repAccountId
         )
         return decision
+    }
+
+    private fun executeScheduledStart(forceCleanBeforeStart: Boolean) {
+        promptEditor.syncPromptTemplateFromTextField()
+        val state = _uiState.value
+        if (state.isRunning || state.automationMode == AutomationMode.RECEIVER) return
+        if (state.promptTemplate.isBlank()) {
+            emitSnackbar(AutomationUiText.START_SCHEDULE_EMPTY_PROMPT_TEXT)
+            if (forceCleanBeforeStart) {
+                executeCleanDeviceMemory()
+            }
+            return
+        }
+        val decision = runAutomation(forceCleanBeforeStart = forceCleanBeforeStart)
+        if (decision !is AutomationStartDecision.Started && decision !is AutomationStartDecision.RemoteStarted) {
+            val reason = state.experimentBlockReason ?: AutomationUiText.START_SCHEDULE_CANCELED_TEXT
+            emitSnackbar(reason)
+            if (forceCleanBeforeStart) {
+                executeCleanDeviceMemory()
+            }
+        }
     }
 
     private fun launchPreparedAutomation(
@@ -1469,6 +1562,12 @@ class AutomationViewModel(
         usageRefreshAccountId: String? = null,
         additionalInitialUpdate: ((AutomationUiState) -> AutomationUiState)? = null
     ) {
+        scheduledStartJob?.cancel()
+        scheduledStartJob = null
+        draftAutoSaveJob?.cancel()
+        draftAutoSaveJob = null
+        lastExecutedPromptTemplate = request.promptTemplate
+        lastPersistedDraftText = request.promptTemplate
         if (isRemote) isRemoteRunActive = true
         activeRunTargetApp = request.targetApp
         activeRunRequestedCount = RepeatCountParser.parse(request.repeatCountText)
@@ -1477,6 +1576,14 @@ class AutomationViewModel(
         isPreStartSwitchInProgress = pendingRemoteAccountSwitch != null
         pendingPreparationSwitch = pendingRemoteAccountSwitch
         activeRunUsageRefreshAccountId = usageRefreshAccountId
+        cancelPostAutomationUsageRefresh(usageRefreshAccountId)
+        val baselineEntry = usageRefreshAccountId?.let { targetId ->
+            _uiState.value.multiGeminiUsageState.accounts.firstOrNull { it.profile.id == targetId }
+        }
+        activeRunUsageBaseline = GeminiUsagePostRunRefreshPolicy.captureBaseline(
+            entry = baselineEntry,
+            nowMillis = nowProvider()
+        )
 
         val initialStep = when {
             shouldCleanBeforeStart -> AutomationUiText.memoryCleanupStartingText(mode)
@@ -1488,7 +1595,11 @@ class AutomationViewModel(
         handleAutomationState(
             AutomationRunState.Running(initialStep),
             additionalUpdate = { current ->
-                val clearedCleanup = current.copy(isMemoryCleanupScheduled = false)
+                val clearedCleanup = current.copy(
+                    isMemoryCleanupScheduled = false,
+                    isStartScheduled = false,
+                    isPreStartCleanupInProgress = shouldCleanBeforeStart
+                )
                 additionalInitialUpdate?.invoke(clearedCleanup) ?: clearedCleanup
             }
         )
@@ -1526,6 +1637,7 @@ class AutomationViewModel(
                 isPreStartCleanupInProgress = false
                 _uiState.update {
                     it.copy(
+                        isPreStartCleanupInProgress = false,
                         maintenanceState = MaintenanceState(
                             isBusy = false,
                             message = cleanupResult.displayMessage
@@ -1623,7 +1735,15 @@ class AutomationViewModel(
 
 
     override fun cancelAutomation() {
-        _uiState.update { it.copy(isMemoryCleanupScheduled = false) }
+        scheduledStartJob?.cancel()
+        scheduledStartJob = null
+        _uiState.update {
+            it.copy(
+                isMemoryCleanupScheduled = false,
+                isStartScheduled = false,
+                isPreStartCleanupInProgress = false
+            )
+        }
         isPreStartCleanupInProgress = false
         val pendingPrep = pendingPreparationSwitch
         pendingPreparationSwitch = null
@@ -1698,12 +1818,17 @@ class AutomationViewModel(
 
     fun onForegroundResumed() {
         manageRemoteAutomation.onForegroundResumed()
+        if (!_uiState.value.isRunning && _uiState.value.multiGeminiUsageState.accounts.isNotEmpty()) {
+            multiGeminiUsageRepository?.triggerRefreshRepresentativeIfStale()
+        }
     }
 
     override fun retryRemoteConnection() {
         if (_uiState.value.isRetryingRemote) return
         isRemoteRunActive = false
         isPreStartCleanupInProgress = false
+        scheduledStartJob?.cancel()
+        scheduledStartJob = null
         automationPreparationJob?.cancel()
         automationPreparationJob = null
         handleAutomationState(
@@ -1711,6 +1836,8 @@ class AutomationViewModel(
             additionalUpdate = {
                 it.copy(
                     isMemoryCleanupScheduled = false,
+                    isStartScheduled = false,
+                    isPreStartCleanupInProgress = false,
                     maintenanceState = MaintenanceState()
                 )
             }
@@ -1780,16 +1907,17 @@ class AutomationViewModel(
                     ?: loadedPresets.first().id
                 Triple(
                     AutomationInitialState(
-                        lastRunSnapshotStore.load(),
-                        promptHistoryStore?.load().orEmpty(),
-                        instructionConfig,
-                        variationConfig,
-                        geminiSidebarOpenMode,
-                        autoMemoryCleanupEnabled,
-                        autoMemoryCleanupThreshold,
-                        cumulativeGeminiCount,
-                        loadedPresets,
-                        resolvedActivePresetId
+                        lastRunSnapshot = lastRunSnapshotStore.load(),
+                        draftPrompt = lastRunSnapshotStore.loadDraft(),
+                        historyItems = promptHistoryStore?.load().orEmpty(),
+                        instructionConfig = instructionConfig,
+                        variationConfig = variationConfig,
+                        geminiSidebarOpenMode = geminiSidebarOpenMode,
+                        autoMemoryCleanupEnabled = autoMemoryCleanupEnabled,
+                        autoMemoryCleanupThreshold = autoMemoryCleanupThreshold,
+                        cumulativeGeminiGenerationCount = cumulativeGeminiCount,
+                        experimentPresets = loadedPresets,
+                        activeExperimentPresetId = resolvedActivePresetId
                     ),
                     checkEnvironmentStatus.check(),
                     loadSortedCandidatesAndSnippets()
@@ -1797,13 +1925,26 @@ class AutomationViewModel(
             }
             val catalog = candidatesAndSnippets
             val snapshot = initialState.lastRunSnapshot
+            val draftPrompt = initialState.draftPrompt
             val history = initialState.historyItems
             val defaultRepeat = AppDefaults.DEFAULT_REPEAT_COUNT.toString()
-            val restoredPrompt = _uiState.value.promptTemplate.ifBlank { snapshot?.promptTemplate.orEmpty() }
+            val currentPromptBeforeRestore = _uiState.value.promptTemplate
+            val shouldRestoreDraft = currentPromptBeforeRestore.isBlank() &&
+                !draftPrompt.isNullOrBlank() &&
+                draftPrompt != snapshot?.promptTemplate
+            val restoredPrompt = currentPromptBeforeRestore.ifBlank {
+                if (shouldRestoreDraft) draftPrompt.orEmpty() else snapshot?.promptTemplate.orEmpty()
+            }
+            lastExecutedPromptTemplate = snapshot?.promptTemplate
+            lastPersistedDraftText = restoredPrompt
 
             promptEditor.updateAutocompleteCandidates(catalog.candidates)
             promptEditor.restorePrompt(restoredPrompt)
             promptEditor.syncHistoryItems(history.map { it.prompt })
+            isInitialStateLoaded = true
+            if (shouldRestoreDraft) {
+                emitSnackbar(DRAFT_RESTORED_MESSAGE)
+            }
 
             _uiState.update {
                 it.copy(
@@ -1877,15 +2018,20 @@ class AutomationViewModel(
         }
 
         var shouldExecuteScheduledCleanup = false
+        var shouldExecuteScheduledStart = false
+        var scheduledStartNeedsCleanup = false
         if (state.isTerminal()) {
             val completedTargetApp = activeRunTargetApp
             val wasPreStartPreparation = isPreStartCleanupInProgress || isPreStartSwitchInProgress
             val completedUsageRefreshAccountId = activeRunUsageRefreshAccountId
+                ?: _uiState.value.multiGeminiUsageState.representativeAccount?.profile?.id
+            val completedBaseline = activeRunUsageBaseline
             activeRunTargetApp = null
             isPreStartCleanupInProgress = false
             isPreStartSwitchInProgress = false
             pendingPreparationSwitch = null
             activeRunUsageRefreshAccountId = null
+            activeRunUsageBaseline = null
 
             val generatedInSession = if (!wasPreStartPreparation && completedTargetApp == AutomationTargetApp.GEMINI) {
                 when (state) {
@@ -1907,16 +2053,30 @@ class AutomationViewModel(
                 } else {
                     current.cumulativeGeminiGenerationCount
                 }
-                if (current.isMemoryCleanupScheduled) {
+                val canTriggerScheduledStart = current.isStartScheduled &&
+                    state == AutomationRunState.Success &&
+                    !wasPreStartPreparation
+                if (canTriggerScheduledStart) {
+                    shouldExecuteScheduledStart = true
+                    if (current.isMemoryCleanupScheduled) {
+                        scheduledStartNeedsCleanup = true
+                    }
+                } else if (current.isMemoryCleanupScheduled) {
                     if (state == AutomationRunState.Success || state is AutomationRunState.Failure) {
                         shouldExecuteScheduledCleanup = true
                     }
+                }
+                val needsStateCopy = current.isMemoryCleanupScheduled ||
+                    current.isStartScheduled ||
+                    current.isPreStartCleanupInProgress ||
+                    nextCount != current.cumulativeGeminiGenerationCount
+                if (needsStateCopy) {
                     current.copy(
                         isMemoryCleanupScheduled = false,
+                        isStartScheduled = false,
+                        isPreStartCleanupInProgress = false,
                         cumulativeGeminiGenerationCount = nextCount
                     )
-                } else if (nextCount != current.cumulativeGeminiGenerationCount) {
-                    current.copy(cumulativeGeminiGenerationCount = nextCount)
                 } else {
                     current
                 }
@@ -1929,28 +2089,138 @@ class AutomationViewModel(
             }
 
             if (!wasPreStartPreparation && (completedTargetApp == AutomationTargetApp.GEMINI || completedTargetApp == null)) {
-                // 메모리 정리가 예약된 경우, 정리 완료 후 10초 뒤에 갱신해 앱 포커스 변동과 겹치지 않게 함
                 val cleanupFirst = shouldExecuteScheduledCleanup
                 shouldExecuteScheduledCleanup = false
-                postAutomationUsageRefreshJob?.cancel()
-                postAutomationUsageRefreshJob = scope.launch {
-                    if (cleanupFirst) {
-                        delay(300L)
-                        executeCleanDeviceMemory()
-                        _uiState.first { !it.maintenanceState.isBusy }
-                    }
-                    delay(postAutomationUsageRefreshDelayMillis)
-                    refreshGeminiUsage(completedUsageRefreshAccountId)
-                }
+                schedulePostAutomationUsageRefresh(
+                    accountId = completedUsageRefreshAccountId,
+                    baseline = completedBaseline,
+                    cleanupFirst = cleanupFirst
+                )
             }
         }
 
-        if (shouldExecuteScheduledCleanup) {
+        if (shouldExecuteScheduledStart) {
+            scheduledStartJob?.cancel()
+            scheduledStartJob = scope.launch {
+                delay(300L)
+                executeScheduledStart(forceCleanBeforeStart = scheduledStartNeedsCleanup)
+            }
+        } else if (shouldExecuteScheduledCleanup) {
             scope.launch {
                 delay(300L)
                 executeCleanDeviceMemory()
             }
         }
+    }
+
+    private fun cancelPostAutomationUsageRefresh(accountId: String?) {
+        if (accountId.isNullOrBlank()) return
+        postAutomationUsageRefreshJobs.remove(accountId)?.cancel()
+        _uiState.update { current ->
+            if (accountId in current.pendingPostRunSyncAccountIds) {
+                current.copy(pendingPostRunSyncAccountIds = current.pendingPostRunSyncAccountIds - accountId)
+            } else {
+                current
+            }
+        }
+    }
+
+    private fun schedulePostAutomationUsageRefresh(
+        accountId: String?,
+        baseline: PostRunUsageSnapshot?,
+        cleanupFirst: Boolean
+    ) {
+        val repo = multiGeminiUsageRepository
+        if (accountId.isNullOrBlank() || repo == null) {
+            if (cleanupFirst) {
+                scope.launch {
+                    delay(300L)
+                    executeCleanDeviceMemory()
+                }
+            }
+            return
+        }
+
+        cancelPostAutomationUsageRefresh(accountId)
+
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val selfJob = coroutineContext[Job]
+            try {
+                if (cleanupFirst) {
+                    delay(300L)
+                    executeCleanDeviceMemory()
+                    _uiState.first { !it.maintenanceState.isBusy }
+                }
+
+                var lastSyncReferenceAt = nowProvider()
+                val delays = listOf(postAutomationUsageRefreshDelayMillis) + postAutomationFollowUpDelaysMillis
+                var previousSuccess: PostRunUsageSnapshot? = null
+
+                for ((attemptIndex, waitMs) in delays.withIndex()) {
+                    if (waitMs > 0L) {
+                        delay(waitMs)
+                    }
+                    val latestEntry = _uiState.value.multiGeminiUsageState.accounts
+                        .firstOrNull { it.profile.id == accountId }
+                        ?: return@launch
+                    if (latestEntry.profile.isSuspended) {
+                        return@launch
+                    }
+
+                    val latestSuccess = latestEntry.usageState as? GeminiUsageState.Success
+                    val now = nowProvider()
+                    val reusedManualResult = if (
+                        latestSuccess != null &&
+                        latestSuccess.updatedAt > lastSyncReferenceAt &&
+                        now >= latestSuccess.updatedAt &&
+                        now - latestSuccess.updatedAt < GeminiUsagePostRunRefreshPolicy.RECENT_MANUAL_REFRESH_REUSE_WINDOW_MS
+                    ) {
+                        latestSuccess
+                    } else {
+                        null
+                    }
+                    val result = reusedManualResult ?: repo.refreshAccount(accountId)
+                    val resultUpdatedAt = (result as? GeminiUsageState.Success)?.updatedAt ?: 0L
+                    lastSyncReferenceAt = maxOf(lastSyncReferenceAt, resultUpdatedAt, nowProvider())
+
+                    val shouldStop = GeminiUsagePostRunRefreshPolicy.shouldStopAfterAttempt(
+                        attemptIndex = attemptIndex,
+                        totalAttempts = delays.size,
+                        baseline = baseline,
+                        previousSuccess = previousSuccess,
+                        result = result
+                    )
+                    if (result is GeminiUsageState.Success) {
+                        previousSuccess = PostRunUsageSnapshot(
+                            fiveHourPercent = result.fiveHourPercent.coerceIn(0, 100),
+                            weeklyPercent = result.weeklyPercent.coerceIn(0, 100)
+                        )
+                    }
+                    if (shouldStop) {
+                        return@launch
+                    }
+                }
+            } finally {
+                if (postAutomationUsageRefreshJobs[accountId] === selfJob) {
+                    postAutomationUsageRefreshJobs.remove(accountId)
+                    _uiState.update { current ->
+                        if (accountId in current.pendingPostRunSyncAccountIds) {
+                            current.copy(
+                                pendingPostRunSyncAccountIds = current.pendingPostRunSyncAccountIds - accountId
+                            )
+                        } else {
+                            current
+                        }
+                    }
+                }
+            }
+        }
+
+        postAutomationUsageRefreshJobs[accountId] = job
+        _uiState.update { current ->
+            current.copy(pendingPostRunSyncAccountIds = current.pendingPostRunSyncAccountIds + accountId)
+        }
+        job.start()
     }
 
     private fun handleVariationState(state: AutomationRunState) {
@@ -1967,10 +2237,53 @@ class AutomationViewModel(
         }
     }
 
+    private fun scheduleDraftAutoSave(text: String) {
+        if (text == lastPersistedDraftText) return
+        draftAutoSaveJob?.cancel()
+        draftAutoSaveJob = scope.launch {
+            if (draftAutoSaveDelayMillis > 0L) {
+                delay(draftAutoSaveDelayMillis)
+            }
+            persistDraft(text)
+        }
+    }
+
+    private suspend fun persistDraft(text: String) {
+        if (text == lastPersistedDraftText) return
+        withContext(dispatchers.io) {
+            if (text.isBlank() || text == lastExecutedPromptTemplate) {
+                lastRunSnapshotStore.clearDraft()
+            } else {
+                lastRunSnapshotStore.saveDraft(text)
+            }
+        }
+        lastPersistedDraftText = text
+    }
+
     override fun onCleared() {
         super.onCleared()
+        draftAutoSaveJob?.cancel()
+        draftAutoSaveJob = null
+        if (isInitialStateLoaded) {
+            val latestText = promptEditor.currentPromptTemplateText()
+            if (latestText != lastPersistedDraftText) {
+                if (latestText.isBlank() || latestText == lastExecutedPromptTemplate) {
+                    lastRunSnapshotStore.clearDraft()
+                } else {
+                    lastRunSnapshotStore.saveDraft(latestText)
+                }
+                lastPersistedDraftText = latestText
+            }
+        }
+        postAutomationUsageRefreshJobs.values.forEach { it.cancel() }
+        postAutomationUsageRefreshJobs.clear()
         manageRemoteAutomation.close()
         promptWorkspace?.segmentReplacer = null
         promptWorkspace?.currentPromptProvider = null
+    }
+
+    companion object {
+        const val DEFAULT_DRAFT_AUTO_SAVE_DELAY_MS = 800L
+        const val DRAFT_RESTORED_MESSAGE = "작성 중이던 프롬프트를 복원했습니다."
     }
 }

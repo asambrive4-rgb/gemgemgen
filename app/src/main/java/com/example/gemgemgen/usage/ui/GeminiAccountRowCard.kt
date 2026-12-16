@@ -1,4 +1,4 @@
-// 역할: 다중 계정 모달의 수직 목록에 표시되는 컴팩트 구글 계정 사용량 카드(토스 침전 바닥형 부유 카드, 대표 계정 6dp 풀높이 플러시 액센트 바, 테마별 원형 체크마크 인디케이터, 8dp 게이지 바, 우측 상단 계정 전환·수신 기기 선행 예약 생성 버튼 유지, 표준 회색 알약 버튼 기반 확인 UI, 소진 Dim UI)를 제공합니다.
+// 역할: 다중 계정 모달의 수직 목록에 표시되는 컴팩트 구글 계정 사용량 카드(토스 침전 바닥형 부유 카드, 대표 계정 6dp 풀높이 플러시 액센트 바, 테마별 원형 체크마크 인디케이터, 8dp 게이지 바, 우측 상단 계정 전환·수신 기기 선행 예약 생성 버튼 유지, 자동화 후 반영 확인 중 및 날짜 포함 갱신 시각 표시, 표준 회색 알약 버튼 기반 확인 UI, 소진 Dim UI)를 제공합니다.
 package com.example.gemgemgen.usage.ui
 
 import androidx.compose.animation.AnimatedVisibility
@@ -79,6 +79,7 @@ import com.example.gemgemgen.usage.domain.GeminiUsageParser
 import com.example.gemgemgen.usage.domain.GeminiUsageState
 import com.example.gemgemgen.usage.domain.GeminiUsageWarningLevel
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -156,6 +157,7 @@ fun GeminiAccountRowCard(
     onMoveAccountGroup: ((GeminiAccountGroup) -> Unit)? = null,
     onToggleManualExhaustion: ((Boolean) -> Unit)? = null,
     onToggleAccountSuspension: ((Boolean) -> Unit)? = null,
+    isPendingUsageSync: Boolean = false,
     nowMillis: Long = remember { System.currentTimeMillis() },
     modifier: Modifier = Modifier
 ) {
@@ -267,9 +269,18 @@ fun GeminiAccountRowCard(
                             )
                         }
 
-                    if (displayedSuccess != null && displayedSuccess.updatedAt > 0L) {
+                    if (isPendingUsageSync && !isLoading) {
                         Text(
-                            text = "· ${formatAccountUpdatedAtTime(displayedSuccess.updatedAt)}",
+                            text = "· 반영 확인 중",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = brandHighlightColor,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp,
+                            maxLines = 1
+                        )
+                    } else if (displayedSuccess != null && displayedSuccess.updatedAt > 0L) {
+                        Text(
+                            text = "· ${formatAccountUpdatedAtTime(displayedSuccess.updatedAt, nowMillis)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = AppTheme.colors.textSecondary,
                             fontWeight = FontWeight.Medium,
@@ -925,13 +936,25 @@ private fun AccountLoadingRow() {
     }
 }
 
-private val accountUpdatedAtFormatter = ThreadLocal.withInitial {
+private val accountUpdatedAtSameDayFormatter = ThreadLocal.withInitial {
     SimpleDateFormat("HH:mm 갱신", Locale.KOREA)
 }
 
-private fun formatAccountUpdatedAtTime(updatedAt: Long): String {
+private val accountUpdatedAtWithDateFormatter = ThreadLocal.withInitial {
+    SimpleDateFormat("M/d HH:mm 갱신", Locale.KOREA)
+}
+
+private fun formatAccountUpdatedAtTime(updatedAt: Long, nowMillis: Long): String {
     return runCatching {
-        val formatter = accountUpdatedAtFormatter.get() ?: SimpleDateFormat("HH:mm 갱신", Locale.KOREA)
+        val updatedCal = Calendar.getInstance().apply { timeInMillis = updatedAt }
+        val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val isSameDay = updatedCal.get(Calendar.YEAR) == nowCal.get(Calendar.YEAR) &&
+            updatedCal.get(Calendar.DAY_OF_YEAR) == nowCal.get(Calendar.DAY_OF_YEAR)
+        val formatter = if (isSameDay) {
+            accountUpdatedAtSameDayFormatter.get() ?: SimpleDateFormat("HH:mm 갱신", Locale.KOREA)
+        } else {
+            accountUpdatedAtWithDateFormatter.get() ?: SimpleDateFormat("M/d HH:mm 갱신", Locale.KOREA)
+        }
         formatter.format(Date(updatedAt))
     }.getOrDefault("")
 }
