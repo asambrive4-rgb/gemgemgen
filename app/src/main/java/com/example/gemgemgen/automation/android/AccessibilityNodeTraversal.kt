@@ -264,6 +264,8 @@ internal fun AccessibilityNodeInfo.nodeBounds(): NodeBounds? {
     val rect = Rect()
     getBoundsInScreen(rect)
     if (rect.isEmpty) return null
+    // 닫힌 사이드바 등 화면 밖 노드는 중심이 음수라 탭 대상이 될 수 없으므로 "보이지 않음"으로 취급한다
+    if (rect.centerX() < 0 || rect.centerY() < 0) return null
 
     return NodeBounds(
         left = rect.left,

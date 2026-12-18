@@ -331,6 +331,11 @@ class GeminiAccessibilityService : AccessibilityService() {
     }
 
     private fun tapCoordinates(x: Float, y: Float, onCompleted: (() -> Unit)? = null): Boolean {
+        // 화면 밖(음수/비정상) 좌표는 시스템이 예외로 앱을 죽이므로 탭 자체를 막는다
+        if (!x.isFinite() || !y.isFinite() || x < 0f || y < 0f) {
+            onCompleted?.invoke()
+            return false
+        }
         val tapPath = Path().apply {
             moveTo(x, y)
         }
