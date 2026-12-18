@@ -14,14 +14,6 @@ import org.junit.Test
 
 class AutomationUiTextTest {
     @Test
-    fun accessibilityPrompt_mentionsServiceName() {
-        assertTrue(
-            AutomationUiText.ACCESSIBILITY_PROMPT_MESSAGE.contains("GemGemGen 자동화")
-        )
-        assertEquals("접근성 서비스 필요", AutomationUiText.ACCESSIBILITY_PROMPT_TITLE)
-    }
-
-    @Test
     fun statusText_showsStoppedState() {
         assertEquals(
             "자동화 중지",

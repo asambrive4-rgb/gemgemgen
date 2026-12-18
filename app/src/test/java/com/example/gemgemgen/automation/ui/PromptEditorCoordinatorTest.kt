@@ -23,14 +23,19 @@ class PromptEditorCoordinatorTest {
 
     private fun createCoordinator(
         initialPrompt: String = "",
-        onPromptTextChanged: ((String) -> Unit)? = null
+        clipboardText: String = "",
+        onPromptTextChanged: ((String) -> Unit)? = null,
+        onEmptyClipboardImport: (() -> Unit)? = null,
+        onPromptCopied: (() -> Unit)? = null
     ): PromptEditorCoordinator {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         return PromptEditorCoordinator(
-            clipboardGateway = TestClipboardGateway(),
+            clipboardGateway = TestClipboardGateway(clipboardText),
             scope = scope,
             initialPrompt = initialPrompt,
-            onPromptTextChanged = onPromptTextChanged
+            onPromptTextChanged = onPromptTextChanged,
+            onEmptyClipboardImport = onEmptyClipboardImport,
+            onPromptCopied = onPromptCopied
         )
     }
 
@@ -169,5 +174,65 @@ class PromptEditorCoordinatorTest {
 
         assertEquals("freshly typed prompt", latestSyncedPrompt)
         assertEquals("freshly typed prompt", coordinator.currentPromptTemplateText())
+    }
+
+    @Test
+    fun onPromptTemplateFromEditor_updatesUiStateWhenExperimentTagChanges() {
+        val coordinator = createCoordinator("normal prompt")
+        assertEquals("normal prompt", coordinator.editorUiState.value.promptTemplate)
+
+        // {{실험}} 태그가 새로 입력되면 UI 상태도 즉시 갱신되어 실험 UI가 활성화되어야 함
+        coordinator.onPromptTemplateFromEditor("normal prompt {{실험}}")
+        assertEquals("normal prompt {{실험}}", coordinator.editorUiState.value.promptTemplate)
+
+        // {{실험}} 태그가 제거되면 UI 상태도 즉시 갱신되어야 함
+        coordinator.onPromptTemplateFromEditor("normal prompt only")
+        assertEquals("normal prompt only", coordinator.editorUiState.value.promptTemplate)
+    }
+
+    @Test
+    fun setSearchQuery_findsNonOverlappingMatchesOnly() {
+        val coordinator = createCoordinator("aaaaa")
+        coordinator.toggleSearch(true)
+        coordinator.setSearchQuery("aa")
+
+        val matches = coordinator.editorUiState.value.searchMatches
+        assertEquals(2, matches.size)
+        assertEquals(0, matches[0].start)
+        assertEquals(2, matches[0].endExclusive)
+        assertEquals(2, matches[1].start)
+        assertEquals(4, matches[1].endExclusive)
+    }
+
+    @Test
+    fun importPromptFromClipboard_whenBlank_keepsExistingTextAndNotifies() {
+        var emptyNotified = false
+        val coordinator = createCoordinator(
+            initialPrompt = "keep me",
+            clipboardText = "   ",
+            onEmptyClipboardImport = { emptyNotified = true }
+        )
+
+        coordinator.importPromptFromClipboard()
+
+        assertTrue(emptyNotified)
+        assertEquals("keep me", coordinator.currentPromptTemplateText())
+        assertEquals("keep me", coordinator.textFieldState.text.toString())
+    }
+
+    @Test
+    fun copyPromptToClipboard_notifiesWhenCopiedAndSkipsWhenBlank() {
+        var copiedCount = 0
+        val coordinator = createCoordinator(
+            initialPrompt = "copy target",
+            onPromptCopied = { copiedCount += 1 }
+        )
+
+        coordinator.copyPromptToClipboard()
+        assertEquals(1, copiedCount)
+
+        coordinator.onPromptTemplateChange("   ")
+        coordinator.copyPromptToClipboard()
+        assertEquals(1, copiedCount)
     }
 }

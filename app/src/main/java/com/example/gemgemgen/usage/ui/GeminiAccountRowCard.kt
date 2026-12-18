@@ -1,4 +1,4 @@
-// 역할: 다중 계정 모달의 수직 목록에 표시되는 컴팩트 구글 계정 사용량 카드(토스 침전 바닥형 부유 카드, 대표 계정 6dp 풀높이 플러시 액센트 바, 테마별 원형 체크마크 인디케이터, 8dp 게이지 바, 우측 상단 계정 전환·수신 기기 선행 예약 생성 버튼 유지, 자동화 후 반영 확인 중 및 날짜 포함 갱신 시각 표시, 표준 회색 알약 버튼 기반 확인 UI, 소진 Dim UI)를 제공합니다.
+// 역할: 다중 계정 모달의 수직 목록에 표시되는 컴팩트 구글 계정 사용량 카드(토스 침전 바닥형 부유 카드, 대표 계정 6dp 풀높이 플러시 액센트 바, 테마별 원형 체크마크 인디케이터, 8dp 게이지 바, 우측 상단 계정 전환(롱프레스 시 전환 후 자동화 시작)·수신 기기 선행 예약 생성 버튼 유지, 자동화 후 반영 확인 중 및 날짜 포함 갱신 시각 표시, 표준 회색 알약 버튼 기반 확인 UI, 소진 Dim UI)를 제공합니다.
 package com.example.gemgemgen.usage.ui
 
 import androidx.compose.animation.AnimatedVisibility
@@ -8,9 +8,11 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -93,6 +95,7 @@ import java.util.Locale
  * 4. 70%/90% 위험 뱃지 (주의/경고)
  * 5. 개별 계정 [전환] 버튼, [새로고침] 아이콘, [계정 삭제] 메뉴 (더보기 메뉴 및 2단계 확인)
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AccountActionPillButton(
     text: String,
@@ -101,7 +104,9 @@ private fun AccountActionPillButton(
     contentColor: Color,
     contentDesc: String,
     stateDesc: String? = null,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null
 ) {
     Surface(
         shape = RoundedCornerShape(9.dp),
@@ -109,7 +114,11 @@ private fun AccountActionPillButton(
         modifier = Modifier
             .height(32.dp)
             .clip(RoundedCornerShape(9.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+                onLongClickLabel = onLongClickLabel
+            )
             .semantics {
                 role = Role.Button
                 contentDescription = contentDesc
@@ -152,6 +161,7 @@ fun GeminiAccountRowCard(
     onEditAccount: () -> Unit,
     onDeleteAccount: () -> Unit,
     onSwitchAccount: (() -> Unit)? = null,
+    onSwitchAndStartAccount: (() -> Unit)? = null,
     onReserveAccount: (() -> Unit)? = null,
     isReserveEnabled: Boolean = true,
     onMoveAccountGroup: ((GeminiAccountGroup) -> Unit)? = null,
@@ -302,7 +312,13 @@ fun GeminiAccountRowCard(
                             containerColor = brandHighlightColor.copy(alpha = 0.16f),
                             contentColor = brandHighlightColor,
                             contentDesc = "${entry.profile.displayAlias} 계정 전환",
-                            onClick = onSwitchAccount
+                            onClick = onSwitchAccount,
+                            onLongClick = onSwitchAndStartAccount,
+                            onLongClickLabel = if (onSwitchAndStartAccount != null) {
+                                "${entry.profile.displayAlias} 계정 전환 후 자동화 시작"
+                            } else {
+                                null
+                            }
                         )
                     }
 

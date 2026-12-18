@@ -113,4 +113,49 @@ class DataStoreModernizationTest {
         }
         assertEquals("ok", valueRead)
     }
+
+    @Test
+    fun serialDataStoreWriter_executesLatestWriteActionWithoutDropping() = runBlocking {
+        val writer = SerialDataStoreWriter(testScope)
+        val executed = mutableListOf<String>()
+
+        writer.enqueue {
+            delay(80)
+            executed += "first"
+        }
+        // 드레인 진행 중 두 번째/세 번째 쓰기 요청이 들어오면 최신 요청이 유실되지 않고 실행되어야 함
+        delay(10)
+        writer.enqueue {
+            executed += "second"
+        }
+        writer.enqueue {
+            executed += "third"
+        }
+
+        delay(250)
+        assertEquals("first", executed.first())
+        assertEquals("third", executed.last())
+    }
+
+    @Test
+    fun lastRunSnapshotRepository_persistsSnapshotAndDraftTogether() = runBlocking {
+        val file: File = temporaryFolder.newFile("last_run_snapshot.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = testScope,
+            produceFile = { file }
+        )
+        val repo1 = com.example.gemgemgen.automation.android.DataStoreLastRunSnapshotRepository(dataStore, testScope)
+        val snapshot = com.example.gemgemgen.automation.domain.LastRunSnapshot(
+            promptTemplate = "snapshot prompt",
+            repeatCountText = "3"
+        )
+
+        repo1.saveAsync(snapshot)
+        repo1.saveDraft("draft prompt")
+        delay(250)
+
+        val repo2 = com.example.gemgemgen.automation.android.DataStoreLastRunSnapshotRepository(dataStore, testScope)
+        assertEquals(snapshot, repo2.load())
+        assertEquals("draft prompt", repo2.loadDraft())
+    }
 }

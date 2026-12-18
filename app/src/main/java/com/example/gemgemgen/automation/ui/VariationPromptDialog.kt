@@ -5,9 +5,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.RestartAlt
@@ -18,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +34,9 @@ import com.example.gemgemgen.ui.theme.NeuActionChip
 import com.example.gemgemgen.ui.theme.NeuConfigDialogFrame
 import com.example.gemgemgen.ui.theme.NeuInsetBed
 import com.example.gemgemgen.ui.theme.appTextFieldColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun VariationPromptDialog(
@@ -39,6 +45,7 @@ fun VariationPromptDialog(
     onDismiss: () -> Unit
 ) {
     val clipboardGateway = rememberClipboardGateway()
+    val scope = rememberCoroutineScope()
     var text by remember(config.prompt) { mutableStateOf(config.prompt) }
     val promptState = rememberSyncedTextFieldState(
         value = text,
@@ -77,25 +84,38 @@ fun VariationPromptDialog(
                         NeuActionChip(
                             text = "가져오기",
                             icon = Icons.Default.ContentPaste,
-                            onClick = { text = clipboardGateway.readText() }
+                            onClick = {
+                                scope.launch {
+                                    val clip = withContext(Dispatchers.IO) {
+                                        clipboardGateway.readText()
+                                    }
+                                    if (clip.isNotBlank()) {
+                                        text = clip
+                                    }
+                                }
+                            }
                         )
                     }
                 }
 
+                val editorScrollState = rememberScrollState()
                 OutlinedTextField(
                     state = promptState,
                     placeholder = {
                         Text(
                             text = "Gemini에 입력될 변주 생성 프롬프트를 입력하세요.",
                             style = MaterialTheme.typography.bodySmall,
+                            lineHeight = 18.sp,
                             color = AppTheme.colors.textSecondary.copy(alpha = 0.6f)
                         )
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 180.dp, max = 250.dp),
+                        .height(200.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = appTextFieldColors(),
+                    lineLimits = TextFieldLineLimits.MultiLine(),
+                    scrollState = editorScrollState,
                     textStyle = MaterialTheme.typography.bodySmall.copy(
                         color = AppTheme.colors.textPrimary,
                         lineHeight = 18.sp

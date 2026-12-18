@@ -223,39 +223,67 @@ class AnalysisPrecisionEditingTest {
             AnalysisEditPolicy.assemble(source, target, edits, AnalysisReport()))
     }
 
-    @Test fun bothStages_receiveSharedAndCategoryRules_withoutSummaryDependency() {
+    @Test fun bothStages_receiveRoleSpecificRulesAndCategoryScopedSchema() {
         listOf(AnalysisCategory.FREE_EDIT, AnalysisCategory.COMPOSITION, AnalysisCategory.CAMERA_TEXTURE,
             AnalysisCategory.WOMEN_POSE, AnalysisCategory.WOMEN_EXPRESSION).forEach { category ->
             val analysis = AnalysisPromptBuilder.buildAnalysisPrompt(source, category)
             val generation = AnalysisPromptBuilder.buildTxtPrompt(source, category, target.copy(category = category),
                 report, 2, emptyList())
-            listOf(analysis.systemInstruction, generation.systemInstruction).forEach { text ->
-                assertTrue(text.contains(AnalysisPromptBuilder.sharedVisualRules))
-                assertTrue(text.contains(AnalysisPromptBuilder.lengthPolicy))
-                val rule = AnalysisCategoryRules.ruleFor(category)
-                assertTrue(text.contains(rule.required))
-                assertTrue(text.contains(rule.avoid))
-            }
+            val isFreeEdit = category == AnalysisCategory.FREE_EDIT
+            val needsSpatial = isFreeEdit || category == AnalysisCategory.COMPOSITION
+
+            // 마스킹 단계: 경량 마스킹 규칙 + 경계 기준 포함, 생성 전용 lengthPolicy 제외
+            assertTrue(analysis.systemInstruction.contains(AnalysisPromptBuilder.maskingVisualRules))
+            assertTrue(analysis.systemInstruction.contains(AnalysisPromptBuilder.targetBoundaryRules))
+            assertFalse(analysis.systemInstruction.contains(AnalysisPromptBuilder.lengthPolicy))
+            assertEquals(needsSpatial, analysis.systemInstruction.contains(AnalysisPromptBuilder.spatialMaskingRules))
+
+            // 생성 단계: 전체 시각 규칙 + 길이 정책 + 카테고리 상세 규칙 유지
+            val rule = AnalysisCategoryRules.ruleFor(category)
+            assertTrue(generation.systemInstruction.contains(AnalysisPromptBuilder.coreVisualRules))
+            assertTrue(generation.systemInstruction.contains(AnalysisPromptBuilder.lengthPolicy))
+            assertTrue(generation.systemInstruction.contains(rule.required))
+            assertTrue(generation.systemInstruction.contains(rule.avoid))
             assertTrue(generation.systemInstruction.contains("Current visual context:"))
             assertTrue(generation.systemInstruction.contains("Target visual context:"))
+
+            // 마스킹 응답 스키마: 카테고리별 경량화 검증
             val schemaProps = analysis.responseSchema["properties"]!!.jsonObject
             val targetProps = schemaProps["targetSegment"]!!.jsonObject["properties"]!!.jsonObject
             assertEquals(false, targetProps.containsKey("reason"))
             val visualProps = schemaProps["visualContext"]!!.jsonObject["properties"]!!.jsonObject
             assertEquals(false, visualProps.containsKey("visibleElements"))
             assertEquals(false, visualProps.containsKey("hiddenOrUnclearElements"))
-            val targetVisualProps = schemaProps["targetVisualContext"]!!.jsonObject["properties"]!!.jsonObject
-            assertEquals(false, targetVisualProps.containsKey("visibleElements"))
-            assertEquals(false, targetVisualProps.containsKey("hiddenOrUnclearElements"))
-            val cascadingProps = schemaProps["cascadingTrace"]!!.jsonObject["properties"]!!.jsonObject
-            assertEquals(
-                setOf("newlyVisible", "disappearing", "undefinedAreas", "requiredAdjustments", "conflictingSegments"),
-                cascadingProps.keys
-            )
+            assertEquals(needsSpatial, schemaProps.containsKey("targetVisualContext"))
+            assertEquals(needsSpatial, schemaProps.containsKey("cascadingTrace"))
+            assertEquals(isFreeEdit, schemaProps.containsKey("preservedSegments"))
+            if (needsSpatial) {
+                val targetVisualProps = schemaProps["targetVisualContext"]!!.jsonObject["properties"]!!.jsonObject
+                assertEquals(false, targetVisualProps.containsKey("visibleElements"))
+                assertEquals(false, targetVisualProps.containsKey("hiddenOrUnclearElements"))
+                val cascadingProps = schemaProps["cascadingTrace"]!!.jsonObject["properties"]!!.jsonObject
+                assertEquals(
+                    setOf("newlyVisible", "disappearing", "undefinedAreas", "requiredAdjustments", "conflictingSegments"),
+                    cascadingProps.keys
+                )
+            }
+
             val fields = generation.responseSchema["items"]!!.jsonObject["properties"]!!.jsonObject
-            assertEquals(category == AnalysisCategory.FREE_EDIT, fields.containsKey("edits"))
-            assertEquals(category != AnalysisCategory.FREE_EDIT, fields.containsKey("text"))
+            assertEquals(isFreeEdit, fields.containsKey("edits"))
+            assertEquals(!isFreeEdit, fields.containsKey("text"))
             assertEquals(false, fields.containsKey("explanation"))
+        }
+    }
+
+    @Test fun reportParser_normalizesSentinelClarificationAndFallsBackTargetVisualContext() {
+        listOf("없음", "None", "N/A", "해당 없음").forEach { sentinel ->
+            val parsed = AnalysisResponseParser.parseReport("""{
+                "targetSegment":{"exactText":"상반신 촬영."},
+                "visualContext":{"viewpoint":"정면","distance":"중거리","visibleScope":"상반신","cameraAngle":"아이레벨"},
+                "clarificationQuestion":"$sentinel"
+            }""", source)
+            assertEquals("", parsed.clarificationQuestion)
+            assertEquals(parsed.visualContext, parsed.targetVisualContext)
         }
     }
 
@@ -281,14 +309,40 @@ class AnalysisPrecisionEditingTest {
         // 2. 포맷팅된 문자열이 정상 포함되었는지 검증
         assertTrue(instruction.contains("Suggested edit locations: \"상반신 촬영.\""))
         assertTrue(instruction.contains("Target visual context: viewpoint=알 수 없음, distance=알 수 없음, scope=전신, angle=알 수 없음"))
-        assertTrue(instruction.contains("Five cascading checks: newlyVisible=[발, 지지면]"))
+        assertTrue(instruction.contains("- Cascading checks: newlyVisible=[발, 지지면]"))
         assertTrue(instruction.contains("conflictingSegments=[\"발과 바닥은 보이지 않는다.\"]"))
         assertTrue(instruction.contains("Protected source ranges: \"System Instruction"))
         assertTrue(instruction.contains("Keep identity."))
+        assertFalse(instruction.contains("clarificationQuestion"))
+        assertFalse(instruction.contains("User directive (top priority"))
 
         // 3. 중복된 variationGoal(- Variation goal:) 문구 제거 검증
         assertFalse(instruction.contains("- Variation goal:"))
         assertTrue(instruction.contains("Variation goal (from analysis; follow this as the primary creative objective):"))
         assertTrue(instruction.contains("전신 구도로 확장하고 디테일 보완"))
+    }
+
+    @Test fun buildTxtPrompt_omitsEmptyContextNoiseAndUsesLanguageNeutralSchema() {
+        val sameContext = AnalysisVisualContext("정면", "중거리", "상반신", "아이레벨")
+        val localTarget = target.copy(category = AnalysisCategory.WOMEN_CLOTHING)
+        val payload = AnalysisPromptBuilder.buildTxtPrompt(
+            sourcePrompt = source,
+            category = AnalysisCategory.WOMEN_CLOTHING,
+            targetSegment = localTarget,
+            analysisReport = AnalysisReport(
+                visualContext = sameContext,
+                targetVisualContext = sameContext,
+                variationGoal = "실루엣 변주"
+            ),
+            count = 5,
+            selectedHints = emptyList()
+        )
+        assertFalse(payload.systemInstruction.contains("Target visual context:"))
+        assertFalse(payload.systemInstruction.contains("Cascading checks:"))
+        assertFalse(payload.systemInstruction.contains("Protected source ranges:"))
+        assertTrue(payload.systemInstruction.contains("Make each of the 5 candidates clearly distinct"))
+        val textDesc = payload.responseSchema["items"]!!.jsonObject["properties"]!!
+            .jsonObject["text"]!!.jsonObject["description"].toString()
+        assertFalse(textDesc.contains("한국어"))
     }
 }

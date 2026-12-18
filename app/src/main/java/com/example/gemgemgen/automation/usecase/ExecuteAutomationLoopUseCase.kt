@@ -10,9 +10,11 @@ import com.example.gemgemgen.core.AppDispatchers
 import com.example.gemgemgen.core.ClipboardGateway
 import com.example.gemgemgen.wildcard.domain.WildcardSet
 import com.example.gemgemgen.wildcard.usecase.WildcardSetRepository
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -45,10 +47,13 @@ class ExecuteAutomationLoopUseCase(
     )
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
+    @Volatile
     private var currentRun: CurrentRun? = null
     private var cleanupJob: Job? = null
+    @Volatile
     private var isPreparingRun = false
     /** 준비 중이거나 실행 중일 때 목표 회차. 종료 시 null. */
+    @Volatile
     private var sessionRepeatCount: Int? = null
     private val _runState = MutableStateFlow<AutomationRunState>(AutomationRunState.Idle)
     val runState: StateFlow<AutomationRunState> = _runState.asStateFlow()
@@ -181,52 +186,72 @@ class ExecuteAutomationLoopUseCase(
             is ImeSwitchResult.Success -> imeSwitchResult.session
         }
 
-        val animationSession = withContext(dispatchers.io) {
-            manageAnimationScaleUseCase?.disableAnimations()
-        }
-
-        val run = CurrentRun(
-            targetApp = request.targetApp,
-            imeSession = imeSession,
-            animationSession = animationSession,
-            promptGateway = promptGateway,
-            promptTemplate = request.promptTemplate,
-            repeatCount = sessionRepeatCount ?: preparedRun.repeatCount,
-            wildcards = preparedRun.wildcards,
-            promptPlan = preparedRun.promptPlan,
-            flowImageCount = request.flowImageCount
-        ).also { currentRun = it }
-
-        // =========================================================================================
-        // [주의: 사용자 명시적 요구 기능 - 임의 삭제 절대 금지]
-        // - 기능: 자동화 시작 시 사용자의 원본 프롬프트 템플릿을 시스템 클립보드에 1회 백업
-        // - 목적: 자동화 오류 발생 시 수동 복구 및 타 앱 수동 붙여넣기 편의성 제공
-        // - 규칙: 성능 최적화, 클립보드 오염 방지, 미사용 코드 정리 등의 이유로 이 블록을
-        //         삭제하거나 @Suppress("UNUSED_PARAMETER") 처리하지 마세요.
-        //         비활성화는 반드시 설정 화면의 토글(AutomationSettingsStore)을 통해서만 제어합니다.
-        // =========================================================================================
-        if (isCopyPromptOnStartEnabled?.invoke() != false) {
-            withContext(dispatchers.io) {
-                clipboardGateway?.writeText(request.promptTemplate)
+        var animationSession: AnimationScaleSession? = null
+        var createdRun: CurrentRun? = null
+        try {
+            animationSession = withContext(dispatchers.io) {
+                manageAnimationScaleUseCase?.disableAnimations()
             }
-        }
 
-        updateRunState(run, "${request.targetApp.displayName} 앱 실행 중", onStateChange)
-        if (!targetAppLauncher.launch(request.targetApp)) {
-            return finishRun(
-                run = run,
-                state = AutomationRunState.Failure(
-                    "${request.targetApp.displayName} 앱을 찾지 못했습니다."
-                ),
-                onStateChange = onStateChange
-            )
-        }
+            val run = CurrentRun(
+                targetApp = request.targetApp,
+                imeSession = imeSession,
+                animationSession = animationSession,
+                promptGateway = promptGateway,
+                promptTemplate = request.promptTemplate,
+                repeatCount = sessionRepeatCount ?: preparedRun.repeatCount,
+                wildcards = preparedRun.wildcards,
+                promptPlan = preparedRun.promptPlan,
+                flowImageCount = request.flowImageCount
+            ).also {
+                createdRun = it
+                currentRun = it
+            }
 
-        if (request.targetApp == AutomationTargetApp.FLOW) {
-            sendNextPrompt(run, onStateChange)
-        } else {
-            // Gemini 자동화에서 MARKER_PROMPT 전송은 필수 기능이다. 이 분기는 현재 FLOW를 제외한 모든 대상 앱에 공통 적용된다.
-            sendMarker(run, onStateChange)
+            // =========================================================================================
+            // [주의: 사용자 명시적 요구 기능 - 임의 삭제 절대 금지]
+            // - 기능: 자동화 시작 시 사용자의 원본 프롬프트 템플릿을 시스템 클립보드에 1회 백업
+            // - 목적: 자동화 오류 발생 시 수동 복구 및 타 앱 수동 붙여넣기 편의성 제공
+            // - 규칙: 성능 최적화, 클립보드 오염 방지, 미사용 코드 정리 등의 이유로 이 블록을
+            //         삭제하거나 @Suppress("UNUSED_PARAMETER") 처리하지 마세요.
+            //         비활성화는 반드시 설정 화면의 토글(AutomationSettingsStore)을 통해서만 제어합니다.
+            // =========================================================================================
+            if (isCopyPromptOnStartEnabled?.invoke() != false) {
+                withContext(dispatchers.io) {
+                    clipboardGateway?.writeText(request.promptTemplate)
+                }
+            }
+
+            updateRunState(run, "${request.targetApp.displayName} 앱 실행 중", onStateChange)
+            if (!targetAppLauncher.launch(request.targetApp)) {
+                return finishRun(
+                    run = run,
+                    state = AutomationRunState.Failure(
+                        "${request.targetApp.displayName} 앱을 찾지 못했습니다."
+                    ),
+                    onStateChange = onStateChange
+                )
+            }
+
+            if (request.targetApp == AutomationTargetApp.FLOW) {
+                sendNextPrompt(run, onStateChange)
+            } else {
+                // Gemini 자동화에서 MARKER_PROMPT 전송은 필수 기능이다. 이 분기는 현재 FLOW를 제외한 모든 대상 앱에 공통 적용된다.
+                sendMarker(run, onStateChange)
+            }
+        } catch (error: CancellationException) {
+            val shouldRestore = createdRun?.markFinished() ?: true
+            if (shouldRestore) {
+                currentRun = null
+                clearSessionRepeatCount()
+                withContext(NonCancellable + dispatchers.io) {
+                    animationSession?.let { session ->
+                        manageAnimationScaleUseCase?.restore(session)
+                    }
+                    manageImeUseCase.restore(imeSession)
+                }
+            }
+            throw error
         }
     }
 
@@ -316,9 +341,8 @@ class ExecuteAutomationLoopUseCase(
         state: AutomationRunState,
         onStateChange: ((AutomationRunState) -> Unit)?
     ) {
-        if (run.finished) return
+        if (!run.markFinished()) return
 
-        run.finished = true
         emitState(AutomationRunState.Running("원래 입력기로 복구 중"), onStateChange)
 
         cleanupJob = scope.launch {
@@ -374,14 +398,19 @@ class ExecuteAutomationLoopUseCase(
         val animationSession: AnimationScaleSession?,
         val promptGateway: PromptAutomationGateway,
         val promptTemplate: String,
-        var repeatCount: Int,
+        @Volatile var repeatCount: Int,
         val wildcards: List<WildcardSet>,
         val promptPlan: PromptGenerator.CompiledPrompt,
         val flowImageCount: Int = AppDefaults.DEFAULT_FLOW_IMAGE_COUNT,
-        var currentIndex: Int = 0,
-        var successCount: Int = 0,
-        var finished: Boolean = false
-    )
+        @Volatile var currentIndex: Int = 0,
+        @Volatile var successCount: Int = 0,
+        private val finishedFlag: AtomicBoolean = AtomicBoolean(false)
+    ) {
+        val finished: Boolean
+            get() = finishedFlag.get()
+
+        fun markFinished(): Boolean = finishedFlag.compareAndSet(false, true)
+    }
 
     companion object {
         const val MARKER_PROMPT = "자연수의 가장 첫 번째 숫자를 숫자 하나로만 답해줘"

@@ -1,4 +1,4 @@
-﻿// 역할: 자동화 실행(프롬프트 실험 모드 조건 검증 포함), 변주, 앱 제어, 메모리 정리, Gemini 계정 전환 및 송신 기기 대기·수신 기기 예약 생성 등 전반적인 실행 인가 정책을 총괄하는 도메인 정책입니다.
+﻿// 역할: 자동화 실행(프롬프트 실험 모드 조건 검증 포함), 변주, 앱 제어, 메모리 정리, Gemini 계정 전환·전환 후 자동화 시작 및 송신 기기 대기·수신 기기 예약 생성 등 전반적인 실행 인가 정책을 총괄하는 도메인 정책입니다.
 package com.example.gemgemgen.automation.domain
 
 import com.example.gemgemgen.environment.domain.EnvironmentStatus
@@ -346,6 +346,115 @@ object AutomationExecutionPolicy {
         exhaustionReason: GeminiQuotaExhaustionReason? = null
     ): Boolean = reservePreGenerationUnavailableReason(
         mode = mode,
+        targetApp = targetApp,
+        remoteAutomationStatus = remoteAutomationStatus,
+        promptTemplate = promptTemplate,
+        isRunning = isRunning,
+        isVariationRunning = isVariationRunning,
+        isMaintenanceBusy = isMaintenanceBusy,
+        isStartInProgress = isStartInProgress,
+        isExperimentMode = isExperimentMode,
+        selectedExperimentItem = selectedExperimentItem,
+        exhaustionReason = exhaustionReason
+    ) == null
+
+    /**
+     * 계정 사용량 화면에서 [전환] 롱프레스로 계정 전환 후 이미지 자동화를 바로 시작할 수 없는 사유를 반환합니다.
+     * 송신(SENDER) 모드에서는 송신·수신 기기를 동시에 전환한 뒤 원격 자동화를 시작하며,
+     * 일반(NORMAL) 모드에서는 로컬 계정을 전환한 뒤 로컬 자동화를 시작합니다.
+     * 실행 가능한 경우 null을 반환합니다.
+     */
+    fun switchAndStartAutomationUnavailableReason(
+        mode: AutomationMode,
+        environmentStatus: EnvironmentStatus,
+        targetApp: AutomationTargetApp,
+        remoteAutomationStatus: RemoteAutomationStatus,
+        promptTemplate: String,
+        isRunning: Boolean,
+        isVariationRunning: Boolean = false,
+        isMaintenanceBusy: Boolean = false,
+        isStartInProgress: Boolean = false,
+        isExperimentMode: Boolean = false,
+        selectedExperimentItem: PromptExperimentItem? = null,
+        exhaustionReason: GeminiQuotaExhaustionReason? = null
+    ): String? {
+        if (mode == AutomationMode.RECEIVER) {
+            return "수신 모드에서는 전환 후 자동화를 시작할 수 없습니다."
+        }
+        if (targetApp != AutomationTargetApp.GEMINI) {
+            return "대상 앱이 Gemini로 선택된 경우에만 전환 후 시작할 수 있습니다."
+        }
+        when (exhaustionReason) {
+            GeminiQuotaExhaustionReason.SUSPENDED ->
+                return "당분간 사용 금지 상태인 계정은 전환 후 시작할 수 없습니다."
+            GeminiQuotaExhaustionReason.MANUAL_EXHAUSTED ->
+                return "수동 소진 처리된 계정은 전환 후 시작할 수 없습니다."
+            GeminiQuotaExhaustionReason.FIVE_HOUR_EXHAUSTED,
+            GeminiQuotaExhaustionReason.WEEKLY_EXHAUSTED ->
+                return "사용량이 소진된 계정은 전환 후 시작할 수 없습니다."
+            null -> Unit
+        }
+        if (!environmentStatus.isGeminiInstalled) {
+            return "Gemini 앱이 설치되어 있지 않습니다."
+        }
+        if (!environmentStatus.isAccessibilityServiceEnabled) {
+            return "접근성 서비스를 먼저 켜주세요."
+        }
+        when (mode) {
+            AutomationMode.SENDER -> {
+                if (!remoteAutomationStatus.canSend) {
+                    return "연결된 수신 기기가 없습니다. 송신·수신 연결 상태를 확인해주세요."
+                }
+            }
+            AutomationMode.NORMAL -> {
+                if (!environmentStatus.hasWriteSecureSettingsPermission) {
+                    return "WRITE_SECURE_SETTINGS 권한을 먼저 허용해주세요."
+                }
+                if (!environmentStatus.isWildcardDirectoryAccessible) {
+                    return "와일드카드 폴더 접근 권한을 먼저 설정해주세요."
+                }
+            }
+            AutomationMode.RECEIVER -> Unit
+        }
+        if (isRunning || isStartInProgress) {
+            return "자동화가 이미 실행 중입니다."
+        }
+        if (isVariationRunning) {
+            return "변주 자동화 실행 중에는 전환 후 시작할 수 없습니다."
+        }
+        if (isMaintenanceBusy) {
+            return "유지보수 작업이 진행 중입니다."
+        }
+        PromptExperimentPolicy.validateExperimentReady(
+            isExperimentMode = isExperimentMode,
+            promptTemplate = promptTemplate,
+            selectedItem = selectedExperimentItem
+        )?.let { return it }
+        if (!hasPromptTemplate(promptTemplate)) {
+            return "프롬프트를 먼저 입력해주세요."
+        }
+        return null
+    }
+
+    /**
+     * 계정 사용량 화면에서 [전환] 롱프레스로 계정 전환 후 자동화 시작 가능 여부를 판정합니다.
+     */
+    fun canSwitchAndStartAutomation(
+        mode: AutomationMode,
+        environmentStatus: EnvironmentStatus,
+        targetApp: AutomationTargetApp,
+        remoteAutomationStatus: RemoteAutomationStatus,
+        promptTemplate: String,
+        isRunning: Boolean,
+        isVariationRunning: Boolean = false,
+        isMaintenanceBusy: Boolean = false,
+        isStartInProgress: Boolean = false,
+        isExperimentMode: Boolean = false,
+        selectedExperimentItem: PromptExperimentItem? = null,
+        exhaustionReason: GeminiQuotaExhaustionReason? = null
+    ): Boolean = switchAndStartAutomationUnavailableReason(
+        mode = mode,
+        environmentStatus = environmentStatus,
         targetApp = targetApp,
         remoteAutomationStatus = remoteAutomationStatus,
         promptTemplate = promptTemplate,

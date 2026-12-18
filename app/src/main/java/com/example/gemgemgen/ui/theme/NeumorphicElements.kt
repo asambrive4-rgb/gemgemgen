@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
@@ -254,36 +256,59 @@ fun <T : Any> AppDialogHostShell(
     content: @Composable (T) -> Unit
 ) {
     val focusManager = LocalFocusManager.current
+    val clearInputFocus = remember(focusManager) {
+        { focusManager.clearFocus(force = true) }
+    }
     Dialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(
             dismissOnBackPress = isDismissible,
             dismissOnClickOutside = isDismissible,
-            usePlatformDefaultWidth = false
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
         )
     ) {
-        Surface(
-            modifier = modifier
-                .padding(24.dp)
-                .imePadding()
-                .widthIn(min = 280.dp, max = 560.dp)
-                .fillMaxWidth()
-                .wrapContentHeight()
-                .clearFocusOnOutsideTap { focusManager.clearFocus(force = true) },
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 4.dp
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = isDismissible,
+                    onClick = onDismissRequest
+                )
+                .systemBarsPadding()
+                .imePadding(),
+            contentAlignment = Alignment.Center
         ) {
-            AnimatedContent(
-                targetState = activeDialog,
-                contentKey = contentKey,
-                transitionSpec = {
-                    fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(140))
-                },
-                contentAlignment = Alignment.Center,
-                label = label
-            ) { targetDialog ->
-                content(targetDialog)
+            Surface(
+                modifier = modifier
+                    .padding(24.dp)
+                    .widthIn(min = 280.dp, max = 560.dp)
+                    .fillMaxWidth()
+                    .wrapContentHeight()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .clearFocusOnOutsideTap(clearInputFocus),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 4.dp
+            ) {
+                AnimatedContent(
+                    targetState = activeDialog,
+                    contentKey = contentKey,
+                    transitionSpec = {
+                        (fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(140)))
+                            .using(null)
+                    },
+                    contentAlignment = Alignment.Center,
+                    label = label
+                ) { targetDialog ->
+                    content(targetDialog)
+                }
             }
         }
     }
@@ -434,20 +459,36 @@ fun NeuModalDialogFrame(
     }
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Box(
-            modifier = modifier
-                .fillMaxWidth(widthFraction)
-                .wrapContentHeight()
-                .imePadding()
-                .clearFocusOnOutsideTap(clearInputFocus),
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
+                .systemBarsPadding()
+                .imePadding(),
             contentAlignment = Alignment.Center
         ) {
             NeuCard(
                 shape = RoundedCornerShape(24.dp),
                 elevation = 4.dp,
-                modifier = Modifier.fillMaxWidth()
+                modifier = modifier
+                    .fillMaxWidth(widthFraction)
+                    .padding(vertical = 12.dp)
+                    .wrapContentHeight()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .clearFocusOnOutsideTap(clearInputFocus)
             ) {
                 Column(
                     modifier = Modifier

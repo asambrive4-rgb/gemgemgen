@@ -1,4 +1,4 @@
-﻿// 역할: 자동화 실행, 변주, 앱 제어, 메모리 정리, Gemini 계정 전환 및 송신 기기 대기·수신 기기 선행(예약) 생성 인가 정책의 도메인 규칙을 검증합니다.
+﻿// 역할: 자동화 실행, 변주, 앱 제어, 메모리 정리, Gemini 계정 전환·전환 후 자동화 시작 및 송신 기기 대기·수신 기기 선행(예약) 생성 인가 정책의 도메인 규칙을 검증합니다.
 package com.example.gemgemgen
 
 import com.example.gemgemgen.automation.domain.AutomationExecutionPolicy
@@ -458,6 +458,141 @@ class AutomationExecutionPolicyTest {
             AutomationExecutionPolicy.canSwitchSenderLocalAccount(
                 mode = AutomationMode.NORMAL,
                 environmentStatus = readyEnvironment()
+            )
+        )
+    }
+
+    @Test
+    fun switchAndStartAutomationUnavailableReason_validatesSenderNormalReceiverAndConstraints() {
+        val pairedStatus = RemoteAutomationStatus(
+            isPaired = true,
+            peerDeviceName = "S25 FE",
+            connectionState = RemoteConnectionState.CONNECTED
+        )
+
+        // 송신 모드 정상 조건
+        assertNull(
+            AutomationExecutionPolicy.switchAndStartAutomationUnavailableReason(
+                mode = AutomationMode.SENDER,
+                environmentStatus = readyEnvironment(),
+                targetApp = AutomationTargetApp.GEMINI,
+                remoteAutomationStatus = pairedStatus,
+                promptTemplate = "portrait prompt",
+                isRunning = false
+            )
+        )
+        assertTrue(
+            AutomationExecutionPolicy.canSwitchAndStartAutomation(
+                mode = AutomationMode.SENDER,
+                environmentStatus = readyEnvironment(),
+                targetApp = AutomationTargetApp.GEMINI,
+                remoteAutomationStatus = pairedStatus,
+                promptTemplate = "portrait prompt",
+                isRunning = false
+            )
+        )
+
+        // 일반 모드 정상 조건
+        assertNull(
+            AutomationExecutionPolicy.switchAndStartAutomationUnavailableReason(
+                mode = AutomationMode.NORMAL,
+                environmentStatus = readyEnvironment(),
+                targetApp = AutomationTargetApp.GEMINI,
+                remoteAutomationStatus = RemoteAutomationStatus(),
+                promptTemplate = "portrait prompt",
+                isRunning = false
+            )
+        )
+
+        // 수신 모드 불가
+        assertNotNull(
+            AutomationExecutionPolicy.switchAndStartAutomationUnavailableReason(
+                mode = AutomationMode.RECEIVER,
+                environmentStatus = readyEnvironment(),
+                targetApp = AutomationTargetApp.GEMINI,
+                remoteAutomationStatus = pairedStatus,
+                promptTemplate = "portrait prompt",
+                isRunning = false
+            )
+        )
+
+        // 송신 모드에서 로컬 접근성/Gemini 미충족 시 불가 (송신 기기도 동시 전환 필요)
+        assertNotNull(
+            AutomationExecutionPolicy.switchAndStartAutomationUnavailableReason(
+                mode = AutomationMode.SENDER,
+                environmentStatus = readyEnvironment().copy(isAccessibilityServiceEnabled = false),
+                targetApp = AutomationTargetApp.GEMINI,
+                remoteAutomationStatus = pairedStatus,
+                promptTemplate = "portrait prompt",
+                isRunning = false
+            )
+        )
+        assertNotNull(
+            AutomationExecutionPolicy.switchAndStartAutomationUnavailableReason(
+                mode = AutomationMode.SENDER,
+                environmentStatus = readyEnvironment().copy(isGeminiInstalled = false),
+                targetApp = AutomationTargetApp.GEMINI,
+                remoteAutomationStatus = pairedStatus,
+                promptTemplate = "portrait prompt",
+                isRunning = false
+            )
+        )
+
+        // 송신 모드에서 수신 기기 미연결 시 불가
+        assertNotNull(
+            AutomationExecutionPolicy.switchAndStartAutomationUnavailableReason(
+                mode = AutomationMode.SENDER,
+                environmentStatus = readyEnvironment(),
+                targetApp = AutomationTargetApp.GEMINI,
+                remoteAutomationStatus = RemoteAutomationStatus(),
+                promptTemplate = "portrait prompt",
+                isRunning = false
+            )
+        )
+
+        // 일반 모드에서 WRITE_SECURE_SETTINGS / 와일드카드 폴더 권한 미충족 시 불가
+        assertNotNull(
+            AutomationExecutionPolicy.switchAndStartAutomationUnavailableReason(
+                mode = AutomationMode.NORMAL,
+                environmentStatus = readyEnvironment().copy(hasWriteSecureSettingsPermission = false),
+                targetApp = AutomationTargetApp.GEMINI,
+                remoteAutomationStatus = RemoteAutomationStatus(),
+                promptTemplate = "portrait prompt",
+                isRunning = false
+            )
+        )
+        assertNotNull(
+            AutomationExecutionPolicy.switchAndStartAutomationUnavailableReason(
+                mode = AutomationMode.NORMAL,
+                environmentStatus = readyEnvironment().copy(isWildcardDirectoryAccessible = false),
+                targetApp = AutomationTargetApp.GEMINI,
+                remoteAutomationStatus = RemoteAutomationStatus(),
+                promptTemplate = "portrait prompt",
+                isRunning = false
+            )
+        )
+
+        // 소진/사용금지 계정 불가
+        val exhaustedReason = AutomationExecutionPolicy.switchAndStartAutomationUnavailableReason(
+            mode = AutomationMode.NORMAL,
+            environmentStatus = readyEnvironment(),
+            targetApp = AutomationTargetApp.GEMINI,
+            remoteAutomationStatus = RemoteAutomationStatus(),
+            promptTemplate = "portrait prompt",
+            isRunning = false,
+            exhaustionReason = GeminiQuotaExhaustionReason.FIVE_HOUR_EXHAUSTED
+        )
+        assertTrue(exhaustedReason?.contains("소진") == true)
+
+        // 프롬프트 비어 있으면 불가
+        assertNotNull(
+            AutomationExecutionPolicy.switchAndStartAutomationUnavailableReason(
+                mode = AutomationMode.NORMAL,
+                environmentStatus = readyEnvironment(),
+                targetApp = AutomationTargetApp.GEMINI,
+                remoteAutomationStatus = RemoteAutomationStatus(),
+                promptTemplate = "   ",
+                isRunning = false
             )
         )
     }

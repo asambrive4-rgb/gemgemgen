@@ -53,7 +53,9 @@ class ManageGeminiApiKeysUseCase(
             val provider = AnalysisProvider.fromStorage(
                 repository.getRoleProvider(role.storageValue)
             )
-            val modelId = repository.getRoleModel(role.storageValue)
+            val modelId = com.example.gemgemgen.core.credential.domain.normalizeLegacyModelId(
+                repository.getRoleModel(role.storageValue)
+            )
             AnalysisRoleModelSetting(role = role, provider = provider, modelId = modelId)
         }
 
@@ -69,7 +71,25 @@ class ManageGeminiApiKeysUseCase(
         role: AnalysisModelRole,
         modelId: String
     ): AnalysisRoleModelSetting = withContext(dispatchers.io) {
-        repository.setRoleModel(role.storageValue, modelId)
+        val normalized = com.example.gemgemgen.core.credential.domain.normalizeLegacyModelId(modelId)
+        repository.setRoleModel(role.storageValue, normalized)
         getRoleSetting(role)
+    }
+
+    suspend fun setRoleEngine(
+        role: AnalysisModelRole,
+        provider: AnalysisProvider,
+        modelId: String
+    ): AnalysisRoleModelSetting = withContext(dispatchers.io) {
+        val normalized = com.example.gemgemgen.core.credential.domain.normalizeLegacyModelId(modelId)
+        repository.setRoleProvider(role.storageValue, provider.storageValue)
+        repository.setRoleModel(role.storageValue, normalized)
+        AnalysisRoleModelSetting(
+            role = role,
+            provider = AnalysisProvider.fromStorage(repository.getRoleProvider(role.storageValue)),
+            modelId = com.example.gemgemgen.core.credential.domain.normalizeLegacyModelId(
+                repository.getRoleModel(role.storageValue)
+            )
+        )
     }
 }

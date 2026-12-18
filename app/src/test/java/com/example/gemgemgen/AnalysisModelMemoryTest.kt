@@ -3,9 +3,10 @@ package com.example.gemgemgen
 
 import com.example.gemgemgen.core.credential.domain.AnalysisModelRole
 import com.example.gemgemgen.core.credential.domain.AnalysisProvider
-import com.example.gemgemgen.analysis.domain.DEFAULT_ANALYSIS_MODEL
-import com.example.gemgemgen.analysis.domain.MODEL_GEMINI_3_5_FLASH_LITE
-import com.example.gemgemgen.analysis.domain.MODEL_GROK_4_5
+import com.example.gemgemgen.core.credential.domain.DEFAULT_ANALYSIS_MODEL
+import com.example.gemgemgen.core.credential.domain.MODEL_GEMINI_3_5_FLASH_LITE
+import com.example.gemgemgen.core.credential.domain.MODEL_GEMINI_4_HYDROGEN
+import com.example.gemgemgen.core.credential.domain.MODEL_GROK_4_5
 import com.example.gemgemgen.core.credential.domain.GeminiApiKeyRecord
 import com.example.gemgemgen.core.credential.usecase.GeminiApiKeyRepository
 import com.example.gemgemgen.core.credential.usecase.ManageGeminiApiKeysUseCase
@@ -36,6 +37,20 @@ class AnalysisModelMemoryTest {
         assertEquals(MODEL_GEMINI_3_5_FLASH_LITE, masking.modelId)
         assertEquals(AnalysisProvider.GROK, generation.provider)
         assertEquals(MODEL_GROK_4_5, generation.modelId)
+    }
+
+    @Test
+    fun legacy37FlashSetting_autoMigratesToHydrogen() = runBlocking {
+        val repository = MemorySettingsRepository()
+        repository.setRoleModel("generation", "gemini-3.7-flash")
+        val manager = ManageGeminiApiKeysUseCase(
+            repository = repository,
+            dispatchers = AppDispatchers(io = Dispatchers.Unconfined)
+        )
+
+        val generation = manager.getRoleSetting(AnalysisModelRole.GENERATION)
+
+        assertEquals(MODEL_GEMINI_4_HYDROGEN, generation.modelId)
     }
 
     private class MemorySettingsRepository : GeminiApiKeyRepository {

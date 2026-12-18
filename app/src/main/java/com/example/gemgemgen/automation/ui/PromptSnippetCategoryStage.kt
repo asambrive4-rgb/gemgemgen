@@ -155,6 +155,7 @@ internal fun SnippetManageCategoriesContent(
                 },
                 resetKey = editingTarget
             )
+            val inputTextStyle = MaterialTheme.typography.bodyMedium
             OutlinedTextField(
                 state = categoryNameState,
                 placeholder = {
@@ -165,12 +166,13 @@ internal fun SnippetManageCategoriesContent(
                             "새 카테고리 이름 (예: 스타일, 카메라, 조명)"
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        fontSize = 12.sp
+                        fontSize = 12.sp,
+                        lineHeight = inputTextStyle.lineHeight
                     )
                 },
                 lineLimits = TextFieldLineLimits.SingleLine,
                 inputTransformation = NoWhitespaceTransformation,
-                textStyle = MaterialTheme.typography.bodyMedium,
+                textStyle = inputTextStyle,
                 shape = RoundedCornerShape(10.dp),
                 colors = appTextFieldColors(),
                 modifier = Modifier.weight(1f)

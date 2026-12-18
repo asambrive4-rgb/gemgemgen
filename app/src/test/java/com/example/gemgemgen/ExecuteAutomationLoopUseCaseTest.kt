@@ -493,6 +493,42 @@ class ExecuteAutomationLoopUseCaseTest {
         assertEquals(null, copiedText)
     }
 
+    @Test
+    fun run_restoresImeAndAnimationScalesWhenCancelledDuringPreparation() = runBlocking {
+        val service = FakePromptAutomationGateway(autoComplete = true)
+        var currentScales = AnimationScales(1.0f, 1.0f, 1.0f)
+        val scaleSettings = object : AnimationScaleSettings {
+            override fun getScales(): AnimationScales = currentScales
+            override fun setScales(scales: AnimationScales): Boolean {
+                currentScales = scales
+                return true
+            }
+        }
+        val animManager = ManageAnimationScaleUseCase(scaleSettings)
+        val automation = automation(
+            service = service,
+            manageAnimationScaleUseCase = animManager,
+            onLaunch = { throw kotlinx.coroutines.CancellationException("cancelled during launch") }
+        )
+
+        var caughtCancellation = false
+        try {
+            automation.run(
+                request = AutomationRunRequest(
+                    promptTemplate = "test",
+                    repeatCountText = "1",
+                    targetApp = AutomationTargetApp.GEMINI
+                )
+            )
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            caughtCancellation = true
+        }
+
+        assertTrue(caughtCancellation)
+        assertEquals(ORIGINAL_IME_ID, defaultImeId)
+        assertEquals(AnimationScales(1.0f, 1.0f, 1.0f), currentScales)
+    }
+
     private var defaultImeId = ORIGINAL_IME_ID
 
     private fun automation(

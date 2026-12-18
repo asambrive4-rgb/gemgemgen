@@ -325,7 +325,7 @@ private fun HeaderIconPillButton(
 
     Box(
         modifier = Modifier
-            .size(34.dp)
+            .size(38.dp)
             .clip(shape)
             .background(bgColor)
             .clickable(onClick = onClick)

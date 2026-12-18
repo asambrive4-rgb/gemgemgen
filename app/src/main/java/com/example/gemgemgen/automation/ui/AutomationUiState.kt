@@ -34,7 +34,6 @@ data class AutomationUiState(
     val automationMode: AutomationMode = AutomationMode.NORMAL,
     val remoteAutomationStatus: RemoteAutomationStatus = RemoteAutomationStatus(),
     val showSettings: Boolean = false,
-    val showAccessibilityPrompt: Boolean = false,
     val isDisconnectingRemote: Boolean = false,
     val isRetryingRemote: Boolean = false,
     val remoteDisconnectMessage: String = "",
@@ -230,6 +229,33 @@ data class AutomationUiState(
         nowMillis: Long,
         isStartInProgress: Boolean = false
     ): String? = reserveAccountBlockReason(
+        exhaustionReason = entry.quotaExhaustionReason(nowMillis),
+        isStartInProgress = isStartInProgress
+    )
+
+    fun switchAndStartAccountBlockReason(
+        exhaustionReason: GeminiQuotaExhaustionReason?,
+        isStartInProgress: Boolean = false
+    ): String? = AutomationExecutionPolicy.switchAndStartAutomationUnavailableReason(
+        mode = automationMode,
+        environmentStatus = environmentStatus,
+        targetApp = selectedTargetApp,
+        remoteAutomationStatus = remoteAutomationStatus,
+        promptTemplate = promptTemplate,
+        isRunning = isRunning,
+        isVariationRunning = isVariationRunning,
+        isMaintenanceBusy = isMaintenanceBusy,
+        isStartInProgress = isStartInProgress,
+        isExperimentMode = isExperimentMode,
+        selectedExperimentItem = selectedExperimentItem,
+        exhaustionReason = exhaustionReason
+    )
+
+    fun switchAndStartAccountBlockReason(
+        entry: GeminiAccountUsageEntry,
+        nowMillis: Long,
+        isStartInProgress: Boolean = false
+    ): String? = switchAndStartAccountBlockReason(
         exhaustionReason = entry.quotaExhaustionReason(nowMillis),
         isStartInProgress = isStartInProgress
     )

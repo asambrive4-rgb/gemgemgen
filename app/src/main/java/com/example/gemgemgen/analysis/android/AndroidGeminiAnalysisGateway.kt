@@ -3,6 +3,9 @@ package com.example.gemgemgen.analysis.android
 
 import com.example.gemgemgen.core.credential.domain.AnalysisPromptPayload
 import com.example.gemgemgen.core.credential.domain.AnalysisProvider
+import com.example.gemgemgen.core.credential.domain.prefersJsonModeWithoutConstrainedSchema
+import com.example.gemgemgen.core.credential.domain.resolveThinkingLevel
+import com.example.gemgemgen.core.credential.domain.supportsSamplingTemperature
 import com.example.gemgemgen.core.credential.usecase.AnalysisAiGateway
 import com.example.gemgemgen.core.credential.domain.AnalysisException
 import java.net.HttpURLConnection
@@ -41,7 +44,9 @@ class AndroidGeminiAnalysisGateway(
             modelId = modelId,
             systemInstruction = payload.systemInstruction,
             userPrompt = payload.userPrompt,
-            responseSchema = payload.responseSchema
+            responseSchema = payload.responseSchema,
+            temperature = payload.temperature,
+            thinkingLevel = payload.thinkingLevel
         )
     }
 
@@ -50,7 +55,9 @@ class AndroidGeminiAnalysisGateway(
         modelId: String,
         systemInstruction: String,
         userPrompt: String,
-        responseSchema: JsonObject
+        responseSchema: JsonObject,
+        temperature: Double?,
+        thinkingLevel: String?
     ): String {
         var attempt = 0
         var currentDelay = initialRetryDelayMillis
@@ -63,7 +70,9 @@ class AndroidGeminiAnalysisGateway(
                     modelId = modelId,
                     systemInstruction = systemInstruction,
                     userPrompt = userPrompt,
-                    responseSchema = responseSchema
+                    responseSchema = responseSchema,
+                    temperature = temperature,
+                    thinkingLevel = thinkingLevel
                 )
             } catch (error: RetryableServerException) {
                 if (attempt > maxRetries) {
@@ -86,7 +95,9 @@ class AndroidGeminiAnalysisGateway(
         modelId: String,
         systemInstruction: String,
         userPrompt: String,
-        responseSchema: JsonObject
+        responseSchema: JsonObject,
+        temperature: Double?,
+        thinkingLevel: String?
     ): String {
         val encodedKey = URLEncoder.encode(apiKey, Charsets.UTF_8.name())
         val url = URL(
@@ -101,9 +112,12 @@ class AndroidGeminiAnalysisGateway(
         }
 
         val body = buildRequestBody(
+            modelId = modelId,
             systemInstruction = systemInstruction,
             userPrompt = userPrompt,
-            responseSchema = responseSchema
+            responseSchema = responseSchema,
+            temperature = temperature,
+            thinkingLevel = thinkingLevel
         )
         val (responseCode, responseText) = executeHttpRequest(connection, body.toString())
 
@@ -121,11 +135,26 @@ class AndroidGeminiAnalysisGateway(
         return extractCandidateText(responseText)
     }
 
-    private fun buildRequestBody(
+    internal fun buildRequestBody(
+        modelId: String,
         systemInstruction: String,
         userPrompt: String,
-        responseSchema: JsonObject
+        responseSchema: JsonObject,
+        temperature: Double?,
+        thinkingLevel: String? = null
     ): JsonObject {
+        // 4 Hydrogen / 3.8 Flash에서는 서버 측 제약 디코딩(responseSchema) 지연·타임아웃을 피하기 위해
+        // generationConfig.responseSchema를 생략하고, JSON 모드 + 시스템 지시 내 스키마 안내로 대체한다.
+        val bypassConstrainedSchema = prefersJsonModeWithoutConstrainedSchema(modelId)
+        val effectiveSystemInstruction = if (bypassConstrainedSchema && responseSchema.isNotEmpty()) {
+            buildString {
+                append(systemInstruction.trim())
+                append("\n\nRespond with ONLY valid JSON matching this schema shape (no markdown fences, no commentary):\n")
+                append(responseSchema.toString())
+            }
+        } else {
+            systemInstruction
+        }
         return buildJsonObject {
             put(
                 "contents",
@@ -149,7 +178,7 @@ class AndroidGeminiAnalysisGateway(
                     put(
                         "parts",
                         buildJsonArray {
-                            add(buildJsonObject { put("text", JsonPrimitive(systemInstruction)) })
+                            add(buildJsonObject { put("text", JsonPrimitive(effectiveSystemInstruction)) })
                         }
                     )
                 }
@@ -157,8 +186,26 @@ class AndroidGeminiAnalysisGateway(
             put(
                 "generationConfig",
                 buildJsonObject {
+                    // 모든 모델에서 유효한 JSON 문법만 출력되도록 JSON 모드는 항상 유지한다.
                     put("responseMimeType", JsonPrimitive("application/json"))
-                    put("responseSchema", responseSchema)
+                    // 제약 디코딩(responseSchema)은 지연 이슈가 없는 모델(예: 3.5 Lite, 3.6 Flash)에서만 활성화한다.
+                    if (!bypassConstrainedSchema) {
+                        put("responseSchema", responseSchema)
+                    }
+                    // Gemini 4 계열은 temperature 파라미터가 deprecated 되어 생략한다.
+                    if (temperature != null && supportsSamplingTemperature(modelId)) {
+                        put("temperature", JsonPrimitive(temperature))
+                    }
+                    // 추론 모델의 기본 과사고(4 Hydrogen=HIGH, 3.8 Flash=MEDIUM)를 막기 위해 모델별 허용 thinkingLevel을 명시한다.
+                    val resolvedThinking = resolveThinkingLevel(modelId, thinkingLevel)
+                    if (resolvedThinking != null) {
+                        put(
+                            "thinkingConfig",
+                            buildJsonObject {
+                                put("thinkingLevel", JsonPrimitive(resolvedThinking))
+                            }
+                        )
+                    }
                 }
             )
         }
@@ -207,7 +254,15 @@ class AndroidGeminiAnalysisGateway(
             throw AnalysisException(detail)
         }
 
-        return resultText
+        return stripCodeFence(resultText)
+    }
+
+    private fun stripCodeFence(text: String): String {
+        val trimmed = text.trim()
+        if (!trimmed.startsWith("```")) return trimmed
+        val withoutOpen = trimmed.removePrefix("```").removePrefix("json").removePrefix("JSON").trimStart()
+        val end = withoutOpen.lastIndexOf("```")
+        return if (end >= 0) withoutOpen.substring(0, end).trim() else withoutOpen.trim()
     }
 
     internal fun formatHttpError(responseCode: Int, responseText: String, modelId: String): String {
@@ -260,7 +315,7 @@ class AndroidGeminiAnalysisGateway(
 
     internal companion object {
         const val CONNECT_TIMEOUT_MILLIS = 15_000
-        const val READ_TIMEOUT_MILLIS = 120_000
+        const val READ_TIMEOUT_MILLIS = 180_000
         const val DEFAULT_MAX_RETRIES = 2
         const val DEFAULT_INITIAL_RETRY_DELAY_MILLIS = 800L
     }

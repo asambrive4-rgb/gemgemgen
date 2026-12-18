@@ -1,9 +1,10 @@
-// 역할: Android 14+ NsdManager ServiceInfoCallback을 통해 동일 와이파이 내 원격 자동화 수신 기기(스마트폰)를 자동 탐색하고 IPv4 주소를 우선 해소하며 세대 토큰·재시도로 재탐색 경합을 차단합니다.
+// 역할: Android 14+ NsdManager ServiceInfoCallback과 Wi-Fi MulticastLock을 통해 동일 와이파이 내 원격 자동화 수신 기기(스마트폰)를 자동 탐색하고 IPv4 주소를 우선 해소하며 세대 토큰·다중 백오프 재시도로 재탐색 경합을 차단합니다.
 package com.example.gemgemgen.remote.android
 
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import com.example.gemgemgen.remote.protocol.RemoteAutomationProtocol
 import java.net.Inet4Address
 import java.util.concurrent.Executor
@@ -26,13 +27,16 @@ internal class RemoteServiceDiscovery(
     private val onLost: (String) -> Unit,
     private val onError: (String) -> Unit
 ) {
-    private val nsdManager = context.getSystemService(NsdManager::class.java)
+    private val appContext = context.applicationContext
+    private val nsdManager = appContext.getSystemService(NsdManager::class.java)
+    private val wifiManager = appContext.getSystemService(WifiManager::class.java)
     private val discoveryLock = Any()
     private val generation = AtomicLong(0L)
     private val retryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var listener: NsdManager.DiscoveryListener? = null
     private var stopDeferred: CompletableDeferred<Unit>? = null
     private var retryJob: Job? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
     private val callbackLock = Any()
     private val activeCallbacks = LinkedHashMap<String, NsdManager.ServiceInfoCallback>()
     // NsdManager는 unregisterServiceInfoCallback 이후에도 ConnectivityThread에서 비동기로
@@ -46,7 +50,8 @@ internal class RemoteServiceDiscovery(
             val myGen = generation.incrementAndGet()
             retryJob?.cancel()
             retryJob = null
-            startDiscoveryLocked(myGen = myGen, allowRetry = true)
+            acquireMulticastLockLocked()
+            startDiscoveryLocked(myGen = myGen, remainingRetries = MAX_START_RETRIES)
         }
     }
 
@@ -78,6 +83,7 @@ internal class RemoteServiceDiscovery(
             retryJob = null
             current = listener
             listener = null
+            releaseMulticastLockLocked()
             if (current != null) {
                 deferred = CompletableDeferred<Unit>().also { stopDeferred = it }
             } else {
@@ -101,7 +107,7 @@ internal class RemoteServiceDiscovery(
         return deferred
     }
 
-    private fun startDiscoveryLocked(myGen: Long, allowRetry: Boolean) {
+    private fun startDiscoveryLocked(myGen: Long, remainingRetries: Int) {
         val created = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) = Unit
 
@@ -189,15 +195,16 @@ internal class RemoteServiceDiscovery(
                     completeMatchingStopDeferred(this)
                     return
                 }
-                if (allowRetry) {
+                if (remainingRetries > 0) {
+                    val attempt = (MAX_START_RETRIES - remainingRetries) + 1
                     synchronized(discoveryLock) {
                         if (generation.get() != myGen) return
                         retryJob?.cancel()
                         retryJob = retryScope.launch {
-                            delay(START_RETRY_DELAY_MS)
+                            delay(START_RETRY_DELAY_MS * attempt)
                             synchronized(discoveryLock) {
                                 if (generation.get() != myGen || listener != null) return@launch
-                                startDiscoveryLocked(myGen = myGen, allowRetry = false)
+                                startDiscoveryLocked(myGen = myGen, remainingRetries = remainingRetries - 1)
                             }
                         }
                     }
@@ -227,17 +234,37 @@ internal class RemoteServiceDiscovery(
                 listener = null
             }
             if (generation.get() != myGen) return
-            if (allowRetry) {
+            if (remainingRetries > 0) {
+                val attempt = (MAX_START_RETRIES - remainingRetries) + 1
                 retryJob?.cancel()
                 retryJob = retryScope.launch {
-                    delay(START_RETRY_DELAY_MS)
+                    delay(START_RETRY_DELAY_MS * attempt)
                     synchronized(discoveryLock) {
                         if (generation.get() != myGen || listener != null) return@launch
-                        startDiscoveryLocked(myGen = myGen, allowRetry = false)
+                        startDiscoveryLocked(myGen = myGen, remainingRetries = remainingRetries - 1)
                     }
                 }
             } else {
                 onError("같은 Wi-Fi의 수신 기기를 검색하지 못했습니다.")
+            }
+        }
+    }
+
+    private fun acquireMulticastLockLocked() {
+        if (multicastLock?.isHeld == true) return
+        runCatching {
+            val lock = multicastLock ?: wifiManager?.createMulticastLock(MULTICAST_LOCK_TAG)?.apply {
+                setReferenceCounted(false)
+                multicastLock = this
+            }
+            lock?.acquire()
+        }
+    }
+
+    private fun releaseMulticastLockLocked() {
+        runCatching {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
             }
         }
     }
@@ -294,7 +321,9 @@ internal class RemoteServiceDiscovery(
     companion object {
         const val ATTRIBUTE_RECEIVER_ID = "receiverId"
         const val ATTRIBUTE_IS_PAIRED = "isPaired"
+        private const val MULTICAST_LOCK_TAG = "gemgemgen:nsd_discovery"
         private const val STOP_WAIT_TIMEOUT_MS = 300L
-        private const val START_RETRY_DELAY_MS = 250L
+        private const val START_RETRY_DELAY_MS = 300L
+        private const val MAX_START_RETRIES = 3
     }
 }

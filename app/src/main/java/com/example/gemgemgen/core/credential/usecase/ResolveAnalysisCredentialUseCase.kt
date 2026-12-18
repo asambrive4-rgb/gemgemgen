@@ -27,7 +27,9 @@ class ResolveAnalysisCredentialUseCase(
             val provider = AnalysisProvider.fromStorage(
                 apiKeyRepository.getRoleProvider(role.storageValue)
             )
-            val modelId = apiKeyRepository.getRoleModel(role.storageValue)
+            val modelId = com.example.gemgemgen.core.credential.domain.normalizeLegacyModelId(
+                apiKeyRepository.getRoleModel(role.storageValue)
+            )
             val token = when (provider) {
                 AnalysisProvider.GEMINI -> {
                     apiKeyRepository.activeKeyValue()

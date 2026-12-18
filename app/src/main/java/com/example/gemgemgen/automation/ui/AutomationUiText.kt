@@ -8,9 +8,6 @@ import com.example.gemgemgen.automation.domain.SelfAppControlBlockReason
 import com.example.gemgemgen.automation.domain.AutomationMode
 
 object AutomationUiText {
-    const val ACCESSIBILITY_PROMPT_TITLE: String = "접근성 서비스 필요"
-    const val ACCESSIBILITY_PROMPT_MESSAGE: String =
-        "자동화를 쓰려면 접근성 서비스「GemGemGen 자동화」를 켜야 합니다. 접근성 설정으로 이동할까요?"
     const val GEMINI_RESTART_STARTING_TEXT: String = "Gemini 재시작 중..."
     const val SELF_APP_TERMINATE_STARTING_TEXT: String = "앱 종료 중..."
     const val GEMINI_RESTART_CANCELED_TEXT: String = "Gemini 재시작을 취소했습니다."
@@ -146,6 +143,18 @@ object AutomationUiText {
     fun receiverAccountSwitchPreparingText(aliasOrEmail: String): String {
         val label = aliasOrEmail.trim().ifBlank { "선택한 계정" }
         return "수신 기기 계정을 '$label'(으)로 전환 중"
+    }
+
+    fun geminiAccountSwitchPreparingText(
+        aliasOrEmail: String,
+        mode: AutomationMode
+    ): String {
+        val label = aliasOrEmail.trim().ifBlank { "선택한 계정" }
+        return if (mode == AutomationMode.SENDER) {
+            "송신·수신 기기 계정을 '$label'(으)로 전환 중"
+        } else {
+            "계정을 '$label'(으)로 전환 중"
+        }
     }
 
     fun senderLocalAccountSwitchUnavailableMessage(state: AutomationUiState): String =

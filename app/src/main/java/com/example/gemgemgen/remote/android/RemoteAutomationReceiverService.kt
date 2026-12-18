@@ -1,4 +1,4 @@
-// 역할: 포그라운드 서비스로 상주하며 고정 기본 포트(폴백 포함) 서버, NSD 수신 등록, Wi-Fi 변동 자가 복구, PC 관찰 구독 및 연결 유지·선점 실행·취소·횟수 변경·메모리 정리·계정 전환을 무인증으로 수신·조율합니다.
+// 역할: 포그라운드 서비스(START_STICKY)로 상주하며 Wi-Fi·멀티캐스트 락, 고정 기본 포트(폴백 포함) 서버 자가 복구, NSD 수신 등록·백오프 재시도, Wi-Fi 변동 복구, PC 관찰 구독 및 연결 유지·선점 실행·취소·횟수 변경·메모리 정리·계정 전환을 무인증으로 수신·조율합니다.
 package com.example.gemgemgen.remote.android
 
 import android.app.KeyguardManager
@@ -15,6 +15,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -61,6 +62,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -81,7 +83,11 @@ class RemoteAutomationReceiverService : Service() {
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var isRegistering = false
     private var pendingRegisterPort: Int? = null
+    private var nsdRetryJob: Job? = null
+    private var nsdRegistrationFailureCount = 0
     @Volatile private var lastRegisteredServiceName: String = ""
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
     private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var lastWifiIpv4: String? = null
     @Volatile private var wasWifiLost: Boolean = false
@@ -100,6 +106,7 @@ class RemoteAutomationReceiverService : Service() {
 
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
+        acquireNetworkLocks()
         val isReady = !store.isUserDisconnected()
         RemoteAutomationStateHub.update {
             it.copy(
@@ -166,13 +173,18 @@ class RemoteAutomationReceiverService : Service() {
                 }
             }
         }
-        return START_NOT_STICKY
+        return if (intent?.action != ACTION_STOP && store.mode() == AutomationMode.RECEIVER) {
+            START_STICKY
+        } else {
+            START_NOT_STICKY
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         unregisterWifiCallback()
+        releaseNetworkLocks()
         val runningSession = activeSession
         if (runningSession != null) {
             emitSessionState(runningSession, AutomationRunState.Stopped, RemoteStateReason.CANCELED)
@@ -235,11 +247,24 @@ class RemoteAutomationReceiverService : Service() {
                 } catch (_: CancellationException) {
                     return@launch
                 } catch (error: Exception) {
-                    if (serverSocket?.isClosed == true) return@launch
-                    RemoteAutomationStateHub.update {
-                        it.copy(message = "수신 대기를 시작하지 못했습니다: ${error.message ?: "네트워크 오류"}")
+                    val closedServer = synchronized(serverLock) {
+                        val current = serverSocket
+                        serverSocket = null
+                        serverJob = null
+                        current
                     }
-                    stopSelf()
+                    if (closedServer?.isClosed == true) return@launch
+                    runCatching { closedServer?.close() }
+                    RemoteAutomationStateHub.update {
+                        it.copy(
+                            isPaired = false,
+                            message = "수신 연결이 흔들려 다시 시작하는 중입니다: ${error.message ?: "네트워크 오류"}"
+                        )
+                    }
+                    delay(SERVER_RESTART_DELAY_MS)
+                    if (store.mode() == AutomationMode.RECEIVER) {
+                        startServer()
+                    }
                 }
             }
         }
@@ -793,12 +818,15 @@ class RemoteAutomationReceiverService : Service() {
             setAttribute("receiverId", store.installationId())
             setAttribute("isPaired", isReady.toString())
         }
+        nsdRetryJob?.cancel()
+        nsdRetryJob = null
         isRegistering = true
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
                 lastRegisteredServiceName = serviceInfo.serviceName
                 val nextPort = synchronized(nsdLock) {
                     isRegistering = false
+                    nsdRegistrationFailureCount = 0
                     val pending = pendingRegisterPort
                     if (pending != null) {
                         pendingRegisterPort = null
@@ -819,15 +847,20 @@ class RemoteAutomationReceiverService : Service() {
             }
 
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                val retryAttempt: Int
                 val nextPort = synchronized(nsdLock) {
                     isRegistering = false
                     registrationListener = null
                     val pending = pendingRegisterPort
                     pendingRegisterPort = null
+                    nsdRegistrationFailureCount += 1
+                    retryAttempt = nsdRegistrationFailureCount
                     pending
                 }
                 if (nextPort != null) {
                     registerService(nextPort)
+                } else if (retryAttempt <= MAX_NSD_REGISTER_RETRIES) {
+                    scheduleNsdRegisterRetry(port = port, attempt = retryAttempt)
                 } else {
                     RemoteAutomationStateHub.update {
                         it.copy(
@@ -868,16 +901,41 @@ class RemoteAutomationReceiverService : Service() {
         runCatching {
             nsdManager.registerService(serviceInfo, NsdManager.PROTOCOL_DNS_SD, listener)
         }.onFailure { error ->
-            isRegistering = false
-            registrationListener = null
-            RemoteAutomationStateHub.update {
-                it.copy(message = "Wi-Fi 수신 서비스 등록 실패: ${error.message ?: "알 수 없는 오류"}")
+            val retryAttempt = synchronized(nsdLock) {
+                isRegistering = false
+                registrationListener = null
+                nsdRegistrationFailureCount += 1
+                nsdRegistrationFailureCount
+            }
+            if (retryAttempt <= MAX_NSD_REGISTER_RETRIES) {
+                scheduleNsdRegisterRetry(port = port, attempt = retryAttempt)
+            } else {
+                RemoteAutomationStateHub.update {
+                    it.copy(message = "Wi-Fi 수신 서비스 등록 실패: ${error.message ?: "알 수 없는 오류"}")
+                }
+            }
+        }
+    }
+
+    private fun scheduleNsdRegisterRetry(port: Int, attempt: Int) {
+        val delayMs = NSD_REGISTER_RETRY_BASE_MS * (1L shl (attempt - 1).coerceAtMost(3))
+        synchronized(nsdLock) {
+            nsdRetryJob?.cancel()
+            nsdRetryJob = serviceScope.launch {
+                delay(delayMs)
+                val activePort = synchronized(serverLock) { serverSocket?.takeIf { !it.isClosed }?.localPort }
+                    ?: port
+                if (activePort > 0 && isWifiConnected()) {
+                    registerService(activePort)
+                }
             }
         }
     }
 
     private fun unregisterService() {
         synchronized(nsdLock) {
+            nsdRetryJob?.cancel()
+            nsdRetryJob = null
             pendingRegisterPort = null
             unregisterServiceLocked()
         }
@@ -949,12 +1007,48 @@ class RemoteAutomationReceiverService : Service() {
         }
         if (changed) {
             wasWifiLost = false
-            val port = synchronized(serverLock) { serverSocket?.localPort }
+            val port = synchronized(serverLock) { serverSocket?.takeIf { !it.isClosed }?.localPort }
             publishEndpointAddress(port)
             if (port != null && port > 0) {
+                synchronized(nsdLock) { nsdRegistrationFailureCount = 0 }
                 reregisterService(port)
+            } else {
+                startServer()
             }
         }
+    }
+
+    private fun acquireNetworkLocks() {
+        val wifiManager = getSystemService(WifiManager::class.java) ?: return
+        runCatching {
+            val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wifiManager.createWifiLock(lockMode, WIFI_LOCK_TAG).apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+        runCatching {
+            multicastLock = wifiManager.createMulticastLock(MULTICAST_LOCK_TAG).apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun releaseNetworkLocks() {
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+        wifiLock = null
+        runCatching {
+            if (multicastLock?.isHeld == true) multicastLock?.release()
+        }
+        multicastLock = null
     }
 
     private fun extractCurrentWifiIpv4(connectivity: ConnectivityManager): String? {
@@ -1032,6 +1126,11 @@ class RemoteAutomationReceiverService : Service() {
         private const val NOTIFICATION_CHANNEL_ID = "remote_automation_receiver"
         private const val NOTIFICATION_ID = 4102
         private const val OBSERVER_HEARTBEAT_MS = 15_000L
+        private const val SERVER_RESTART_DELAY_MS = 1_500L
+        private const val NSD_REGISTER_RETRY_BASE_MS = 1_000L
+        private const val MAX_NSD_REGISTER_RETRIES = 3
+        private const val WIFI_LOCK_TAG = "gemgemgen:receiver_wifi"
+        private const val MULTICAST_LOCK_TAG = "gemgemgen:receiver_multicast"
         private const val ACTION_STOP = "com.example.gemgemgen.remote.STOP_RECEIVER"
         const val ACTION_DISCONNECT = "com.example.gemgemgen.remote.DISCONNECT_RECEIVER"
         const val ACTION_REREGISTER = "com.example.gemgemgen.remote.REREGISTER_RECEIVER"

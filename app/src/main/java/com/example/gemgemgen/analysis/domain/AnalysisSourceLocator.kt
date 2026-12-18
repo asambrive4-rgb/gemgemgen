@@ -5,8 +5,21 @@ package com.example.gemgemgen.analysis.domain
 object AnalysisSourceLocator {
     private val whitespace = Regex("[\\s\\p{Z}]+")
 
-    fun resolve(source: String, requested: AnalysisSourceRange): AnalysisSourceRange {
+    fun resolve(
+        source: String,
+        requested: AnalysisSourceRange,
+        preferredStart: Int? = null,
+        preferredEnd: Int? = null
+    ): AnalysisSourceRange {
         val text = requested.exactText
+        // 이미 검증된 원문 구간이면 재검색 없이 그대로 사용한다.
+        if (requested.startIndex >= 0 &&
+            requested.endIndex >= requested.startIndex &&
+            requested.endIndex <= source.length &&
+            source.substring(requested.startIndex, requested.endIndex) == text
+        ) {
+            return requested
+        }
         // 삽입은 코드가 아는 위치에서만 허용한다. 모델에는 기존 문구를 포함한 편집을 요청한다.
         if (text.isEmpty()) {
             require(requested.startIndex in 0..source.length && requested.endIndex == requested.startIndex) {
@@ -26,10 +39,13 @@ object AnalysisSourceLocator {
         }
         require(matches.isNotEmpty()) { "수정할 문구를 원문에서 찾지 못했습니다. 원문 표현을 유지해 다시 생성해 주세요." }
         val occurrence = requested.occurrence
-        val found = if (occurrence != null && matches.size > 1) {
-            matches.getOrNull(occurrence - 1)
-        } else {
-            matches.singleOrNull()
+        val found = when {
+            occurrence != null && matches.size > 1 -> matches.getOrNull(occurrence - 1)
+            matches.size == 1 -> matches.single()
+            preferredStart != null && preferredEnd != null -> {
+                matches.filter { it.startIndex >= preferredStart && it.endIndex <= preferredEnd }.singleOrNull()
+            }
+            else -> null
         }
         require(found != null) { "같은 문구가 원문에 여러 번 있습니다. 앞뒤 문맥을 포함해 수정 대상을 구분해 주세요." }
         return found

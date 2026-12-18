@@ -97,13 +97,14 @@ fun AccountIsolatedLoginContent(
         return true
     }
 
-    val completeAndCommit = {
-        saved.set(true)
-        // 저장 직후 이어지는 새로고침이 공유 CookieManager를 교체하기 전에 로그인 WebView부터 정리합니다.
+    fun completeAndCommit(resolvedEmailOverride: String? = null) {
+        if (!saved.compareAndSet(false, true)) return
+        // 저장 직후 이어지는 새로고침이 세션을 읽기 전에 로그인 WebView의 쿠키를 flush하고 정리합니다.
         webViewRef?.let { sessionHandler.releaseLoginWebView(it, targetProfile, commitCookies = true) }
         webViewRef = null
         val finalAlias = aliasInput.trim().ifEmpty { targetProfile.displayAlias }
-        onSaveAndFinish(finalAlias, emailInput.trim())
+        val finalEmail = (resolvedEmailOverride ?: emailInput).trim()
+        onSaveAndFinish(finalAlias, finalEmail)
     }
 
     DisposableEffect(targetProfile.id) {
@@ -170,7 +171,7 @@ fun AccountIsolatedLoginContent(
             }
 
             NeuButton(
-                onClick = completeAndCommit,
+                onClick = { completeAndCommit() },
                 isPrimary = true,
                 shape = RoundedCornerShape(10.dp),
                 contentModifier = Modifier.padding(PaddingValues(0.dp)),
@@ -295,8 +296,21 @@ fun AccountIsolatedLoginContent(
                                     return
                                 }
 
-                                // 페이지 본문에 쿠키 설정 오류 안내가 표시된 경우 자동 정화 후 로그인 화면으로 복구
-                                view?.evaluateJavascript(
+                                val shouldAutoComplete = sawAuthRedirect &&
+                                    !url.isNullOrBlank() &&
+                                    url.startsWith("https://gemini.google.com/usage")
+
+                                if (view == null) {
+                                    sessionHandler.commitLoginSession(targetProfile)
+                                    if (shouldAutoComplete) {
+                                        sawAuthRedirect = false
+                                        completeAndCommit()
+                                    }
+                                    return
+                                }
+
+                                // 페이지 본문 검사(CookieMismatch 여부 및 이메일 추출)를 완료한 뒤 커밋·자동 완료를 수행합니다.
+                                view.evaluateJavascript(
                                     """
                                     (function() {
                                         var text = (document.body && document.body.innerText) ? document.body.innerText : '';
@@ -304,32 +318,39 @@ fun AccountIsolatedLoginContent(
                                             text.toLowerCase().indexOf('problem with your cookie settings') !== -1) {
                                             return '__COOKIE_MISMATCH__';
                                         }
-                                        var m = text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+                                        var emailRegex = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+                                        try {
+                                            var nodes = document.querySelectorAll('[aria-label*="@"], [data-email], a[href*="SignOutOptions"]');
+                                            for (var i = 0; i < nodes.length; i++) {
+                                                var attr = (nodes[i].getAttribute('data-email') || nodes[i].getAttribute('aria-label') || nodes[i].textContent || '');
+                                                var match = attr.match(emailRegex);
+                                                if (match && match[0]) return match[0];
+                                            }
+                                        } catch (e) {}
+                                        var m = text.match(emailRegex);
                                         return m ? m[0] : '';
                                     })();
                                     """.trimIndent()
                                 ) { rawJsResult ->
+                                    if (saved.get()) return@evaluateJavascript
                                     val unquoted = rawJsResult?.trim()?.trim('"').orEmpty()
-                                    if (unquoted == "__COOKIE_MISMATCH__" && view != null && recoverCookieMismatch(view)) {
+                                    if (unquoted == "__COOKIE_MISMATCH__" && recoverCookieMismatch(view)) {
                                         return@evaluateJavascript
                                     }
+                                    var resolvedEmail = emailInput
                                     val detected = GeminiUsageParser.extractAccountEmail(unquoted)
                                     if (!detected.isNullOrBlank() &&
                                         emailInput.isBlank() &&
                                         !GeminiAccountProfile.isAliasMismatchWithEmail(aliasInput, detected)
                                     ) {
                                         emailInput = detected
+                                        resolvedEmail = detected
                                     }
-                                }
-
-                                sessionHandler.commitLoginSession(targetProfile)
-
-                                if (sawAuthRedirect &&
-                                    !url.isNullOrBlank() &&
-                                    url.startsWith("https://gemini.google.com/usage")
-                                ) {
-                                    sawAuthRedirect = false
-                                    completeAndCommit()
+                                    sessionHandler.commitLoginSession(targetProfile)
+                                    if (shouldAutoComplete) {
+                                        sawAuthRedirect = false
+                                        completeAndCommit(resolvedEmail)
+                                    }
                                 }
                             }
                         }

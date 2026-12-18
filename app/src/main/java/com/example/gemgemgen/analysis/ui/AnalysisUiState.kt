@@ -14,14 +14,16 @@ import com.example.gemgemgen.analysis.domain.AnalysisTargetSegment
 import com.example.gemgemgen.analysis.domain.AnalysisTxtCountPolicy
 import com.example.gemgemgen.analysis.domain.DEFAULT_ANALYSIS_CATEGORY
 import com.example.gemgemgen.analysis.domain.DEFAULT_ANALYSIS_RESULT_FILE_NAME
-import com.example.gemgemgen.analysis.domain.MODEL_GEMINI_3_5_FLASH_LITE
-import com.example.gemgemgen.analysis.domain.MODEL_GROK_4_5
+import com.example.gemgemgen.core.credential.domain.MODEL_GEMINI_3_5_FLASH_LITE
+import com.example.gemgemgen.core.credential.domain.MODEL_GROK_4_5
 import com.example.gemgemgen.core.credential.domain.GeminiApiKeySummary
 
 data class AnalysisUiState(
     val sourcePrompt: String = "",
     val selectedCategory: AnalysisCategory = DEFAULT_ANALYSIS_CATEGORY,
     val targetSegment: AnalysisTargetSegment? = null,
+    /** 1단계 분석 모델이 도출한 한 줄 변주 목표. */
+    val variationGoal: String = "",
     val status: AnalysisStatus = AnalysisStatus.IDLE,
     val error: String = "",
     val message: String = "",
@@ -32,11 +34,17 @@ data class AnalysisUiState(
     /** 사용자가 직접 만든 추천 방향 칩. 앱을 껐다 켜도 유지된다. */
     val userDirections: List<AnalysisDirection> = emptyList(),
     val showAddDirectionDialog: Boolean = false,
+    /** 추천 방향 칩 추가 다이얼로그 내부 에러 메시지. */
+    val addDirectionError: String = "",
+    /** 삭제 확인 대기 중인 사용자 추천 방향 칩. */
+    val pendingDeleteDirection: AnalysisDirection? = null,
     /** 분석 모델이 되물은 질문. null이 아니면 답변 다이얼로그를 띄운다. */
     val clarificationQuestion: String? = null,
     val generatedCandidates: List<String> = emptyList(),
     /** 마지막 생성 결과의 표시 방식. 후보가 비면 [AnalysisResultPresentation.NONE]. */
     val resultPresentation: AnalysisResultPresentation = AnalysisResultPresentation.NONE,
+    /** 생성 성공 시마다 증가하여 결과 카드로 자동 스크롤을 트리거한다. */
+    val generationSuccessEventId: Int = 0,
     /** 「생성」카드 모드에서 자동화 프롬프트에 적용한 후보 인덱스. 없으면 null. */
     val selectedCandidateIndex: Int? = null,
     /** 자동화 프롬프트에 적용한 후보가 있어 원본 복원이 가능한지 여부. */
@@ -50,6 +58,8 @@ data class AnalysisUiState(
     val keyValueInput: String = "",
     val editingApiKey: GeminiApiKeySummary? = null,
     val editingKeyLabelInput: String = "",
+    /** 삭제 확인 대기 중인 API 키. */
+    val pendingDeleteApiKey: GeminiApiKeySummary? = null,
     val maskingProvider: AnalysisProvider = AnalysisProvider.GEMINI,
     val maskingModel: String = MODEL_GEMINI_3_5_FLASH_LITE,
     val generationProvider: AnalysisProvider = AnalysisProvider.GROK,
@@ -57,6 +67,7 @@ data class AnalysisUiState(
     val isGrokLoggedIn: Boolean = false,
     val grokAccountPreview: String = "",
     val showGrokLoginDialog: Boolean = false,
+    val showGrokLogoutConfirmation: Boolean = false,
     val grokLoginUserCode: String = "",
     val grokLoginVerificationUri: String = "",
     val isGrokLoginPolling: Boolean = false,
@@ -103,6 +114,12 @@ data class AnalysisUiState(
 
     val canGenerate: Boolean
         get() = !isBusy && startBlockedReason == null
+
+    val canGenerateTxt: Boolean
+        get() = AnalysisSessionPolicy.canGenerateTxt(
+            category = selectedCategory,
+            canGenerate = canGenerate
+        )
 
     val canCopyOrSave: Boolean
         get() = AnalysisSessionPolicy.canCopyOrSave(

@@ -6,6 +6,7 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.text.TextRange
 import com.example.gemgemgen.automation.domain.PromptEditorSession
+import com.example.gemgemgen.automation.domain.PromptExperimentPolicy
 import com.example.gemgemgen.automation.domain.PromptHistoryNavigator
 import com.example.gemgemgen.automation.domain.PromptParagraphActionResult
 import com.example.gemgemgen.automation.domain.PromptParagraphRange
@@ -38,8 +39,7 @@ data class PromptEditorUiState(
     val canNavigateHistoryForward: Boolean = false,
     val isHistoryIndicatorVisible: Boolean = false,
     val historyDotCount: Int = 0,
-    val activeHistoryDotIndex: Int = 0,
-    val activeSuggestionCandidates: List<WildcardTokenAutocomplete.Candidate> = emptyList()
+    val activeHistoryDotIndex: Int = 0
 )
 
 /**
@@ -51,7 +51,9 @@ class PromptEditorCoordinator(
     private val scope: CoroutineScope,
     private val dispatchers: AppDispatchers = AppDispatchers(),
     initialPrompt: String = "",
-    private val onPromptTextChanged: ((String) -> Unit)? = null
+    private val onPromptTextChanged: ((String) -> Unit)? = null,
+    private val onEmptyClipboardImport: (() -> Unit)? = null,
+    private val onPromptCopied: (() -> Unit)? = null
 ) : PromptEditorUiActions {
     val textFieldState = TextFieldState()
     private val promptHistoryNavigator = PromptHistoryNavigator(initialDraft = initialPrompt)
@@ -139,12 +141,14 @@ class PromptEditorCoordinator(
         )
         _activeSuggestions.value = nextCandidates
         _editorUiState.update { state ->
-            if (state.promptTemplate == value && state.activeSuggestionCandidates == nextCandidates) {
+            val experimentTagChanged = PromptExperimentPolicy.hasExperimentTag(state.promptTemplate) !=
+                PromptExperimentPolicy.hasExperimentTag(value)
+            if (state.promptTemplate == value) {
                 state
-            } else if (!force && state.promptTemplate.isBlank() == value.isBlank() && state.activeSuggestionCandidates == nextCandidates) {
+            } else if (!force && state.promptTemplate.isBlank() == value.isBlank() && !experimentTagChanged) {
                 state
             } else {
-                state.copy(promptTemplate = value, activeSuggestionCandidates = nextCandidates)
+                state.copy(promptTemplate = value)
             }
         }
         if (_editorUiState.value.isSearchActive && _editorUiState.value.searchQuery.isNotEmpty()) {
@@ -247,7 +251,7 @@ class PromptEditorCoordinator(
                     endExclusive = foundIndex + query.length
                 )
             )
-            startIndex = foundIndex + 1
+            startIndex = foundIndex + query.length
         }
 
         val currentIndex = if (matches.isEmpty()) {
@@ -342,6 +346,10 @@ class PromptEditorCoordinator(
             val text = withContext(dispatchers.io) {
                 clipboardGateway.readText()
             }
+            if (text.isBlank()) {
+                onEmptyClipboardImport?.invoke()
+                return@launch
+            }
             val state = _editorUiState.value
             if (!state.isParagraphSelectionMode) {
                 replaceWholePromptTemplate(text)
@@ -388,6 +396,7 @@ class PromptEditorCoordinator(
             withContext(dispatchers.io) {
                 clipboardGateway.writeText(text)
             }
+            onPromptCopied?.invoke()
         }
     }
 
@@ -553,11 +562,14 @@ class PromptEditorCoordinator(
         promptEditorSession = session
         onPromptTextChanged?.invoke(session.text)
         val message = AutomationUiText.paragraphMessage(session.messageKey)
+        val selection = textFieldState.selection
+        val clampedMin = selection.min.coerceIn(0, session.text.length)
+        val clampedMax = selection.max.coerceIn(clampedMin, session.text.length)
         val suggestions = resolveActiveSuggestions(
             text = session.text,
-            cursor = session.text.length,
-            selectionMin = session.text.length,
-            selectionMax = session.text.length,
+            cursor = clampedMax,
+            selectionMin = clampedMin,
+            selectionMax = clampedMax,
             candidates = candidates,
             isParagraphSelectionMode = session.isParagraphSelectionMode
         )
@@ -572,8 +584,7 @@ class PromptEditorCoordinator(
                 canNavigateHistoryForward = promptHistoryNavigator.canNavigateForward,
                 isHistoryIndicatorVisible = promptHistoryNavigator.isIndicatorVisible,
                 historyDotCount = promptHistoryNavigator.dotCount,
-                activeHistoryDotIndex = promptHistoryNavigator.activeDotIndex,
-                activeSuggestionCandidates = suggestions
+                activeHistoryDotIndex = promptHistoryNavigator.activeDotIndex
             )
         }
     }

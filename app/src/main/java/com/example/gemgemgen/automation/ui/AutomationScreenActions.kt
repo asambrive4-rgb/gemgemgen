@@ -101,6 +101,7 @@ interface AutomationScreenActions {
     fun moveGeminiAccountGroup(accountId: String, targetGroup: GeminiAccountGroup) {}
     fun selectRepresentativeGeminiAccount(accountId: String) {}
     fun switchGeminiAccount(accountId: String) {}
+    fun switchGeminiAccountAndStartAutomation(accountId: String) {}
     fun reserveGeminiAccount(accountId: String) {}
     fun switchSenderToPendingAccount() {}
     fun dismissPendingSenderAccountSwitch() {}
@@ -117,8 +118,6 @@ interface AutomationScreenActions {
     fun refreshStatus() {}
     fun showSettings() {}
     fun hideSettings() {}
-    fun onConfirmAccessibilityPrompt() {}
-    fun dismissAccessibilityPromptToSettings() {}
     fun onSelectThemePalette(palette: AppThemePalette) {}
     fun onSelectThemeMode(mode: AppThemeMode) {}
     fun onSelectWildcardFolder() {}

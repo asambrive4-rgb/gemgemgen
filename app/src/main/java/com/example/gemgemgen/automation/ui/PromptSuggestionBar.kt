@@ -83,8 +83,8 @@ internal fun PromptSuggestionBar(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            suggestions.forEach { candidate ->
-                key("${candidate.type}:${candidate.name}:${candidate.token}") {
+            suggestions.forEachIndexed { index, candidate ->
+                key("${candidate.type}:${candidate.category}:${candidate.name}:${candidate.token}:$index") {
                     WildcardSuggestionChip(
                         candidate = candidate,
                         onClick = { onSuggestionClick(candidate) },

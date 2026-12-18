@@ -5,7 +5,6 @@ import com.example.gemgemgen.analysis.ui.AnalysisDialogType
 import com.example.gemgemgen.analysis.ui.AnalysisUiState
 import com.example.gemgemgen.analysis.ui.deriveActiveAnalysisDialog
 import com.example.gemgemgen.core.credential.domain.GeminiApiKeySummary
-import com.example.gemgemgen.automation.ui.SettingsDialogStage
 import com.example.gemgemgen.wildcard.ui.WildcardDialogType
 import com.example.gemgemgen.wildcard.ui.WildcardUiState
 import com.example.gemgemgen.wildcard.ui.deriveActiveWildcardDialog
@@ -70,14 +69,5 @@ class DialogHostStageDerivationTest {
             AnalysisDialogType.EditKeyLabel(originalLabel = "label1", currentLabel = "editing"),
             deriveActiveAnalysisDialog(editingKeyState)
         )
-    }
-
-    @Test
-    fun settingsDialogStage_resolutionLogic() {
-        val stageAccessibility = if (true) SettingsDialogStage.ACCESSIBILITY_PROMPT else SettingsDialogStage.SETTINGS
-        assertEquals(SettingsDialogStage.ACCESSIBILITY_PROMPT, stageAccessibility)
-
-        val stageSettings = if (false) SettingsDialogStage.ACCESSIBILITY_PROMPT else SettingsDialogStage.SETTINGS
-        assertEquals(SettingsDialogStage.SETTINGS, stageSettings)
     }
 }

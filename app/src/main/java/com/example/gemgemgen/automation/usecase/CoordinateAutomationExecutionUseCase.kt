@@ -52,6 +52,8 @@ class CoordinateAutomationExecutionUseCase(
         isOverlayGranted = overlayPermissionGateway.isGranted()
     )
 
+    fun isOverlayPermissionGranted(): Boolean = overlayPermissionGateway.isGranted()
+
     suspend fun executeRemote(
         request: AutomationRunRequest
     ): RemoteActionResult = remoteAutomationSenderGateway.start(request)

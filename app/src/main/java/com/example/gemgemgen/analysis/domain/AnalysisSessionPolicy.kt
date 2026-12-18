@@ -36,6 +36,13 @@ object AnalysisSessionPolicy {
         return null
     }
 
+    fun canGenerateTxt(
+        category: AnalysisCategory,
+        canGenerate: Boolean
+    ): Boolean {
+        return canGenerate && category != AnalysisCategory.FREE_EDIT
+    }
+
     fun canCopyOrSave(
         resultPresentation: AnalysisResultPresentation,
         candidateCount: Int,

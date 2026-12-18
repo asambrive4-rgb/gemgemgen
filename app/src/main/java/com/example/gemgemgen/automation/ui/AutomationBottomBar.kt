@@ -25,7 +25,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -95,8 +94,11 @@ internal fun AutomationBottomBar(
 
             Spacer(modifier = Modifier.width(8.dp))
 
+            val isTerminalCompletionState = automationState is AutomationRunState.Success ||
+                automationState is AutomationRunState.Stopped
             val showRemoteReconnectPill = isRemoteSendMode &&
                 !isRunning &&
+                (!isTerminalCompletionState || !isRemoteConnected) &&
                 (automationState is AutomationRunState.Failure || footerStatus?.isRemoteConnectionStatus == true)
 
             if (showRemoteReconnectPill) {
@@ -270,6 +272,11 @@ private fun AutomationStatusSection(
 ) {
     val isRunning = automationState is AutomationRunState.Running
     val isAutomationFailure = automationState is AutomationRunState.Failure
+    val isTerminalCompletionState = automationState is AutomationRunState.Success ||
+        automationState is AutomationRunState.Stopped
+    val effectiveFooterStatus = footerStatus?.takeUnless {
+        isTerminalCompletionState && it.isRemoteConnectionStatus
+    }
 
     val (displayText, isError, dotColor) = when {
         isRunning -> Triple(
@@ -282,10 +289,10 @@ private fun AutomationStatusSection(
             true,
             MaterialTheme.colorScheme.error
         )
-        footerStatus != null -> Triple(
-            footerStatus.text,
-            footerStatus.isError,
-            if (footerStatus.isError) MaterialTheme.colorScheme.error else AppTheme.colors.primary
+        effectiveFooterStatus != null -> Triple(
+            effectiveFooterStatus.text,
+            effectiveFooterStatus.isError,
+            if (effectiveFooterStatus.isError) MaterialTheme.colorScheme.error else AppTheme.colors.primary
         )
         else -> Triple(
             AutomationUiText.statusText(automationState),
@@ -449,8 +456,6 @@ internal fun AutomationRunButton(
     }
 }
 
-private val ScheduledStartPurple = Color(0xFF7C3AED)
-
 @Composable
 internal fun AutomationScheduleStartChip(
     isScheduled: Boolean,
@@ -460,12 +465,12 @@ internal fun AutomationScheduleStartChip(
 ) {
     val haptic = LocalHapticFeedback.current
     val containerColor = if (isScheduled) {
-        ScheduledStartPurple
+        AppTheme.colors.scheduledStart
     } else {
         AppTheme.colors.insetBed.copy(alpha = 0.65f)
     }
     val contentColor = if (isScheduled) {
-        Color.White
+        AppTheme.colors.onScheduledStart
     } else {
         AppTheme.colors.textSecondary.copy(alpha = 0.62f)
     }

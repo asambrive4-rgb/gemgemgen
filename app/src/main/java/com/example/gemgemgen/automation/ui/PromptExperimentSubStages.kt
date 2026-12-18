@@ -38,6 +38,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -77,7 +78,10 @@ internal fun ExperimentEditItemContent(
     onSave: (String) -> Unit
 ) {
     val textState = remember(item.id) { TextFieldState(initialText = item.content) }
-    val currentText = textState.text.toString()
+    val editorScrollState = rememberScrollState()
+    val hasText by remember(textState) {
+        derivedStateOf { textState.text.isNotBlank() }
+    }
     var isCopied by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
@@ -107,11 +111,12 @@ internal fun ExperimentEditItemContent(
                 DialogTopActionButton(
                     text = if (isCopied) "복사됨" else "복사",
                     icon = if (isCopied) Icons.Default.Check else Icons.Default.ContentCopy,
-                    enabled = currentText.isNotBlank(),
+                    enabled = hasText,
                     isSuccess = isCopied,
                     onClick = {
-                        if (currentText.isNotBlank()) {
-                            clipboardGateway.writeText(currentText)
+                        val text = textState.text.toString()
+                        if (text.isNotBlank()) {
+                            clipboardGateway.writeText(text)
                             isCopied = true
                             coroutineScope.launch {
                                 delay(1500)
@@ -137,13 +142,15 @@ internal fun ExperimentEditItemContent(
 
         OutlinedTextField(
             state = textState,
-            lineLimits = TextFieldLineLimits.MultiLine(
-                minHeightInLines = 3,
-                maxHeightInLines = 6
-            ),
+            textStyle = MaterialTheme.typography.bodyMedium,
+            lineLimits = TextFieldLineLimits.MultiLine(),
+            scrollState = editorScrollState,
             shape = RoundedCornerShape(12.dp),
             colors = appTextFieldColors(),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(148.dp)
+                .graphicsLayer()
         )
 
         Row(
@@ -161,9 +168,9 @@ internal fun ExperimentEditItemContent(
                 Text("취소", fontWeight = FontWeight.SemiBold)
             }
             NeuButton(
-                onClick = { onSave(currentText) },
+                onClick = { onSave(textState.text.toString()) },
                 isPrimary = true,
-                enabled = currentText.isNotBlank(),
+                enabled = hasText,
                 modifier = Modifier
                     .weight(1f)
                     .height(44.dp),
@@ -399,16 +406,18 @@ internal fun ExperimentManagePresetsContent(
                 },
                 resetKey = editingPreset?.id
             )
+            val presetTextStyle = MaterialTheme.typography.bodyMedium
             OutlinedTextField(
                 state = presetNameState,
                 placeholder = {
                     Text(
                         text = if (editingPreset != null) "세트 이름 수정..." else "새 세트 이름 (예: 장소, 조명, 구도)",
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
+                        lineHeight = presetTextStyle.lineHeight
                     )
                 },
                 lineLimits = TextFieldLineLimits.SingleLine,
-                textStyle = MaterialTheme.typography.bodyMedium,
+                textStyle = presetTextStyle,
                 shape = RoundedCornerShape(10.dp),
                 colors = appTextFieldColors(),
                 modifier = Modifier.weight(1f)

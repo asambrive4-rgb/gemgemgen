@@ -78,7 +78,7 @@ object GeminiUsageParser {
     private val RELATIVE_MINUTES_REGEX = Regex("""(\d+)\s*(?:분|(?:m|min|mins|minute|minutes)\b)""", RegexOption.IGNORE_CASE)
 
     /**
-     * 이동된 URL이 구글 로그인 페이지(accounts.google.com)인지 판별합니다.
+     * 이동된 URL이 구글 로그인 관련 페이지(accounts.google.com)인지 판별합니다.
      */
     fun isAuthRedirectUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
@@ -86,6 +86,43 @@ object GeminiUsageParser {
         return normalized.contains("accounts.google.com") ||
             normalized.contains("/servicelogin") ||
             normalized.contains("/v3/signin")
+    }
+
+    /**
+     * Google이 유효한 세션을 백그라운드에서 자동 갱신할 때 거치는 무인(Silent) 리다이렉트 URL인지 판별합니다.
+     * 이러한 경로를 즉시 AuthRequired로 차단하면 정상 로그인 세션이 풀린 것처럼 오탐되므로 통과시켜야 합니다.
+     */
+    fun isSilentAuthRefreshUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val normalized = url.lowercase()
+        if (!normalized.contains("accounts.google.com")) return false
+        return normalized.contains("/checkcookie") ||
+            normalized.contains("/rotatecookies") ||
+            normalized.contains("/passivelogin") ||
+            normalized.contains("/setosid") ||
+            normalized.contains("/setaccount") ||
+            normalized.contains("/listaccounts") ||
+            normalized.contains("/o/oauth2/iframerpc") ||
+            normalized.contains("passive=true")
+    }
+
+    /**
+     * 사용자의 직접 이메일/비밀번호 입력 또는 계정 선택이 필요한 인터랙티브 로그인 화면 URL인지 판별합니다.
+     */
+    fun isInteractiveSignInUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        if (isSilentAuthRefreshUrl(url)) return false
+        val normalized = url.lowercase()
+        if (!normalized.contains("accounts.google.com")) return false
+        return normalized.contains("/v3/signin/identifier") ||
+            normalized.contains("/v3/signin/challenge") ||
+            normalized.contains("/v3/signin/accountchooser") ||
+            normalized.contains("/v3/signin/confirmidentifier") ||
+            normalized.contains("/v3/signin/rejected") ||
+            normalized.contains("/signin/v2/identifier") ||
+            normalized.contains("/signin/v2/challenge") ||
+            normalized.contains("/accountchooser") ||
+            normalized.contains("/interactive/login")
     }
 
     /**

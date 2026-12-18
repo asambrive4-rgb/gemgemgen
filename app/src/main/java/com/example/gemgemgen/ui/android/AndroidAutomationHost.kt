@@ -176,9 +176,8 @@ fun AndroidAutomationHost(container: AndroidAppContainer) {
         platformNavigator.bringMainActivityToFront()
     }
 
-    fun runAutomation() {
-        trimInactiveTabs()
-        when (automationViewModel.runAutomation()) {
+    fun handleAutomationStartDecision(decision: AutomationStartDecision) {
+        when (decision) {
             AutomationStartDecision.Started -> {
                 if (!automationViewModel.uiState.value.isRunning) return
                 val controller = floatingBarController
@@ -209,6 +208,18 @@ fun AndroidAutomationHost(container: AndroidAppContainer) {
         }
     }
 
+    fun runAutomation() {
+        trimInactiveTabs()
+        handleAutomationStartDecision(automationViewModel.runAutomation())
+    }
+
+    fun switchGeminiAccountAndStartAutomation(accountId: String) {
+        trimInactiveTabs()
+        handleAutomationStartDecision(
+            automationViewModel.runSwitchGeminiAccountAndStartAutomation(accountId)
+        )
+    }
+
     fun selectAutomationMode(mode: AutomationMode) {
         if (mode == AutomationMode.RECEIVER && !mainUiState.environmentStatus.hasNotificationPermission) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -219,15 +230,21 @@ fun AndroidAutomationHost(container: AndroidAppContainer) {
     DisposableEffect(lifecycleOwner) {
         var hasResumedOnce = false
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                if (hasResumedOnce) {
-                    automationViewModel.refreshStatus()
-                    automationViewModel.onForegroundResumed()
-                } else {
-                    hasResumedOnce = true
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    if (hasResumedOnce) {
+                        automationViewModel.refreshStatus()
+                        automationViewModel.onForegroundResumed()
+                    } else {
+                        hasResumedOnce = true
+                    }
+                    // 멀티윈도우에서는 RESUME만으로 포커스가 안 풀릴 수 있어 force clear.
+                    clearInputFocus()
                 }
-                // 멀티윈도우에서는 RESUME만으로 포커스가 안 풀릴 수 있어 force clear.
-                clearInputFocus()
+                Lifecycle.Event.ON_STOP -> {
+                    automationViewModel.onBackgroundPaused()
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -269,6 +286,7 @@ fun AndroidAutomationHost(container: AndroidAppContainer) {
                 clearInputFocus = clearInputFocus,
                 selectWildcardFolder = ::selectWildcardFolder,
                 runAutomation = ::runAutomation,
+                switchGeminiAccountAndStartAutomation = ::switchGeminiAccountAndStartAutomation,
                 selectAutomationMode = ::selectAutomationMode,
                 editSuggestionCandidate = ::editSuggestionCandidate
             )
@@ -320,6 +338,7 @@ private fun createAutomationActions(
     clearInputFocus: () -> Unit,
     selectWildcardFolder: () -> Unit,
     runAutomation: () -> Unit,
+    switchGeminiAccountAndStartAutomation: (String) -> Unit,
     selectAutomationMode: (AutomationMode) -> Unit,
     editSuggestionCandidate: (WildcardTokenAutocomplete.Candidate) -> Unit
 ): AutomationScreenActions = object : AutomationScreenActions by automationViewModel {
@@ -329,14 +348,18 @@ private fun createAutomationActions(
     override fun onRunAutomation() {
         runAutomation()
     }
+    override fun switchGeminiAccountAndStartAutomation(accountId: String) {
+        switchGeminiAccountAndStartAutomation(accountId)
+    }
 
     override fun onAutomationModeSelected(mode: AutomationMode) {
         selectAutomationMode(mode)
     }
 
-    override fun onConfirmAccessibilityPrompt() {
-        automationViewModel.confirmAccessibilityPrompt()
-        platformNavigator.openAccessibilitySettings()
+    override fun showSettings() {
+        if (!automationViewModel.requestShowSettings()) {
+            platformNavigator.openAccessibilitySettings()
+        }
     }
 
     override fun onSelectWildcardFolder() {
@@ -376,6 +399,10 @@ private fun createAnalysisActions(
 
     override fun onOpenGrokLoginUrl(url: String) {
         platformNavigator.openUrlPreferFirefox(url)
+    }
+
+    override fun onNavigateToAutomation() {
+        onCompleteSave()
     }
 }
 

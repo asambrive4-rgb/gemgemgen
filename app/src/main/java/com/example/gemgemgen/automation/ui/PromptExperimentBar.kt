@@ -40,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,7 +63,10 @@ import com.example.gemgemgen.ui.theme.NeuButton
 import com.example.gemgemgen.ui.theme.NeuDropdownMenu
 import com.example.gemgemgen.ui.theme.NeuDropdownMenuDivider
 import com.example.gemgemgen.ui.theme.NeuInsetBed
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun PromptExperimentBar(
@@ -451,6 +455,7 @@ internal fun ExperimentCopyIconButton(
     iconSize: Dp = 17.dp,
     modifier: Modifier = Modifier
 ) {
+    val scope = rememberCoroutineScope()
     var isCopied by remember(textToCopy) { mutableStateOf(false) }
 
     LaunchedEffect(isCopied) {
@@ -463,11 +468,15 @@ internal fun ExperimentCopyIconButton(
     IconButton(
         onClick = {
             if (textToCopy.isNotBlank()) {
-                clipboardGateway.writeText(textToCopy)
-                isCopied = true
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        clipboardGateway.writeText(textToCopy)
+                    }
+                    isCopied = true
+                }
             }
         },
-        modifier = modifier.size(36.dp)
+        modifier = modifier.size(38.dp)
     ) {
         Icon(
             imageVector = if (isCopied) Icons.Default.Check else Icons.Default.ContentCopy,

@@ -1128,56 +1128,29 @@ class AutomationViewModelTest {
     }
 
     @Test
-    fun showSettings_whenAccessibilityOff_showsPromptInsteadOfSettings() {
+    fun requestShowSettings_whenAccessibilityOff_requestsDirectAccessibilityNavigation() {
         val viewModel = viewModel(
             environmentStatusReader = FakeEnvironmentStatusReader(
                 readyEnvironment().copy(isAccessibilityServiceEnabled = false)
             )
         )
 
-        viewModel.showSettings()
+        val openedSettings = viewModel.requestShowSettings()
 
-        assertTrue(viewModel.uiState.value.showAccessibilityPrompt)
+        assertTrue(!openedSettings)
+        assertTrue(!viewModel.uiState.value.showSettings)
+
+        viewModel.showSettings()
         assertTrue(!viewModel.uiState.value.showSettings)
     }
 
     @Test
-    fun showSettings_whenAccessibilityOn_opensSettingsDialog() {
+    fun requestShowSettings_whenAccessibilityOn_opensSettingsDialog() {
         val viewModel = viewModel()
 
-        viewModel.showSettings()
+        val openedSettings = viewModel.requestShowSettings()
 
-        assertTrue(viewModel.uiState.value.showSettings)
-        assertTrue(!viewModel.uiState.value.showAccessibilityPrompt)
-    }
-
-    @Test
-    fun confirmAccessibilityPrompt_hidesPrompt() {
-        val viewModel = viewModel(
-            environmentStatusReader = FakeEnvironmentStatusReader(
-                readyEnvironment().copy(isAccessibilityServiceEnabled = false)
-            )
-        )
-        viewModel.showSettings()
-
-        viewModel.confirmAccessibilityPrompt()
-
-        assertTrue(!viewModel.uiState.value.showAccessibilityPrompt)
-        assertTrue(!viewModel.uiState.value.showSettings)
-    }
-
-    @Test
-    fun dismissAccessibilityPromptToSettings_opensFullSettings() {
-        val viewModel = viewModel(
-            environmentStatusReader = FakeEnvironmentStatusReader(
-                readyEnvironment().copy(isAccessibilityServiceEnabled = false)
-            )
-        )
-        viewModel.showSettings()
-
-        viewModel.dismissAccessibilityPromptToSettings()
-
-        assertTrue(!viewModel.uiState.value.showAccessibilityPrompt)
+        assertTrue(openedSettings)
         assertTrue(viewModel.uiState.value.showSettings)
     }
 
@@ -1815,7 +1788,8 @@ class AutomationViewModelTest {
         postAutomationFollowUpDelaysMillis: List<Long> = com.example.gemgemgen.usage.domain.GeminiUsagePostRunRefreshPolicy.DEFAULT_FOLLOW_UP_DELAYS_MS,
         nowProvider: () -> Long = System::currentTimeMillis,
         storageSafetyNotifier: com.example.gemgemgen.core.StorageSafetyNotifier? = null,
-        draftAutoSaveDelayMillis: Long = 0L
+        draftAutoSaveDelayMillis: Long = 0L,
+        overlayPermissionGranted: Boolean = true
     ): AutomationViewModel {
         val resolvedRemote = manageRemoteAutomation ?: ManageRemoteAutomationUseCase(
             FakeRemoteGateway()
@@ -1830,6 +1804,9 @@ class AutomationViewModelTest {
             remoteSenderGateway = resolvedRemote
         )
         val resolvedExecute = CoordinateAutomationExecutionUseCase(
+            overlayPermissionGateway = com.example.gemgemgen.automation.usecase.OverlayPermissionGateway {
+                overlayPermissionGranted
+            },
             automationHistoryRecorder = RecordAutomationHistoryUseCase(
                 lastRunSnapshotStore = lastRunSnapshotStore,
                 promptHistoryStore = promptHistoryStore,
@@ -2574,6 +2551,159 @@ class AutomationViewModelTest {
         remoteGateway.completeSuccess()
         waitUntil { fetched.isNotEmpty() }
         assertEquals(listOf("acc_2"), fetched)
+    }
+
+    @Test
+    fun switchGeminiAccountAndStartAutomation_inSenderMode_switchesBothSenderAndReceiverUpdatesRepClearsPendingAndStartsRemote() {
+        val fetched = mutableListOf<String>()
+        val repository = multiUsageRepository(fetched = fetched, withCache = true)
+        val remoteGateway = RecordingReserveRemoteGateway(completeImmediately = true)
+        val localSwitchCalls = mutableListOf<Triple<String, String, Boolean>>()
+        val manageRemote = ManageRemoteAutomationUseCase(remoteGateway)
+        val maintenance = AppMaintenanceUseCase(
+            geminiAccountSwitchGateway = GeminiAccountSwitchGateway { email, alias, returnToHostApp ->
+                localSwitchCalls += Triple(email, alias, returnToHostApp)
+                SwitchGeminiAccountResult.Success
+            },
+            remoteSenderGateway = manageRemote
+        )
+        val viewModel = viewModel(
+            appMaintenance = maintenance,
+            manageRemoteAutomation = manageRemote,
+            multiGeminiUsageRepository = repository,
+            postAutomationUsageRefreshDelayMillis = 10L
+        )
+
+        viewModel.onAutomationModeSelected(AutomationMode.SENDER)
+        viewModel.promptEditor.onPromptTemplateChange("switch and start prompt")
+        viewModel.onAutoMemoryCleanupThresholdChange("2")
+        viewModel.onRepeatCountChange("2")
+
+        // 누적 카운트를 정리 임계치(2)에 도달시켜 전환 전 자동 메모리 정리 흐름까지 함께 검증
+        assertEquals(AutomationStartDecision.RemoteStarted, viewModel.runAutomation())
+        waitUntil { fetched == listOf("acc_1") }
+        fetched.clear()
+        remoteGateway.callOrder.clear()
+        remoteGateway.sendRequests.clear()
+        remoteGateway.resetToIdle()
+
+        viewModel.onRepeatCountChange("3")
+        viewModel.openMultiGeminiUsageDialog()
+        val decision = viewModel.runSwitchGeminiAccountAndStartAutomation("acc_2")
+
+        assertEquals(AutomationStartDecision.RemoteStarted, decision)
+        assertFalse(viewModel.uiState.value.showMultiGeminiUsageDialog)
+        assertNull(viewModel.uiState.value.pendingSenderAccountSwitch)
+
+        waitUntil { viewModel.uiState.value.automationState == AutomationRunState.Success }
+        assertEquals(
+            listOf(Triple("account2@gmail.com", "계정 2", true)),
+            localSwitchCalls
+        )
+        assertEquals(
+            listOf(
+                "remoteCleanMemory",
+                "remoteSwitch:account2@gmail.com:계정 2",
+                "remoteSend:GEMINI:3"
+            ),
+            remoteGateway.callOrder
+        )
+        assertEquals("acc_2", viewModel.uiState.value.multiGeminiUsageState.selectedAccountId)
+
+        waitUntil { fetched.isNotEmpty() }
+        assertEquals(listOf("acc_2"), fetched)
+    }
+
+    @Test
+    fun switchGeminiAccountAndStartAutomation_inSenderMode_whenSenderSwitchFails_abortsBeforeRemoteSendAndKeepsRepresentative() {
+        val fetched = mutableListOf<String>()
+        val repository = multiUsageRepository(fetched = fetched, withCache = true)
+        val remoteGateway = RecordingReserveRemoteGateway(completeImmediately = true)
+        val manageRemote = ManageRemoteAutomationUseCase(remoteGateway)
+        val maintenance = AppMaintenanceUseCase(
+            geminiAccountSwitchGateway = GeminiAccountSwitchGateway { _, _, _ ->
+                SwitchGeminiAccountResult.Failure("송신 기기 전환 실패")
+            },
+            remoteSenderGateway = manageRemote
+        )
+        val viewModel = viewModel(
+            appMaintenance = maintenance,
+            manageRemoteAutomation = manageRemote,
+            multiGeminiUsageRepository = repository,
+            postAutomationUsageRefreshDelayMillis = 10L
+        )
+
+        viewModel.onAutomationModeSelected(AutomationMode.SENDER)
+        viewModel.promptEditor.onPromptTemplateChange("switch and start prompt")
+        viewModel.openMultiGeminiUsageDialog()
+
+        val decision = viewModel.runSwitchGeminiAccountAndStartAutomation("acc_2")
+
+        assertEquals(AutomationStartDecision.RemoteStarted, decision)
+        waitUntil { viewModel.uiState.value.automationState is AutomationRunState.Failure }
+        assertTrue(remoteGateway.sendRequests.isEmpty())
+        assertEquals("acc_1", viewModel.uiState.value.multiGeminiUsageState.selectedAccountId)
+        assertTrue(viewModel.uiState.value.snackbarMessage?.text?.contains("송신 기기 전환 실패") == true)
+    }
+
+    @Test
+    fun switchGeminiAccountAndStartAutomation_inNormalMode_switchesLocalWithoutReturnUpdatesRepStartsLocalAndRefreshesTargetAccount() {
+        val fetched = mutableListOf<String>()
+        val repository = multiUsageRepository(fetched = fetched, withCache = true)
+        val localSwitchCalls = mutableListOf<Triple<String, String, Boolean>>()
+        val maintenance = AppMaintenanceUseCase(
+            geminiAccountSwitchGateway = GeminiAccountSwitchGateway { email, alias, returnToHostApp ->
+                localSwitchCalls += Triple(email, alias, returnToHostApp)
+                SwitchGeminiAccountResult.Success
+            }
+        )
+        val viewModel = viewModel(
+            appMaintenance = maintenance,
+            multiGeminiUsageRepository = repository,
+            postAutomationUsageRefreshDelayMillis = 10L
+        )
+
+        viewModel.promptEditor.onPromptTemplateChange("normal switch prompt")
+        viewModel.openMultiGeminiUsageDialog()
+
+        val decision = viewModel.runSwitchGeminiAccountAndStartAutomation("acc_2")
+
+        assertEquals(AutomationStartDecision.Started, decision)
+        assertFalse(viewModel.uiState.value.showMultiGeminiUsageDialog)
+        waitUntil { viewModel.uiState.value.automationState == AutomationRunState.Success }
+        assertEquals(
+            listOf(Triple("account2@gmail.com", "계정 2", false)),
+            localSwitchCalls
+        )
+        assertEquals("acc_2", viewModel.uiState.value.multiGeminiUsageState.selectedAccountId)
+        waitUntil { fetched.isNotEmpty() }
+        assertEquals(listOf("acc_2"), fetched)
+    }
+
+    @Test
+    fun switchGeminiAccountAndStartAutomation_inNormalMode_withoutOverlayPermission_returnsPermissionRequiredWithoutSwitching() {
+        val repository = multiUsageRepository(fetched = mutableListOf(), withCache = true)
+        var switchCount = 0
+        val maintenance = AppMaintenanceUseCase(
+            geminiAccountSwitchGateway = GeminiAccountSwitchGateway { _, _, _ ->
+                switchCount += 1
+                SwitchGeminiAccountResult.Success
+            }
+        )
+        val viewModel = viewModel(
+            appMaintenance = maintenance,
+            multiGeminiUsageRepository = repository,
+            overlayPermissionGranted = false
+        )
+
+        viewModel.promptEditor.onPromptTemplateChange("normal switch prompt")
+        viewModel.openMultiGeminiUsageDialog()
+
+        val decision = viewModel.runSwitchGeminiAccountAndStartAutomation("acc_2")
+
+        assertEquals(AutomationStartDecision.PermissionRequired, decision)
+        assertEquals(0, switchCount)
+        assertTrue(viewModel.uiState.value.showMultiGeminiUsageDialog)
     }
 
     @Test

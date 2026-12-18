@@ -124,34 +124,14 @@ class DataStoreLastRunSnapshotRepository(
             return
         }
         cachedSnapshot = snapshot
-        writer.enqueue {
-            val latestSnapshot = cachedSnapshot ?: return@enqueue
-            val latestDraft = cachedDraft
-            dataStore.edit { preferences ->
-                preferences[KEY_PROMPT_TEMPLATE] = latestSnapshot.promptTemplate
-                preferences[KEY_REPEAT_COUNT_TEXT] = latestSnapshot.repeatCountText
-                preferences[KEY_TARGET_APP] = latestSnapshot.targetApp.storageValue
-                preferences[KEY_FLOW_IMAGE_COUNT] = latestSnapshot.flowImageCount
-                if (latestDraft.isNullOrBlank()) {
-                    preferences.remove(KEY_DRAFT_PROMPT)
-                } else {
-                    preferences[KEY_DRAFT_PROMPT] = latestDraft
-                }
-            }
-        }
+        enqueuePersistLatestState()
     }
 
     suspend fun saveAsync(snapshot: LastRunSnapshot) {
         if (!ensureLoadedSafelyAsync() || isWriteProtected) return
         cachedSnapshot = snapshot
         writer.writeNow {
-            val latestSnapshot = cachedSnapshot ?: return@writeNow
-            dataStore.edit { preferences ->
-                preferences[KEY_PROMPT_TEMPLATE] = latestSnapshot.promptTemplate
-                preferences[KEY_REPEAT_COUNT_TEXT] = latestSnapshot.repeatCountText
-                preferences[KEY_TARGET_APP] = latestSnapshot.targetApp.storageValue
-                preferences[KEY_FLOW_IMAGE_COUNT] = latestSnapshot.flowImageCount
-            }
+            persistLatestState()
         }
     }
 
@@ -165,25 +145,36 @@ class DataStoreLastRunSnapshotRepository(
         val normalized = draft.takeIf { it.isNotBlank() }
         if (cachedDraft == normalized) return
         cachedDraft = normalized
-        enqueueDraftWrite()
+        enqueuePersistLatestState()
     }
 
     override fun clearDraft() {
         if (!ensureLoadedSync() || isWriteProtected) return
         if (cachedDraft == null) return
         cachedDraft = null
-        enqueueDraftWrite()
+        enqueuePersistLatestState()
     }
 
-    private fun enqueueDraftWrite() {
+    private fun enqueuePersistLatestState() {
         writer.enqueue {
-            val latestDraft = cachedDraft
-            dataStore.edit { preferences ->
-                if (latestDraft.isNullOrBlank()) {
-                    preferences.remove(KEY_DRAFT_PROMPT)
-                } else {
-                    preferences[KEY_DRAFT_PROMPT] = latestDraft
-                }
+            persistLatestState()
+        }
+    }
+
+    private suspend fun persistLatestState() {
+        val latestSnapshot = cachedSnapshot
+        val latestDraft = cachedDraft
+        dataStore.edit { preferences ->
+            if (latestSnapshot != null) {
+                preferences[KEY_PROMPT_TEMPLATE] = latestSnapshot.promptTemplate
+                preferences[KEY_REPEAT_COUNT_TEXT] = latestSnapshot.repeatCountText
+                preferences[KEY_TARGET_APP] = latestSnapshot.targetApp.storageValue
+                preferences[KEY_FLOW_IMAGE_COUNT] = latestSnapshot.flowImageCount
+            }
+            if (latestDraft.isNullOrBlank()) {
+                preferences.remove(KEY_DRAFT_PROMPT)
+            } else {
+                preferences[KEY_DRAFT_PROMPT] = latestDraft
             }
         }
     }

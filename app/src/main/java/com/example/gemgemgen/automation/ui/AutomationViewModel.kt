@@ -1,4 +1,4 @@
-// 역할: 화면 액션 인터페이스 구현, 프롬프트 편집 및 작성 중 Draft 자동 임시 저장·복구, 저장소 안전 이벤트 스낵바 안내, 실험 세트 관리, 상용구/연동 와일드카드 자동완성·롱프레스 직행 편집 및 일괄 치환, 제미나이 사용량 모니터링, 수신 기기 선행 예약 생성·송신 단독 계정 전환, 종료 후 시작 예약 및 메모리 정리를 총괄 관리하는 뷰모델입니다.
+// 역할: 화면 액션 인터페이스 구현, 프롬프트 편집 및 작성 중 Draft 자동 임시 저장·복구, 저장소 안전 이벤트 스낵바 안내, 실험 세트 관리, 상용구/연동 와일드카드 자동완성·롱프레스 직행 편집 및 일괄 치환, 제미나이 사용량 모니터링, 계정 전환 후 자동화 시작·수신 기기 선행 예약 생성·송신 단독 계정 전환, 종료 후 시작 예약 및 메모리 정리를 총괄 관리하는 뷰모델입니다.
 package com.example.gemgemgen.automation.ui
 
 import androidx.compose.foundation.text.input.TextFieldState
@@ -63,6 +63,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private data class AutomationInitialState(
@@ -77,6 +79,17 @@ private data class AutomationInitialState(
     val cumulativeGeminiGenerationCount: Int = 0,
     val experimentPresets: List<PromptExperimentPreset> = listOf(PromptExperimentPolicy.defaultPreset()),
     val activeExperimentPresetId: String = PromptExperimentPolicy.DEFAULT_PRESET_ID
+)
+
+private enum class PreStartAccountSwitchScope {
+    RECEIVER_ONLY,
+    BOTH_SENDER_AND_RECEIVER,
+    LOCAL_ONLY
+}
+
+private data class PreStartAccountSwitchRequest(
+    val target: PendingSenderAccountSwitch,
+    val scope: PreStartAccountSwitchScope
 )
 
 class AutomationViewModel(
@@ -124,11 +137,23 @@ class AutomationViewModel(
     private var lastPersistedDraftText: String? = null
     private var lastExecutedPromptTemplate: String? = null
     private var draftAutoSaveJob: Job? = null
+    private val snippetMutex = Mutex()
     override val promptEditor: PromptEditorCoordinator = PromptEditorCoordinator(
         clipboardGateway = clipboardGateway,
         scope = scope,
         dispatchers = dispatchers,
-        onPromptTextChanged = promptWorkspace?.let { it::updateCurrentPrompt }
+        onPromptTextChanged = { text ->
+            promptWorkspace?.updateCurrentPrompt(text)
+            if (isInitialStateLoaded) {
+                scheduleDraftAutoSave(text)
+            }
+        },
+        onEmptyClipboardImport = {
+            emitSnackbar("클립보드가 비어 있습니다.")
+        },
+        onPromptCopied = {
+            emitSnackbar("프롬프트를 복사했습니다.")
+        }
     )
     val promptTemplateTextFieldState: TextFieldState
         get() = promptEditor.textFieldState
@@ -166,9 +191,6 @@ class AutomationViewModel(
                         promptTemplate = editorState.promptTemplate,
                         editor = editorState
                     )
-                }
-                if (isInitialStateLoaded) {
-                    scheduleDraftAutoSave(editorState.promptTemplate)
                 }
             }
         }
@@ -256,7 +278,6 @@ class AutomationViewModel(
         _uiState.update { it.copy(isStartScheduled = !it.isStartScheduled) }
     }
     override fun onRunVariation(selectedText: String?) { runVariation(selectedText) }
-    override fun onConfirmAccessibilityPrompt() { confirmAccessibilityPrompt() }
 
     override fun openMultiGeminiUsageDialog() {
         _uiState.update { it.copy(showMultiGeminiUsageDialog = true) }
@@ -398,7 +419,7 @@ class AutomationViewModel(
         val isStartInProgress = automationPreparationJob?.isActive == true
         val blockReason = state.reserveAccountBlockReason(
             entry = targetEntry,
-            nowMillis = System.currentTimeMillis(),
+            nowMillis = nowProvider(),
             isStartInProgress = isStartInProgress
         )
         if (blockReason != null) {
@@ -431,7 +452,10 @@ class AutomationViewModel(
             isRemote = true,
             mode = state.automationMode,
             shouldCleanBeforeStart = state.shouldAutoCleanMemoryBeforeStart,
-            pendingRemoteAccountSwitch = pendingSwitch,
+            preStartAccountSwitch = PreStartAccountSwitchRequest(
+                target = pendingSwitch,
+                scope = PreStartAccountSwitchScope.RECEIVER_ONLY
+            ),
             usageRefreshAccountId = profile.id,
             additionalInitialUpdate = { current ->
                 current.copy(
@@ -440,6 +464,85 @@ class AutomationViewModel(
                 )
             }
         )
+    }
+
+    override fun switchGeminiAccountAndStartAutomation(accountId: String) {
+        runSwitchGeminiAccountAndStartAutomation(accountId)
+    }
+
+    fun runSwitchGeminiAccountAndStartAutomation(accountId: String): AutomationStartDecision {
+        promptEditor.syncPromptTemplateFromTextField()
+        val state = _uiState.value
+        val targetEntry = state.multiGeminiUsageState.accounts
+            .firstOrNull { it.profile.id == accountId }
+        if (targetEntry == null) {
+            emitSnackbar("전환 후 시작할 계정을 찾지 못했습니다.")
+            return AutomationStartDecision.Rejected
+        }
+
+        val isStartInProgress = automationPreparationJob?.isActive == true
+        val blockReason = state.switchAndStartAccountBlockReason(
+            entry = targetEntry,
+            nowMillis = nowProvider(),
+            isStartInProgress = isStartInProgress
+        )
+        if (blockReason != null) {
+            emitSnackbar(blockReason)
+            return AutomationStartDecision.Rejected
+        }
+
+        if (state.automationMode == AutomationMode.NORMAL && !executeAutomation.isOverlayPermissionGranted()) {
+            return AutomationStartDecision.PermissionRequired
+        }
+
+        val profile = targetEntry.profile
+        val effectivePromptTemplate = PromptExperimentPolicy.resolvePromptTemplate(
+            isExperimentMode = state.isExperimentMode,
+            promptTemplate = state.promptTemplate,
+            selectedItem = state.selectedExperimentItem
+        )
+        promptEditor.onAutomationStarted(state.promptTemplate)
+        promptEditor.cancelParagraphSelection()
+
+        val request = AutomationRunRequest(
+            promptTemplate = effectivePromptTemplate,
+            repeatCountText = state.repeatCountText,
+            targetApp = AutomationTargetApp.GEMINI,
+            flowImageCount = state.flowImageCount
+        )
+        val switchTarget = PendingSenderAccountSwitch(
+            accountId = profile.id,
+            email = profile.email,
+            alias = profile.displayAlias
+        )
+        val isRemote = state.automationMode == AutomationMode.SENDER
+        val switchScope = if (isRemote) {
+            PreStartAccountSwitchScope.BOTH_SENDER_AND_RECEIVER
+        } else {
+            PreStartAccountSwitchScope.LOCAL_ONLY
+        }
+        launchPreparedAutomation(
+            request = request,
+            isRemote = isRemote,
+            mode = state.automationMode,
+            shouldCleanBeforeStart = state.shouldAutoCleanMemoryBeforeStart,
+            preStartAccountSwitch = PreStartAccountSwitchRequest(
+                target = switchTarget,
+                scope = switchScope
+            ),
+            usageRefreshAccountId = profile.id,
+            additionalInitialUpdate = { current ->
+                current.copy(
+                    showMultiGeminiUsageDialog = false,
+                    pendingSenderAccountSwitch = null
+                )
+            }
+        )
+        return if (isRemote) { 
+            AutomationStartDecision.RemoteStarted
+        } else {
+            AutomationStartDecision.Started
+        }
     }
 
     override fun switchSenderToPendingAccount() {
@@ -656,11 +759,12 @@ class AutomationViewModel(
             (automation.updateRepeatCount(requested) ?: requested).toString()
         }
         publishRepeatCountText(applied)
+        val snapshotPromptTemplate = lastExecutedPromptTemplate?.takeIf { it.isNotBlank() } ?: state.promptTemplate
         scope.launch {
             withContext(dispatchers.io) {
                 lastRunSnapshotStore.save(
                     LastRunSnapshot(
-                        promptTemplate = state.promptTemplate,
+                        promptTemplate = snapshotPromptTemplate,
                         repeatCountText = applied,
                         targetApp = state.selectedTargetApp,
                         flowImageCount = state.flowImageCount
@@ -805,9 +909,6 @@ class AutomationViewModel(
         val snippets = runCatching { promptSnippetRepository?.load().orEmpty() }.getOrDefault(emptyList())
         val storedCategories = runCatching { promptSnippetRepository?.loadCategories().orEmpty() }.getOrDefault(emptyList())
         val mergedCategories = mergeSnippetCategories(storedCategories, snippets)
-        if (mergedCategories != storedCategories) {
-            runCatching { promptSnippetRepository?.saveCategories(mergedCategories) }
-        }
         val snippetCandidates = WildcardTokenAutocomplete.candidatesFromSnippets(snippets)
         val linkedFileNames = runCatching { wildcardLinkedFilesRepository?.getLinkedFileNames().orEmpty() }.getOrDefault(emptySet())
         val linkedSets = if (linkedFileNames.isNotEmpty()) {
@@ -877,51 +978,56 @@ class AutomationViewModel(
         }
     }
 
-    override fun addPromptSnippet(
-        shortcut: String,
-        additionalShortcuts: List<String>,
-        content: String,
-        category: String
-    ) {
+    private fun mutateSnippets(block: () -> Unit) {
         scope.launch {
-            withContext(dispatchers.io) {
-                val trimmedCategory = category.trim()
-                val cleanedShortcut = shortcut.trim()
-                val cleanedAdditional = additionalShortcuts
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() && !it.equals(cleanedShortcut, ignoreCase = true) }
-                    .distinctBy { it.lowercase() }
-                val current = promptSnippetRepository?.load().orEmpty().toMutableList()
-                current.removeAll { it.shortcut.equals(cleanedShortcut, ignoreCase = true) }
-                current.add(
-                    PromptSnippet(
-                        shortcut = cleanedShortcut,
-                        additionalShortcuts = cleanedAdditional,
-                        content = content.trim(),
-                        category = trimmedCategory
-                    )
-                )
-                promptSnippetRepository?.save(current)
-                if (trimmedCategory.isNotEmpty()) {
-                    val categories = promptSnippetRepository?.loadCategories().orEmpty().toMutableList()
-                    if (categories.none { it.equals(trimmedCategory, ignoreCase = true) }) {
-                        categories.add(trimmedCategory)
-                        promptSnippetRepository?.saveCategories(categories)
-                    }
+            snippetMutex.withLock {
+                withContext(dispatchers.io) {
+                    block()
                 }
             }
             refreshAutocompleteCandidates()
         }
     }
 
-    override fun deletePromptSnippet(id: String) {
-        scope.launch {
-            withContext(dispatchers.io) {
-                val current = promptSnippetRepository?.load().orEmpty().toMutableList()
-                current.removeAll { it.id == id }
-                promptSnippetRepository?.save(current)
+    override fun addPromptSnippet(
+        shortcut: String,
+        additionalShortcuts: List<String>,
+        content: String,
+        category: String
+    ) {
+        mutateSnippets {
+            val trimmedCategory = category.trim()
+            val cleanedShortcut = shortcut.trim()
+            val cleanedAdditional = additionalShortcuts
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals(cleanedShortcut, ignoreCase = true) }
+                .distinctBy { it.lowercase() }
+            val current = promptSnippetRepository?.load().orEmpty().toMutableList()
+            current.removeAll { it.shortcut.equals(cleanedShortcut, ignoreCase = true) }
+            current.add(
+                PromptSnippet(
+                    shortcut = cleanedShortcut,
+                    additionalShortcuts = cleanedAdditional,
+                    content = content.trim(),
+                    category = trimmedCategory
+                )
+            )
+            promptSnippetRepository?.save(current)
+            if (trimmedCategory.isNotEmpty()) {
+                val categories = promptSnippetRepository?.loadCategories().orEmpty().toMutableList()
+                if (categories.none { it.equals(trimmedCategory, ignoreCase = true) }) {
+                    categories.add(trimmedCategory)
+                    promptSnippetRepository?.saveCategories(categories)
+                }
             }
-            refreshAutocompleteCandidates()
+        }
+    }
+
+    override fun deletePromptSnippet(id: String) {
+        mutateSnippets {
+            val current = promptSnippetRepository?.load().orEmpty().toMutableList()
+            current.removeAll { it.id == id }
+            promptSnippetRepository?.save(current)
         }
     }
 
@@ -932,63 +1038,53 @@ class AutomationViewModel(
         content: String,
         category: String
     ) {
-        scope.launch {
-            withContext(dispatchers.io) {
-                val trimmedCategory = category.trim()
-                val cleanedShortcut = shortcut.trim()
-                val cleanedAdditional = additionalShortcuts
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() && !it.equals(cleanedShortcut, ignoreCase = true) }
-                    .distinctBy { it.lowercase() }
-                val current = promptSnippetRepository?.load().orEmpty().toMutableList()
-                val index = current.indexOfFirst { it.id == id }
-                if (index != -1) {
-                    current[index] = current[index].copy(
-                        shortcut = cleanedShortcut,
-                        additionalShortcuts = cleanedAdditional,
-                        content = content.trim(),
-                        category = trimmedCategory
-                    )
-                    promptSnippetRepository?.save(current)
-                }
-                if (trimmedCategory.isNotEmpty()) {
-                    val categories = promptSnippetRepository?.loadCategories().orEmpty().toMutableList()
-                    if (categories.none { it.equals(trimmedCategory, ignoreCase = true) }) {
-                        categories.add(trimmedCategory)
-                        promptSnippetRepository?.saveCategories(categories)
-                    }
+        mutateSnippets {
+            val trimmedCategory = category.trim()
+            val cleanedShortcut = shortcut.trim()
+            val cleanedAdditional = additionalShortcuts
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals(cleanedShortcut, ignoreCase = true) }
+                .distinctBy { it.lowercase() }
+            val current = promptSnippetRepository?.load().orEmpty().toMutableList()
+            val index = current.indexOfFirst { it.id == id }
+            if (index != -1) {
+                current[index] = current[index].copy(
+                    shortcut = cleanedShortcut,
+                    additionalShortcuts = cleanedAdditional,
+                    content = content.trim(),
+                    category = trimmedCategory
+                )
+                promptSnippetRepository?.save(current)
+            }
+            if (trimmedCategory.isNotEmpty()) {
+                val categories = promptSnippetRepository?.loadCategories().orEmpty().toMutableList()
+                if (categories.none { it.equals(trimmedCategory, ignoreCase = true) }) {
+                    categories.add(trimmedCategory)
+                    promptSnippetRepository?.saveCategories(categories)
                 }
             }
-            refreshAutocompleteCandidates()
         }
     }
 
     override fun batchReplacePromptSnippets(searchText: String, replacementText: String) {
-        scope.launch {
-            withContext(dispatchers.io) {
-                val current = promptSnippetRepository?.load().orEmpty()
-
-                val (updated, changedCount) = current.replaceContent(searchText, replacementText)
-                if (changedCount > 0) {
-                    promptSnippetRepository?.save(updated)
-                }
+        mutateSnippets {
+            val current = promptSnippetRepository?.load().orEmpty()
+            val (updated, changedCount) = current.replaceContent(searchText, replacementText)
+            if (changedCount > 0) {
+                promptSnippetRepository?.save(updated)
             }
-            refreshAutocompleteCandidates()
         }
     }
 
     override fun addPromptSnippetCategory(category: String) {
         val trimmed = category.trim()
         if (trimmed.isEmpty()) return
-        scope.launch {
-            withContext(dispatchers.io) {
-                val current = promptSnippetRepository?.loadCategories().orEmpty().toMutableList()
-                if (current.none { it.equals(trimmed, ignoreCase = true) }) {
-                    current.add(trimmed)
-                    promptSnippetRepository?.saveCategories(current)
-                }
+        mutateSnippets {
+            val current = promptSnippetRepository?.loadCategories().orEmpty().toMutableList()
+            if (current.none { it.equals(trimmed, ignoreCase = true) }) {
+                current.add(trimmed)
+                promptSnippetRepository?.saveCategories(current)
             }
-            refreshAutocompleteCandidates()
         }
     }
 
@@ -996,94 +1092,82 @@ class AutomationViewModel(
         val oldTrimmed = oldCategory.trim()
         val newTrimmed = newCategory.trim()
         if (oldTrimmed.isEmpty() || newTrimmed.isEmpty()) return
-        scope.launch {
-            withContext(dispatchers.io) {
-                val currentCategories = promptSnippetRepository?.loadCategories().orEmpty().toMutableList()
-                val index = currentCategories.indexOfFirst { it.equals(oldTrimmed, ignoreCase = true) }
-                if (index != -1) {
-                    val duplicateIndex = currentCategories.indexOfFirst {
-                        it.equals(newTrimmed, ignoreCase = true)
-                    }
-                    if (duplicateIndex != -1 && duplicateIndex != index) {
-                        currentCategories.removeAt(index)
-                    } else {
-                        currentCategories[index] = newTrimmed
-                    }
-                    promptSnippetRepository?.saveCategories(currentCategories)
+        mutateSnippets {
+            val currentCategories = promptSnippetRepository?.loadCategories().orEmpty().toMutableList()
+            val index = currentCategories.indexOfFirst { it.equals(oldTrimmed, ignoreCase = true) }
+            if (index != -1) {
+                val duplicateIndex = currentCategories.indexOfFirst {
+                    it.equals(newTrimmed, ignoreCase = true)
                 }
+                if (duplicateIndex != -1 && duplicateIndex != index) {
+                    currentCategories.removeAt(index)
+                } else {
+                    currentCategories[index] = newTrimmed
+                }
+                promptSnippetRepository?.saveCategories(currentCategories)
+            }
 
-                val currentSnippets = promptSnippetRepository?.load().orEmpty()
-                var changed = false
-                val updatedSnippets = currentSnippets.map { snippet ->
-                    if (snippet.category.trim().equals(oldTrimmed, ignoreCase = true)) {
-                        changed = true
-                        snippet.copy(category = newTrimmed)
-                    } else {
-                        snippet
-                    }
-                }
-                if (changed) {
-                    promptSnippetRepository?.save(updatedSnippets)
+            val currentSnippets = promptSnippetRepository?.load().orEmpty()
+            var changed = false
+            val updatedSnippets = currentSnippets.map { snippet ->
+                if (snippet.category.trim().equals(oldTrimmed, ignoreCase = true)) {
+                    changed = true
+                    snippet.copy(category = newTrimmed)
+                } else {
+                    snippet
                 }
             }
-            refreshAutocompleteCandidates()
+            if (changed) {
+                promptSnippetRepository?.save(updatedSnippets)
+            }
         }
     }
 
     override fun deletePromptSnippetCategory(category: String) {
         val trimmed = category.trim()
         if (trimmed.isEmpty()) return
-        scope.launch {
-            withContext(dispatchers.io) {
-                val currentCategories = promptSnippetRepository?.loadCategories().orEmpty()
-                    .filterNot { it.equals(trimmed, ignoreCase = true) }
-                promptSnippetRepository?.saveCategories(currentCategories)
+        mutateSnippets {
+            val currentCategories = promptSnippetRepository?.loadCategories().orEmpty()
+                .filterNot { it.equals(trimmed, ignoreCase = true) }
+            promptSnippetRepository?.saveCategories(currentCategories)
 
-                // 소속 상용구들은 삭제하지 않고 안전하게 '미분류("")' 상태로 전환
-                val currentSnippets = promptSnippetRepository?.load().orEmpty()
-                var changed = false
-                val updatedSnippets = currentSnippets.map { snippet ->
-                    if (snippet.category.trim().equals(trimmed, ignoreCase = true)) {
-                        changed = true
-                        snippet.copy(category = "")
-                    } else {
-                        snippet
-                    }
-                }
-                if (changed) {
-                    promptSnippetRepository?.save(updatedSnippets)
+            // 소속 상용구들은 삭제하지 않고 안전하게 '미분류("")' 상태로 전환
+            val currentSnippets = promptSnippetRepository?.load().orEmpty()
+            var changed = false
+            val updatedSnippets = currentSnippets.map { snippet ->
+                if (snippet.category.trim().equals(trimmed, ignoreCase = true)) {
+                    changed = true
+                    snippet.copy(category = "")
+                } else {
+                    snippet
                 }
             }
-            refreshAutocompleteCandidates()
+            if (changed) {
+                promptSnippetRepository?.save(updatedSnippets)
+            }
         }
     }
 
     override fun movePromptSnippetCategory(category: String, delta: Int) {
         val trimmed = category.trim()
         if (trimmed.isEmpty()) return
-        scope.launch {
-            withContext(dispatchers.io) {
-                val current = promptSnippetRepository?.loadCategories().orEmpty()
-                val fromIndex = current.indexOfFirst { it.equals(trimmed, ignoreCase = true) }
-                val updated = PromptExperimentPolicy.moveElement(current, fromIndex, delta)
-                if (updated != current) {
-                    promptSnippetRepository?.saveCategories(updated)
-                }
+        mutateSnippets {
+            val current = promptSnippetRepository?.loadCategories().orEmpty()
+            val fromIndex = current.indexOfFirst { it.equals(trimmed, ignoreCase = true) }
+            val updated = PromptExperimentPolicy.moveElement(current, fromIndex, delta)
+            if (updated != current) {
+                promptSnippetRepository?.saveCategories(updated)
             }
-            refreshAutocompleteCandidates()
         }
     }
 
     override fun reorderPromptSnippetCategories(fromIndex: Int, toIndex: Int) {
-        scope.launch {
-            withContext(dispatchers.io) {
-                val current = promptSnippetRepository?.loadCategories().orEmpty()
-                val updated = PromptExperimentPolicy.moveElementTo(current, fromIndex, toIndex)
-                if (updated != current) {
-                    promptSnippetRepository?.saveCategories(updated)
-                }
+        mutateSnippets {
+            val current = promptSnippetRepository?.loadCategories().orEmpty()
+            val updated = PromptExperimentPolicy.moveElementTo(current, fromIndex, toIndex)
+            if (updated != current) {
+                promptSnippetRepository?.saveCategories(updated)
             }
-            refreshAutocompleteCandidates()
         }
     }
 
@@ -1458,27 +1542,29 @@ class AutomationViewModel(
         }
     }
 
+    /** 설정 버튼 탭 시: 접근성이 꺼져 있으면 시스템 접근성 설정 직행을 요청(false)하고, 켜져 있으면 설정 팝업을 엽니다(true). */
+    fun requestShowSettings(): Boolean {
+        if (!uiState.value.environmentStatus.isAccessibilityServiceEnabled) {
+            _uiState.update { it.copy(showSettings = false, remoteDisconnectMessage = "") }
+            return false
+        }
+        showSettings()
+        return true
+    }
+
     override fun showSettings() {
         _uiState.update { state ->
             val base = state.copy(remoteDisconnectMessage = "")
             if (!base.environmentStatus.isAccessibilityServiceEnabled) {
-                base.copy(showAccessibilityPrompt = true, showSettings = false)
+                base.copy(showSettings = false)
             } else {
-                base.copy(showSettings = true, showAccessibilityPrompt = false)
+                base.copy(showSettings = true)
             }
         }
     }
 
-    /** 접근성 확인 팝업에서 「이동」: 팝업만 닫고 시스템 설정 이동은 UI에서 처리. */
-    fun confirmAccessibilityPrompt() =
-        _uiState.update { it.copy(showAccessibilityPrompt = false) }
-
-    /** 접근성 확인 팝업에서 「취소」: 전체 설정 다이얼로그로 진입. */
-    override fun dismissAccessibilityPromptToSettings() =
-        _uiState.update { it.copy(showAccessibilityPrompt = false, showSettings = true) }
-
     override fun hideSettings() =
-        _uiState.update { it.copy(showSettings = false, showAccessibilityPrompt = false) }
+        _uiState.update { it.copy(showSettings = false) }
 
     fun runAutomation(forceCleanBeforeStart: Boolean = false): AutomationStartDecision {
         promptEditor.syncPromptTemplateFromTextField()
@@ -1558,7 +1644,7 @@ class AutomationViewModel(
         isRemote: Boolean,
         mode: AutomationMode,
         shouldCleanBeforeStart: Boolean,
-        pendingRemoteAccountSwitch: PendingSenderAccountSwitch? = null,
+        preStartAccountSwitch: PreStartAccountSwitchRequest? = null,
         usageRefreshAccountId: String? = null,
         additionalInitialUpdate: ((AutomationUiState) -> AutomationUiState)? = null
     ) {
@@ -1572,9 +1658,12 @@ class AutomationViewModel(
         activeRunTargetApp = request.targetApp
         activeRunRequestedCount = RepeatCountParser.parse(request.repeatCountText)
         activeRunMaxIndex = 0
+        val pendingSwitchToClear = preStartAccountSwitch
+            ?.takeIf { it.scope == PreStartAccountSwitchScope.RECEIVER_ONLY }
+            ?.target
         isPreStartCleanupInProgress = shouldCleanBeforeStart
-        isPreStartSwitchInProgress = pendingRemoteAccountSwitch != null
-        pendingPreparationSwitch = pendingRemoteAccountSwitch
+        isPreStartSwitchInProgress = preStartAccountSwitch != null
+        pendingPreparationSwitch = pendingSwitchToClear
         activeRunUsageRefreshAccountId = usageRefreshAccountId
         cancelPostAutomationUsageRefresh(usageRefreshAccountId)
         val baselineEntry = usageRefreshAccountId?.let { targetId ->
@@ -1585,10 +1674,19 @@ class AutomationViewModel(
             nowMillis = nowProvider()
         )
 
+        val preStartSwitchStep = preStartAccountSwitch?.let { switchReq ->
+            when (switchReq.scope) {
+                PreStartAccountSwitchScope.RECEIVER_ONLY ->
+                    AutomationUiText.receiverAccountSwitchPreparingText(switchReq.target.displayLabel)
+                PreStartAccountSwitchScope.BOTH_SENDER_AND_RECEIVER ->
+                    AutomationUiText.geminiAccountSwitchPreparingText(switchReq.target.displayLabel, AutomationMode.SENDER)
+                PreStartAccountSwitchScope.LOCAL_ONLY ->
+                    AutomationUiText.geminiAccountSwitchPreparingText(switchReq.target.displayLabel, AutomationMode.NORMAL)
+            }
+        }
         val initialStep = when {
             shouldCleanBeforeStart -> AutomationUiText.memoryCleanupStartingText(mode)
-            pendingRemoteAccountSwitch != null ->
-                AutomationUiText.receiverAccountSwitchPreparingText(pendingRemoteAccountSwitch.displayLabel)
+            preStartSwitchStep != null -> preStartSwitchStep
             isRemote -> "S25 FE로 요청 전송 중"
             else -> "자동화 준비 중"
         }
@@ -1611,7 +1709,7 @@ class AutomationViewModel(
                         performMemoryCleanup(mode)
                     }
                 } catch (error: CancellationException) {
-                    clearPendingSwitchIfMatches(pendingRemoteAccountSwitch)
+                    clearPendingSwitchIfMatches(pendingSwitchToClear)
                     pendingPreparationSwitch = null
                     activeRunUsageRefreshAccountId = null
                     handleAutomationState(AutomationRunState.Stopped)
@@ -1620,7 +1718,7 @@ class AutomationViewModel(
                     MaintenanceResult.Failure(error.message ?: "메모리 정리 중 오류가 발생했습니다.")
                 }
                 if (cleanupResult !is MaintenanceResult.Success) {
-                    clearPendingSwitchIfMatches(pendingRemoteAccountSwitch)
+                    clearPendingSwitchIfMatches(pendingSwitchToClear)
                     pendingPreparationSwitch = null
                     activeRunUsageRefreshAccountId = null
                     _uiState.update {
@@ -1645,33 +1743,53 @@ class AutomationViewModel(
                     )
                 }
                 val postCleanupStep = when {
-                    pendingRemoteAccountSwitch != null ->
-                        AutomationUiText.receiverAccountSwitchPreparingText(pendingRemoteAccountSwitch.displayLabel)
+                    preStartSwitchStep != null -> preStartSwitchStep
                     isRemote -> "S25 FE로 요청 전송 중"
                     else -> "자동화 준비 중"
                 }
                 handleAutomationState(AutomationRunState.Running(postCleanupStep))
             }
 
-            if (pendingRemoteAccountSwitch != null) {
+            if (preStartAccountSwitch != null) {
+                val switchTarget = preStartAccountSwitch.target
                 val switchResult = try {
                     withContext(dispatchers.io) {
-                        appMaintenance.switchRemoteGeminiAccount(
-                            email = pendingRemoteAccountSwitch.email,
-                            alias = pendingRemoteAccountSwitch.displayLabel
-                        )
+                        when (preStartAccountSwitch.scope) {
+                            PreStartAccountSwitchScope.RECEIVER_ONLY ->
+                                appMaintenance.switchRemoteGeminiAccount(
+                                    email = switchTarget.email,
+                                    alias = switchTarget.displayLabel
+                                )
+                            PreStartAccountSwitchScope.BOTH_SENDER_AND_RECEIVER ->
+                                appMaintenance.switchGeminiAccount(
+                                    email = switchTarget.email,
+                                    alias = switchTarget.displayLabel,
+                                    mode = AutomationMode.SENDER
+                                )
+                            PreStartAccountSwitchScope.LOCAL_ONLY ->
+                                appMaintenance.switchLocalGeminiAccount(
+                                    email = switchTarget.email,
+                                    alias = switchTarget.displayLabel,
+                                    returnToHostApp = false
+                                )
+                        }
                     }
                 } catch (error: CancellationException) {
-                    clearPendingSwitchIfMatches(pendingRemoteAccountSwitch)
+                    clearPendingSwitchIfMatches(pendingSwitchToClear)
                     pendingPreparationSwitch = null
                     activeRunUsageRefreshAccountId = null
                     handleAutomationState(AutomationRunState.Stopped)
                     throw error
                 } catch (error: Exception) {
-                    MaintenanceResult.Failure(error.message ?: "수신 기기 계정 전환 중 오류가 발생했습니다.")
+                    val fallbackMessage = if (preStartAccountSwitch.scope == PreStartAccountSwitchScope.RECEIVER_ONLY) {
+                        "수신 기기 계정 전환 중 오류가 발생했습니다."
+                    } else {
+                        "계정 전환 중 오류가 발생했습니다."
+                    }
+                    MaintenanceResult.Failure(error.message ?: fallbackMessage)
                 }
                 if (switchResult !is MaintenanceResult.Success) {
-                    clearPendingSwitchIfMatches(pendingRemoteAccountSwitch)
+                    clearPendingSwitchIfMatches(pendingSwitchToClear)
                     pendingPreparationSwitch = null
                     activeRunUsageRefreshAccountId = null
                     _uiState.update {
@@ -1686,6 +1804,9 @@ class AutomationViewModel(
                     handleAutomationState(AutomationRunState.Failure(switchResult.displayMessage))
                     return@launch
                 }
+                if (preStartAccountSwitch.scope != PreStartAccountSwitchScope.RECEIVER_ONLY) {
+                    selectRepresentativeGeminiAccount(switchTarget.accountId)
+                }
                 isPreStartSwitchInProgress = false
                 pendingPreparationSwitch = null
                 _uiState.update {
@@ -1696,7 +1817,8 @@ class AutomationViewModel(
                         )
                     )
                 }
-                handleAutomationState(AutomationRunState.Running("S25 FE로 요청 전송 중"))
+                val postSwitchStep = if (isRemote) "S25 FE로 요청 전송 중" else "자동화 준비 중"
+                handleAutomationState(AutomationRunState.Running(postSwitchStep))
             }
 
             if (isRemote) {
@@ -1820,6 +1942,17 @@ class AutomationViewModel(
         manageRemoteAutomation.onForegroundResumed()
         if (!_uiState.value.isRunning && _uiState.value.multiGeminiUsageState.accounts.isNotEmpty()) {
             multiGeminiUsageRepository?.triggerRefreshRepresentativeIfStale()
+        }
+    }
+
+    fun onBackgroundPaused() {
+        if (!isInitialStateLoaded) return
+        draftAutoSaveJob?.cancel()
+        draftAutoSaveJob = null
+        val latestText = promptEditor.currentPromptTemplateText()
+        if (latestText == lastPersistedDraftText) return
+        scope.launch {
+            persistDraft(latestText)
         }
     }
 
@@ -2267,10 +2400,12 @@ class AutomationViewModel(
         if (isInitialStateLoaded) {
             val latestText = promptEditor.currentPromptTemplateText()
             if (latestText != lastPersistedDraftText) {
-                if (latestText.isBlank() || latestText == lastExecutedPromptTemplate) {
-                    lastRunSnapshotStore.clearDraft()
-                } else {
-                    lastRunSnapshotStore.saveDraft(latestText)
+                runCatching {
+                    if (latestText.isBlank() || latestText == lastExecutedPromptTemplate) {
+                        lastRunSnapshotStore.clearDraft()
+                    } else {
+                        lastRunSnapshotStore.saveDraft(latestText)
+                    }
                 }
                 lastPersistedDraftText = latestText
             }

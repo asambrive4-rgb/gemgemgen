@@ -812,4 +812,25 @@ class GeminiUsageParserTest {
         )
         assertFalse(suspended.needsBackgroundRefresh(nowMillis, maxAgeMillis = 0L))
     }
+
+    @Test
+    fun authUrlClassification_distinguishesSilentRefreshFromInteractiveSignIn() {
+        val checkCookieUrl = "https://accounts.google.com/CheckCookie"
+        val rotateCookiesUrl = "https://accounts.google.com/RotateCookiesPage"
+        val passiveLoginUrl = "${GeminiUsageParser.LOGIN_URL}&passive=true"
+        val interactiveIdentifierUrl = "https://accounts.google.com/v3/signin/identifier"
+        val interactiveChallengeUrl = "https://accounts.google.com/v3/signin/challenge/pwd"
+        val accountChooserUrl = "https://accounts.google.com/v3/signin/accountchooser"
+
+        assertTrue(GeminiUsageParser.isSilentAuthRefreshUrl(checkCookieUrl))
+        assertTrue(GeminiUsageParser.isSilentAuthRefreshUrl(rotateCookiesUrl))
+        assertTrue(GeminiUsageParser.isSilentAuthRefreshUrl(passiveLoginUrl))
+        assertFalse(GeminiUsageParser.isInteractiveSignInUrl(checkCookieUrl))
+        assertFalse(GeminiUsageParser.isInteractiveSignInUrl(passiveLoginUrl))
+
+        assertTrue(GeminiUsageParser.isInteractiveSignInUrl(interactiveIdentifierUrl))
+        assertTrue(GeminiUsageParser.isInteractiveSignInUrl(interactiveChallengeUrl))
+        assertTrue(GeminiUsageParser.isInteractiveSignInUrl(accountChooserUrl))
+        assertFalse(GeminiUsageParser.isInteractiveSignInUrl(GeminiUsageParser.USAGE_URL))
+    }
 }

@@ -101,6 +101,7 @@ private sealed interface SnippetCategoryFilter {
  */
 private class SnippetFormDraftHolder {
     var shortcutInput: String = ""
+    var additionalShortcutsInput: List<String> = emptyList()
     var categoryInput: String = ""
     var contentInput: String = ""
 }
@@ -184,20 +185,18 @@ fun PromptSnippetDialog(
         SnippetFormDraftHolder().apply {
             if (initialEditingSnippet != null) {
                 shortcutInput = initialEditingSnippet.shortcut
+                additionalShortcutsInput = initialEditingSnippet.additionalShortcuts
                 categoryInput = initialEditingSnippet.category
                 contentInput = initialEditingSnippet.content
             }
         }
-    }
-    var additionalShortcutsInput by remember(initialEditingSnippet?.id) {
-        mutableStateOf(initialEditingSnippet?.additionalShortcuts ?: emptyList())
     }
     var errorMessage by remember(initialEditingSnippet?.id) { mutableStateOf("") }
 
     // 수정 모드로 폼 열기 핸들러
     val openEditFormStage: (PromptSnippet) -> Unit = { snippet ->
         formDraft.shortcutInput = snippet.shortcut
-        additionalShortcutsInput = snippet.additionalShortcuts
+        formDraft.additionalShortcutsInput = snippet.additionalShortcuts
         formDraft.categoryInput = snippet.category
         formDraft.contentInput = snippet.content
         errorMessage = ""
@@ -207,7 +206,7 @@ fun PromptSnippetDialog(
     // 신규 등록 모드로 폼 열기 핸들러 (현재 필터가 특정 카테고리면 기본 선택값으로 채워줌)
     val openNewFormStage: () -> Unit = {
         formDraft.shortcutInput = ""
-        additionalShortcutsInput = emptyList()
+        formDraft.additionalShortcutsInput = emptyList()
         formDraft.categoryInput = (selectedFilter as? SnippetCategoryFilter.Named)?.category.orEmpty()
         formDraft.contentInput = ""
         errorMessage = ""
@@ -217,7 +216,7 @@ fun PromptSnippetDialog(
     // 보관함 목록으로 복귀 핸들러
     val backToVault: () -> Unit = {
         formDraft.shortcutInput = ""
-        additionalShortcutsInput = emptyList()
+        formDraft.additionalShortcutsInput = emptyList()
         formDraft.categoryInput = ""
         formDraft.contentInput = ""
         errorMessage = ""
@@ -295,7 +294,7 @@ fun PromptSnippetDialog(
                         SnippetFormContent(
                             editingSnippet = stage.editingSnippet,
                             shortcutInput = formDraft.shortcutInput,
-                            additionalShortcutsInput = additionalShortcutsInput,
+                            additionalShortcutsInput = formDraft.additionalShortcutsInput,
                             categoryInput = formDraft.categoryInput,
                             contentInput = formDraft.contentInput,
                             availableCategories = effectiveCategories,
@@ -311,7 +310,7 @@ fun PromptSnippetDialog(
                                 }
                             },
                             onAdditionalShortcutsChange = {
-                                additionalShortcutsInput = it
+                                formDraft.additionalShortcutsInput = it
                                 if (errorMessage.isNotEmpty()) {
                                     errorMessage = ""
                                 }
@@ -331,7 +330,7 @@ fun PromptSnippetDialog(
                             onCancel = if (isDirectEditMode) onDismiss else backToVault,
                             onSave = {
                                 val shortcut = formDraft.shortcutInput.trim()
-                                val cleanedAdditional = additionalShortcutsInput
+                                val cleanedAdditional = formDraft.additionalShortcutsInput
                                     .map { it.trim() }
                                     .filter { it.isNotEmpty() }
                                 val category = formDraft.categoryInput.trim()

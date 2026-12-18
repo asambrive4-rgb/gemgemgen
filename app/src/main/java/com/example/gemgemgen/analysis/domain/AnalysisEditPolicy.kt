@@ -56,7 +56,16 @@ object AnalysisEditPolicy {
     ): String {
         require(edits.isNotEmpty()) { "편집 목록이 비어 있습니다." }
         validateRange(source, AnalysisSourceRange(target.startIndex, target.endIndex, target.text))
-        val ordered = edits.map { it.copy(range = AnalysisSourceLocator.resolve(source, it.range)) }
+        val ordered = edits.map {
+            it.copy(
+                range = AnalysisSourceLocator.resolve(
+                    source = source,
+                    requested = it.range,
+                    preferredStart = target.startIndex,
+                    preferredEnd = target.endIndex
+                )
+            )
+        }
             .distinct().sortedBy { it.range.startIndex }
         var cursor = target.startIndex
         var previousStart = -1

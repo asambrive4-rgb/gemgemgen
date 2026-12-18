@@ -117,7 +117,7 @@ class AndroidGeminiAnalysisGatewayTest {
     @Test
     fun `HTTP 400 API 키 오류 시 친절한 한글 안내를 제공한다`() {
         val responseText = """{"error": {"code": 400, "message": "API key not valid. Please pass a valid API key."}}"""
-        val msg = gateway.formatHttpError(400, responseText, "gemini-3.7-flash")
+        val msg = gateway.formatHttpError(400, responseText, "gemini-4-hydrogen")
         assertEquals("Gemini API 키 오류: 등록된 API 키가 유효하지 않습니다. 올바른 API 키를 등록했는지 확인해 주세요.", msg)
     }
 
@@ -130,21 +130,21 @@ class AndroidGeminiAnalysisGatewayTest {
     @Test
     fun `HTTP 429 Quota 초과 시 대기 및 Flash-Lite 권장 안내를 제공한다`() {
         val responseText = """{"error": {"code": 429, "message": "Resource has been exhausted (e.g. check quota)."}}"""
-        val msg = gateway.formatHttpError(429, responseText, "gemini-3.7-flash")
+        val msg = gateway.formatHttpError(429, responseText, "gemini-4-hydrogen")
         assertEquals("Gemini 요청 한도 초과 (429): 분당 요청 수(RPM) 또는 일일 사용량이 소진되었습니다. 잠시 후 다시 시도하거나 Flash-Lite 모델을 사용해 보세요.", msg)
     }
 
     @Test
     fun `HTTP 503 과부하 시 잠시 후 재시도 안내를 제공한다`() {
         val responseText = """{"error": {"code": 503, "message": "The model is overloaded. Please try again later."}}"""
-        val msg = gateway.formatHttpError(503, responseText, "gemini-3.7-flash")
+        val msg = gateway.formatHttpError(503, responseText, "gemini-4-hydrogen")
         assertEquals("Gemini 서버 과부하/점검 중 (503): Google 서버가 일시적으로 지연되고 있습니다. 잠시 후 다시 시도하거나 다른 모델을 선택해 주세요.", msg)
     }
 
     @Test
-    fun `SocketTimeoutException 발생 시 120초 초과 및 Flash-Lite 권장 안내를 제공한다`() {
+    fun `SocketTimeoutException 발생 시 180초 초과 및 Flash-Lite 권장 안내를 제공한다`() {
         val msg = gateway.formatNetworkError(java.net.SocketTimeoutException("Read timed out"))
-        assertEquals("Gemini 응답 시간 초과(타임아웃): 모델이 제한 시간(120초) 내에 응답을 마치지 못했습니다. 복잡한 추론 모델 대신 빠른 Flash-Lite 모델을 사용하거나 잠시 후 다시 시도해 주세요.", msg)
+        assertEquals("Gemini 응답 시간 초과(타임아웃): 모델이 제한 시간(180초) 내에 응답을 마치지 못했습니다. 복잡한 추론 모델 대신 빠른 Flash-Lite 모델을 사용하거나 잠시 후 다시 시도해 주세요.", msg)
     }
 
     @Test
@@ -192,7 +192,7 @@ class AndroidGeminiAnalysisGatewayTest {
             runBlocking {
                 customGateway.analyze(
                     apiKey = "test-key",
-                    modelId = "gemini-3.7-flash",
+                    modelId = "gemini-4-hydrogen",
                     payload = payload,
                     provider = AnalysisProvider.GEMINI
                 )
@@ -201,5 +201,82 @@ class AndroidGeminiAnalysisGatewayTest {
 
         assertEquals(1, dispatcher.dispatchCount)
         assertEquals("cancelled-on-gemini-io", ex.message)
+    }
+
+    @Test
+    fun `Gemini 4 요청 본문은 temperature를 생략하고 Gemini 3 요청 본문은 temperature를 포함한다`() {
+        val hydrogenBody = gateway.buildRequestBody(
+            modelId = "gemini-4-hydrogen",
+            systemInstruction = "sys",
+            userPrompt = "usr",
+            responseSchema = buildJsonObject {},
+            temperature = 0.65
+        )
+        val flash38Body = gateway.buildRequestBody(
+            modelId = "gemini-3.8-flash",
+            systemInstruction = "sys",
+            userPrompt = "usr",
+            responseSchema = buildJsonObject {},
+            temperature = 0.65
+        )
+
+        val hydrogenConfig = hydrogenBody["generationConfig"] as kotlinx.serialization.json.JsonObject
+        val flash38Config = flash38Body["generationConfig"] as kotlinx.serialization.json.JsonObject
+        org.junit.Assert.assertFalse(hydrogenConfig.containsKey("temperature"))
+        assertEquals("0.65", flash38Config["temperature"].toString())
+    }
+
+    @Test
+    fun `Gemini 3 및 4 요청 본문은 모델별 허용 thinkingLevel로 thinkingConfig를 설정한다`() {
+        val hydrogenMasking = gateway.buildRequestBody(
+            modelId = "gemini-4-hydrogen",
+            systemInstruction = "sys",
+            userPrompt = "usr",
+            responseSchema = buildJsonObject {},
+            temperature = 0.2,
+            thinkingLevel = "MINIMAL"
+        )["generationConfig"] as kotlinx.serialization.json.JsonObject
+        val flash38Masking = gateway.buildRequestBody(
+            modelId = "gemini-3.8-flash",
+            systemInstruction = "sys",
+            userPrompt = "usr",
+            responseSchema = buildJsonObject {},
+            temperature = 0.2,
+            thinkingLevel = "MINIMAL"
+        )["generationConfig"] as kotlinx.serialization.json.JsonObject
+        val liteMasking = gateway.buildRequestBody(
+            modelId = "gemini-3.5-flash-lite",
+            systemInstruction = "sys",
+            userPrompt = "usr",
+            responseSchema = buildJsonObject {},
+            temperature = 0.2,
+            thinkingLevel = "MINIMAL"
+        )["generationConfig"] as kotlinx.serialization.json.JsonObject
+        val legacyBody = gateway.buildRequestBody(
+            modelId = "gemini-2.5-flash",
+            systemInstruction = "sys",
+            userPrompt = "usr",
+            responseSchema = buildJsonObject {},
+            temperature = 0.2,
+            thinkingLevel = "LOW"
+        )["generationConfig"] as kotlinx.serialization.json.JsonObject
+
+        assertEquals(
+            "\"LOW\"",
+            (hydrogenMasking["thinkingConfig"] as kotlinx.serialization.json.JsonObject)["thinkingLevel"].toString()
+        )
+        assertEquals(
+            "\"LOW\"",
+            (flash38Masking["thinkingConfig"] as kotlinx.serialization.json.JsonObject)["thinkingLevel"].toString()
+        )
+        assertEquals(
+            "\"MINIMAL\"",
+            (liteMasking["thinkingConfig"] as kotlinx.serialization.json.JsonObject)["thinkingLevel"].toString()
+        )
+        org.junit.Assert.assertFalse(legacyBody.containsKey("thinkingConfig"))
+        // 4 Hydrogen / 3.8 Flash는 responseSchema 제약 디코딩을 우회하고, 3.5 Lite는 유지한다.
+        org.junit.Assert.assertFalse(hydrogenMasking.containsKey("responseSchema"))
+        org.junit.Assert.assertFalse(flash38Masking.containsKey("responseSchema"))
+        org.junit.Assert.assertTrue(liteMasking.containsKey("responseSchema"))
     }
 }

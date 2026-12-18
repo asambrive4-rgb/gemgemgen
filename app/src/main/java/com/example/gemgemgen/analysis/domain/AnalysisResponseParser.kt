@@ -31,14 +31,16 @@ object AnalysisResponseParser {
         val warnings = root["warnings"].strings()
         val trace = root["cascadingTrace"]?.jsonObjectOrNull()
 
+        val targetVisualContext = root["targetVisualContext"]?.jsonObjectOrNull()?.let(::parseVisualContext)
+            ?: visualContext
+
         return AnalysisReport(
             targetSegment = targetSegment,
             visualContext = visualContext,
             categoryConstraints = constraints,
             variationGoal = variationGoal,
             warnings = warnings,
-            targetVisualContext = root["targetVisualContext"]?.jsonObjectOrNull()?.let(::parseVisualContext)
-                ?: AnalysisVisualContext(),
+            targetVisualContext = targetVisualContext,
             cascadingTrace = AnalysisCascadingTrace(
                 newlyVisible = trace?.get("newlyVisible").strings(),
                 disappearing = trace?.get("disappearing").strings(),
@@ -47,7 +49,7 @@ object AnalysisResponseParser {
                 conflictingSegments = parseRanges(trace?.get("conflictingSegments"), sourcePrompt)
             ),
             preservedSegments = parseRanges(root["preservedSegments"], sourcePrompt),
-            clarificationQuestion = root["clarificationQuestion"].stringOrBlank().trim()
+            clarificationQuestion = normalizeClarificationQuestion(root["clarificationQuestion"].stringOrBlank())
         )
     }
 
@@ -159,6 +161,28 @@ object AnalysisResponseParser {
         )
     }
 
+    private fun normalizeClarificationQuestion(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val lowered = trimmed.lowercase()
+        return if (lowered in NO_CLARIFICATION_SENTINELS) "" else trimmed
+    }
+
+    private val NO_CLARIFICATION_SENTINELS = setOf(
+        "none",
+        "n/a",
+        "na",
+        "null",
+        "nil",
+        "-",
+        "없음",
+        "없습니다",
+        "없음.",
+        "없습니다.",
+        "불필요",
+        "필요 없음",
+        "해당 없음"
+    )
 
     private fun JsonElement?.jsonObjectOrNull(): JsonObject? = this as? JsonObject
 
@@ -170,10 +194,6 @@ object AnalysisResponseParser {
 
     private fun JsonElement?.stringOrDefault(default: String): String {
         return stringOrBlank().ifBlank { default }
-    }
-
-    private fun JsonElement?.doubleOrNull(): Double? {
-        return runCatching { this?.jsonPrimitive?.content?.toDoubleOrNull() }.getOrNull()
     }
 
     private fun JsonElement?.strings(): List<String> {

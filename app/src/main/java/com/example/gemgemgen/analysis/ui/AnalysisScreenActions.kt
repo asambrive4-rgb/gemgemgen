@@ -2,6 +2,7 @@
 package com.example.gemgemgen.analysis.ui
 
 import com.example.gemgemgen.analysis.domain.AnalysisCategory
+import com.example.gemgemgen.analysis.domain.AnalysisDirection
 import com.example.gemgemgen.core.credential.domain.AnalysisModelRole
 import com.example.gemgemgen.core.credential.domain.AnalysisProvider
 import com.example.gemgemgen.core.credential.domain.GeminiApiKeySummary
@@ -25,21 +26,25 @@ interface AnalysisScreenActions {
     fun dismissClarification() {}
     fun dismissAddDirectionDialog() {}
     fun addUserDirection(title: String, instruction: String) {}
-    fun deleteUserDirection(id: String) {}
+    fun requestDeleteUserDirection(direction: AnalysisDirection) {}
+    fun dismissDeleteUserDirection() {}
+    fun confirmDeleteUserDirection() {}
     fun onResultFileNameChange(value: String) {}
     fun applyCandidate(index: Int) {}
     fun copyCandidate(index: Int) {}
     fun restoreOriginalPrompt() {}
+    fun onNavigateToAutomation() {}
     fun copyGeneratedResults() {}
     fun copyDynamicPrompt() {}
     fun onSaveResults() {}
     fun onConfirmOverwrite() {}
     fun dismissOverwrite() {}
-    fun onRoleProviderSelected(role: AnalysisModelRole, provider: AnalysisProvider) {}
-    fun onRoleModelSelected(role: AnalysisModelRole, modelId: String) {}
+    fun onRoleEngineSelected(role: AnalysisModelRole, provider: AnalysisProvider, modelId: String) {}
     fun startGrokLogin() {}
     fun cancelGrokLogin() {}
-    fun logoutGrok() {}
+    fun requestLogoutGrok() {}
+    fun dismissLogoutGrok() {}
+    fun confirmLogoutGrok() {}
     fun onOpenGrokLoginUrl(url: String) {}
     fun copyGrokUserCode() {}
     fun showKeyDialog() {}
@@ -47,7 +52,9 @@ interface AnalysisScreenActions {
     fun onKeyLabelChange(value: String) {}
     fun onKeyValueChange(value: String) {}
     fun addApiKey() {}
-    fun deleteApiKey(id: String) {}
+    fun requestDeleteApiKey(key: GeminiApiKeySummary) {}
+    fun dismissDeleteApiKey() {}
+    fun confirmDeleteApiKey() {}
     fun activateApiKey(id: String) {}
     fun startEditingApiKey(key: GeminiApiKeySummary) {}
     fun onEditingKeyLabelChange(value: String) {}

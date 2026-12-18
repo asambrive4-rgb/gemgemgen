@@ -156,6 +156,7 @@ fun PromptSnippetFindReplaceView(
             ) {
                 OutlinedTextField(
                     state = searchState,
+                    textStyle = MaterialTheme.typography.bodyMedium,
                     label = { Text("찾을 단어 또는 문구") },
                     lineLimits = TextFieldLineLimits.SingleLine,
                     modifier = Modifier.weight(1f),
@@ -242,14 +243,17 @@ fun PromptSnippetFindReplaceView(
                 fontWeight = FontWeight.Bold,
                 color = if (hasMatches) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary
             )
+            val replacementTextStyle = MaterialTheme.typography.bodyMedium
             OutlinedTextField(
                 state = replacementState,
                 enabled = hasMatches,
+                textStyle = replacementTextStyle,
                 placeholder = {
                     Text(
                         text = "비워두면 검색된 단어가 본문에서 완전히 삭제됩니다.",
                         style = MaterialTheme.typography.bodySmall,
                         fontSize = 11.sp,
+                        lineHeight = replacementTextStyle.lineHeight,
                         color = AppTheme.colors.textSecondary
                     )
                 },
@@ -258,13 +262,20 @@ fun PromptSnippetFindReplaceView(
                 shape = RoundedCornerShape(12.dp),
                 colors = appTextFieldColors()
             )
-            if (isSameQueryAndReplacement) {
-                Text(
-                    text = "찾을 문구와 바꿀 문구가 같습니다.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                    fontSize = 11.sp
-                )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(18.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (isSameQueryAndReplacement) {
+                    Text(
+                        text = "찾을 문구와 바꿀 문구가 같습니다.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 11.sp
+                    )
+                }
             }
         }
 

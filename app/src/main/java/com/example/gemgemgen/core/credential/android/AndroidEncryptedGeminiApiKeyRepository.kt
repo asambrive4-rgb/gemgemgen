@@ -175,6 +175,7 @@ class AndroidEncryptedGeminiApiKeyRepository internal constructor(
         val analysisRole = AnalysisModelRole.fromStorage(role)
         val provider = AnalysisProvider.fromStorage(getRoleProvider(role))
         val stored = cachedRoleModels[analysisRole.storageValue]
+            ?.let { com.example.gemgemgen.core.credential.domain.normalizeLegacyModelId(it) }
         if (!stored.isNullOrBlank() &&
             AnalysisProvider.isModelForProvider(stored, provider)
         ) {
@@ -187,8 +188,9 @@ class AndroidEncryptedGeminiApiKeyRepository internal constructor(
         ensureLoadedSync()
         val analysisRole = AnalysisModelRole.fromStorage(role)
         val provider = AnalysisProvider.fromStorage(getRoleProvider(role))
-        val normalized = if (AnalysisProvider.isModelForProvider(modelId, provider)) {
-            modelId
+        val migratedModelId = com.example.gemgemgen.core.credential.domain.normalizeLegacyModelId(modelId)
+        val normalized = if (AnalysisProvider.isModelForProvider(migratedModelId, provider)) {
+            migratedModelId
         } else {
             defaultModelFor(analysisRole, provider)
         }

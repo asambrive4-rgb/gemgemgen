@@ -180,7 +180,8 @@ internal fun PromptExperimentDialog(
         AnimatedContent(
             targetState = subView,
             transitionSpec = {
-                fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(140))
+                (fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(140)))
+                    .using(null)
             },
             contentKey = { it::class },
             label = "ExperimentDialogSubViewCrossfade"
@@ -388,19 +389,25 @@ private fun ExperimentMainListContent(
                     value = newItemInput,
                     onValueChange = onNewItemInputChange
                 )
+                val newItemScrollState = rememberScrollState()
+                val inputTextStyle = MaterialTheme.typography.bodyMedium
                 OutlinedTextField(
                     state = newItemInputState,
                     placeholder = {
                         Text(
                             text = "'${activePreset.name}'에 넣을 실험 문구 입력 (예: 야구장)",
-                            style = MaterialTheme.typography.bodySmall
+                            style = MaterialTheme.typography.bodySmall,
+                            lineHeight = inputTextStyle.lineHeight
                         )
                     },
-                    textStyle = MaterialTheme.typography.bodyMedium,
-                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
+                    textStyle = inputTextStyle,
+                    lineLimits = TextFieldLineLimits.MultiLine(),
+                    scrollState = newItemScrollState,
                     shape = RoundedCornerShape(12.dp),
                     colors = appTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(88.dp)
                 )
 
                 // 입력창 아래 큼직한 2분할 버튼 ([📋 클립보드 붙여넣기 추가] | [+ 직접 추가])

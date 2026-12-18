@@ -254,6 +254,11 @@ internal fun AutomationScreen(
                     onTabSelected = actions::refreshStaleGeminiUsageForGroup,
                     pendingSyncAccountIds = uiState.pendingPostRunSyncAccountIds,
                     onSwitchAccount = actions::switchGeminiAccount,
+                    onSwitchAndStartAccount = if (uiState.automationMode != AutomationMode.RECEIVER) {
+                        actions::switchGeminiAccountAndStartAutomation
+                    } else {
+                        null
+                    },
                     onReserveAccount = if (uiState.automationMode == AutomationMode.SENDER) {
                         actions::reserveGeminiAccount
                     } else {

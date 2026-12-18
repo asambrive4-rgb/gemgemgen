@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -112,17 +113,24 @@ internal fun ClassifyCriteriaContent(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             )
 
+            val criteriaScrollState = rememberScrollState()
+            val criteriaTextStyle = MaterialTheme.typography.bodyMedium
             OutlinedTextField(
                 state = criteriaState,
+                textStyle = criteriaTextStyle,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 96.dp),
+                    .height(120.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = appTextFieldColors(),
-                lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 3),
+                lineLimits = TextFieldLineLimits.MultiLine(),
+                scrollState = criteriaScrollState,
                 label = { Text("분류 기준 (필수)") },
                 placeholder = {
-                    Text("예: 머리색상별(블론드, 흑발, 은발 등)로 나누어줘. 영문 파일명 권장")
+                    Text(
+                        text = "예: 머리색상별(블론드, 흑발, 은발 등)로 나누어줘. 영문 파일명 권장",
+                        lineHeight = criteriaTextStyle.lineHeight
+                    )
                 }
             )
 
@@ -168,16 +176,25 @@ internal fun ClassifyPreviewContent(
                 style = MaterialTheme.typography.bodySmall,
                 color = AppTheme.colors.textSecondary
             )
+            val criteriaScrollState = rememberScrollState()
+            val criteriaTextStyle = MaterialTheme.typography.bodyMedium
             OutlinedTextField(
                 state = criteriaState,
+                textStyle = criteriaTextStyle,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 72.dp),
+                    .height(96.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = appTextFieldColors(),
-                lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 2),
+                lineLimits = TextFieldLineLimits.MultiLine(),
+                scrollState = criteriaScrollState,
                 label = { Text("분류 기준 (다시 분류용)") },
-                placeholder = { Text("기준을 수정한 뒤 다시 분류") }
+                placeholder = {
+                    Text(
+                        text = "기준을 수정한 뒤 다시 분류",
+                        lineHeight = criteriaTextStyle.lineHeight
+                    )
+                }
             )
             NeuButton(
                 onClick = actions::runClassify,

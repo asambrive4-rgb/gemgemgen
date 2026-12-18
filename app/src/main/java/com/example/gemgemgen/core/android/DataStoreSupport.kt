@@ -106,8 +106,10 @@ internal class SerialDataStoreWriter(
 ) {
     private val hasPendingWrite = AtomicBoolean(false)
     private val isDraining = AtomicBoolean(false)
+    private val latestWriteAction = java.util.concurrent.atomic.AtomicReference<(suspend () -> Unit)?>(null)
 
     fun enqueue(writeLatest: suspend () -> Unit) {
+        latestWriteAction.set(writeLatest)
         hasPendingWrite.set(true)
         if (!isDraining.compareAndSet(false, true)) return
 
@@ -115,9 +117,10 @@ internal class SerialDataStoreWriter(
             try {
                 while (true) {
                     while (hasPendingWrite.getAndSet(false)) {
+                        val action = latestWriteAction.get() ?: continue
                         writeMutex.withLock {
                             try {
-                                writeLatest()
+                                action()
                             } catch (error: CancellationException) {
                                 throw error
                             } catch (error: Throwable) {

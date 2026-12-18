@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.gemgemgen.analysis.domain.AnalysisCategory
 import com.example.gemgemgen.analysis.domain.AnalysisDefaultDirections
+import com.example.gemgemgen.analysis.domain.AnalysisDirection
 import com.example.gemgemgen.analysis.domain.AnalysisDirectionInput
 import com.example.gemgemgen.analysis.domain.AnalysisDirectionCatalog
 import com.example.gemgemgen.analysis.domain.AnalysisGenerationCountPolicy
@@ -103,14 +104,26 @@ class AnalysisViewModel(
      * 탭 밖에서 방치될 수 있는 일시적 대화상자(덮어쓰기 확인, 세션 초기화 확인)만 닫는다.
      */
     fun trimForInactiveTab() {
+        if (_uiState.value.clarificationQuestion != null) {
+            resetClarification()
+        }
         _uiState.update { state ->
-            if (state.pendingOverwriteFileName == null && !state.showResetConfirmation && state.clarificationQuestion == null) {
+            if (state.pendingOverwriteFileName == null &&
+                !state.showResetConfirmation &&
+                state.clarificationQuestion == null &&
+                !state.showGrokLogoutConfirmation &&
+                state.pendingDeleteDirection == null &&
+                state.pendingDeleteApiKey == null
+            ) {
                 return@update state
             }
             state.copy(
                 pendingOverwriteFileName = null,
                 showResetConfirmation = false,
-                clarificationQuestion = null
+                clarificationQuestion = null,
+                showGrokLogoutConfirmation = false,
+                pendingDeleteDirection = null,
+                pendingDeleteApiKey = null
             )
         }
     }
@@ -213,6 +226,7 @@ class AnalysisViewModel(
                 sourcePrompt = source,
                 selectedCategory = category,
                 targetSegment = null,
+                variationGoal = "",
                 needsMaskingAnalysis = nextNeedsMasking,
                 error = "",
                 message = "",
@@ -235,6 +249,7 @@ class AnalysisViewModel(
             it.clearCandidates().copy(
                 sourcePrompt = source,
                 targetSegment = null,
+                variationGoal = "",
                 needsMaskingAnalysis = nextNeedsMasking,
                 message = "마스킹 구간을 해제했습니다.",
                 warning = "",
@@ -282,11 +297,11 @@ class AnalysisViewModel(
     }
 
     override fun showAddDirectionDialog() {
-        _uiState.update { it.copy(showAddDirectionDialog = true) }
+        _uiState.update { it.copy(showAddDirectionDialog = true, addDirectionError = "") }
     }
 
     override fun dismissAddDirectionDialog() {
-        _uiState.update { it.copy(showAddDirectionDialog = false) }
+        _uiState.update { it.copy(showAddDirectionDialog = false, addDirectionError = "") }
     }
 
     override fun addUserDirection(title: String, instruction: String) {
@@ -298,24 +313,48 @@ class AnalysisViewModel(
             newId = java.util.UUID.randomUUID().toString()
         )
         if (direction == null) {
-            showError("칩 이름과 지시문을 확인하세요. (중복 이름·최대 ${AnalysisDirectionCatalog.MAX_USER_DIRECTIONS}개)")
+            _uiState.update {
+                it.copy(
+                    addDirectionError = "칩 이름과 지시문을 확인하세요. (중복 이름 불가·최대 ${AnalysisDirectionCatalog.MAX_USER_DIRECTIONS}개)"
+                )
+            }
             return
         }
         val next = state.userDirections + direction
         customDirectionRepository.save(next)
-        _uiState.update { it.copy(userDirections = next, showAddDirectionDialog = false, error = "") }
+        _uiState.update {
+            it.copy(
+                userDirections = next,
+                showAddDirectionDialog = false,
+                addDirectionError = "",
+                error = "",
+                message = "'${direction.title}' 추천 칩을 추가했습니다."
+            )
+        }
     }
 
-    override fun deleteUserDirection(id: String) {
-        if (!AnalysisDirectionCatalog.isUserDirection(id)) return
+    override fun requestDeleteUserDirection(direction: AnalysisDirection) {
+        if (!AnalysisDirectionCatalog.isUserDirection(direction.id)) return
+        _uiState.update { it.copy(pendingDeleteDirection = direction) }
+    }
+
+    override fun dismissDeleteUserDirection() {
+        _uiState.update { it.copy(pendingDeleteDirection = null) }
+    }
+
+    override fun confirmDeleteUserDirection() {
+        val target = _uiState.value.pendingDeleteDirection ?: return
+        if (!AnalysisDirectionCatalog.isUserDirection(target.id)) return
         resetClarification()
         val source = currentSourcePrompt()
-        val next = _uiState.value.userDirections.filterNot { it.id == id }
+        val next = _uiState.value.userDirections.filterNot { it.id == target.id }
         customDirectionRepository.save(next)
         _uiState.update { state ->
             val nextState = state.copy(
                 userDirections = next,
-                selectedDirectionIds = state.selectedDirectionIds - id
+                selectedDirectionIds = state.selectedDirectionIds - target.id,
+                pendingDeleteDirection = null,
+                message = "'${target.title}' 칩을 삭제했습니다."
             )
             nextState.copy(
                 sourcePrompt = source,
@@ -375,8 +414,12 @@ class AnalysisViewModel(
         )
     }
 
-    /** 「TXT 생성」모드: 슬라이더 개수 후보를 목록으로 보여 주고 파일 저장에 쓴다. */
+    /** 「TXT 생성」모드: 입력 개수 후보를 목록으로 보여 주고 와일드카드 파일 저장에 쓴다. */
     override fun generateTxt() {
+        if (_uiState.value.selectedCategory == AnalysisCategory.FREE_EDIT) {
+            showError("분석 수정 카테고리는 여러 줄 원문을 보존하므로 한 줄 단위 TXT 생성을 지원하지 않습니다. 카드 생성을 이용해 주세요.")
+            return
+        }
         startGeneration(
             count = AnalysisTxtCountPolicy.coerce(_uiState.value.txtCount),
             presentation = AnalysisResultPresentation.TXT,
@@ -420,11 +463,12 @@ class AnalysisViewModel(
                             )
                         }
                     },
-                    onTargetChanged = { newTarget, warning ->
+                    onTargetChanged = { newTarget, warning, variationGoal ->
                         _uiState.update {
                             it.clearCandidates().copy(
                                 sourcePrompt = source,
                                 targetSegment = newTarget,
+                                variationGoal = variationGoal,
                                 warning = warning
                             )
                         }
@@ -546,12 +590,18 @@ class AnalysisViewModel(
             it.copy(
                 sourcePrompt = source,
                 targetSegment = result.targetSegment,
+                variationGoal = result.variationGoal.ifBlank { it.variationGoal },
                 needsMaskingAnalysis = false,
                 generatedCandidates = result.candidates,
                 resultPresentation = if (result.candidates.isEmpty()) {
                     AnalysisResultPresentation.NONE
                 } else {
                     presentation
+                },
+                generationSuccessEventId = if (result.candidates.isNotEmpty()) {
+                    it.generationSuccessEventId + 1
+                } else {
+                    it.generationSuccessEventId
                 },
                 selectedCandidateIndex = candidateHandoff.currentSession
                     ?.appliedCandidate
@@ -850,12 +900,26 @@ class AnalysisViewModel(
         )
     }
 
-    override fun deleteApiKey(id: String) {
+    override fun requestDeleteApiKey(key: GeminiApiKeySummary) {
+        _uiState.update { it.copy(pendingDeleteApiKey = key) }
+    }
+
+    override fun dismissDeleteApiKey() {
+        _uiState.update { it.copy(pendingDeleteApiKey = null) }
+    }
+
+    override fun confirmDeleteApiKey() {
+        val target = _uiState.value.pendingDeleteApiKey ?: return
         updateApiKeys(
             fallbackErrorMessage = "API 키 삭제에 실패했습니다.",
-            action = { keyManager.deleteKey(id) },
+            action = { keyManager.deleteKey(target.id) },
             onSuccess = { current, keys ->
-                current.copy(apiKeys = keys, message = "API 키를 삭제했습니다.", error = "")
+                current.copy(
+                    apiKeys = keys,
+                    pendingDeleteApiKey = null,
+                    message = "API 키를 삭제했습니다.",
+                    error = ""
+                )
             }
         )
     }
@@ -931,22 +995,19 @@ class AnalysisViewModel(
         }
     }
 
-    override fun onRoleProviderSelected(role: AnalysisModelRole, provider: AnalysisProvider) {
-        if (_uiState.value.providerFor(role) == provider) return
+    override fun onRoleEngineSelected(
+        role: AnalysisModelRole,
+        provider: AnalysisProvider,
+        modelId: String
+    ) {
+        val current = _uiState.value
+        if (current.providerFor(role) == provider && current.modelFor(role) == modelId) return
         scope.launch {
-            val setting = keyManager.setRoleProvider(role, provider)
+            val setting = keyManager.setRoleEngine(role, provider, modelId)
             applyRoleSetting(setting.role, setting.provider, setting.modelId)
             if (provider == AnalysisProvider.GROK) {
                 refreshGrokQuotaIfLoggedIn()
             }
-        }
-    }
-
-    override fun onRoleModelSelected(role: AnalysisModelRole, modelId: String) {
-        if (_uiState.value.modelFor(role) == modelId) return
-        scope.launch {
-            val setting = keyManager.setRoleModel(role, modelId)
-            applyRoleSetting(setting.role, setting.provider, setting.modelId)
         }
     }
 
@@ -1052,7 +1113,17 @@ class AnalysisViewModel(
         }
     }
 
-    override fun logoutGrok() {
+    override fun requestLogoutGrok() {
+        if (!_uiState.value.isGrokLoggedIn) return
+        _uiState.update { it.copy(showGrokLogoutConfirmation = true) }
+    }
+
+    override fun dismissLogoutGrok() {
+        _uiState.update { it.copy(showGrokLogoutConfirmation = false) }
+    }
+
+    override fun confirmLogoutGrok() {
+        _uiState.update { it.copy(showGrokLogoutConfirmation = false) }
         scope.launch {
             try {
                 val status = grokAuth.logout()
@@ -1110,6 +1181,7 @@ class AnalysisViewModel(
                 sourcePrompt = "",
                 selectedCategory = DEFAULT_ANALYSIS_CATEGORY,
                 targetSegment = null,
+                variationGoal = "",
                 status = AnalysisStatus.IDLE,
                 error = "",
                 message = "",

@@ -1,4 +1,4 @@
-// 역할: RemoteServiceDiscovery 탐색, 고속 TCP 핑 프로브, Wi-Fi 변동·포그라운드 복귀 자동 복구 및 소켓 통신을 통해 원격 수신 기기를 발견 즉시 자동 연결하고, 새로고침 및 생명주기 종료 시 자원을 회수하며 진행 상태를 상태 허브로 전파합니다.
+// 역할: RemoteServiceDiscovery 탐색, 고속 TCP 핑 프로브, 주기적 연결 워치독·mDNS 오탐 검증·Wi-Fi 변동·포그라운드 복귀 자동 복구 및 소켓 통신을 통해 원격 수신 기기를 안정적으로 연결 유지하고, 새로고침 및 생명주기 종료 시 자원을 회수하며 진행 상태를 상태 허브로 전파합니다.
 package com.example.gemgemgen.remote.android
 
 import android.content.Context
@@ -13,11 +13,13 @@ import com.example.gemgemgen.automation.domain.AutomationMode
 import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.domain.RemoteActionResult
 import com.example.gemgemgen.automation.domain.isTerminal
+import com.example.gemgemgen.core.SharedDefaults
 import com.example.gemgemgen.remote.domain.RemoteAutomationRequest
 import com.example.gemgemgen.remote.protocol.RemoteAutomationProtocol
 import com.example.gemgemgen.remote.protocol.RemoteProtocolMessage
 import com.example.gemgemgen.remote.usecase.RemoteAutomationGateway
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.io.PrintWriter
@@ -34,6 +36,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -59,6 +62,8 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
     @Volatile private var lastWifiIpv4: String? = null
     @Volatile private var wasWifiLost: Boolean = false
     private var autoRecoverJob: Job? = null
+    private var serviceLostVerifyJob: Job? = null
+    private var connectionWatchdogJob: Job? = null
 
     override val status = RemoteAutomationStateHub.status
 
@@ -105,10 +110,13 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
         when (mode) {
             AutomationMode.NORMAL -> {
                 unregisterWifiCallback()
+                stopConnectionWatchdog()
                 autoRecoverJob?.cancel()
                 autoRecoverJob = null
+                serviceLostVerifyJob?.cancel()
+                serviceLostVerifyJob = null
                 pendingReconnect = false
-                discovery.close()
+                discovery.stop()
                 endpoint = null
                 appContext.stopService(RemoteAutomationReceiverService.intent(appContext))
             }
@@ -118,21 +126,25 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
                 appContext.stopService(RemoteAutomationReceiverService.intent(appContext))
                 registerWifiCallback()
                 discovery.start()
+                startConnectionWatchdog()
                 if (wifiReady) {
                     scope.launch(Dispatchers.IO) {
                         val saved = store.lastEndpoint()?.toRemoteEndpointOrNull()
                         if (saved != null) {
-                            probeAndConnect(saved.address, saved.port, reconnect = true)
+                            probeEndpointOrDefaultPort(saved.address, saved.port, reconnect = true)
                         }
                     }
                 }
             }
             AutomationMode.RECEIVER -> {
                 unregisterWifiCallback()
+                stopConnectionWatchdog()
                 autoRecoverJob?.cancel()
                 autoRecoverJob = null
+                serviceLostVerifyJob?.cancel()
+                serviceLostVerifyJob = null
                 pendingReconnect = false
-                discovery.close()
+                discovery.stop()
                 endpoint = null
                 ContextCompat.startForegroundService(
                     appContext,
@@ -145,7 +157,7 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
     override fun onForegroundResumed() {
         val current = status.value
         if (current.mode != AutomationMode.SENDER) return
-        if (current.canSend || store.isUserDisconnected()) return
+        if (store.isUserDisconnected()) return
         if (current.automationState is AutomationRunState.Running) return
         if (isManualRetryInProgress || !isWifiConnected()) return
         val now = SystemClock.elapsedRealtime()
@@ -153,7 +165,15 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
         lastAutoRecoverElapsedMs = now
         autoRecoverJob?.cancel()
         autoRecoverJob = scope.launch(Dispatchers.IO) {
-            triggerFastRecoverAndRestart()
+            val activeEndpoint = endpoint
+            if (current.canSend && activeEndpoint != null) {
+                // 포그라운드 복귀 시 기존 연결이 실제로 살아있는지 즉시 핑 검증하여 유령 연결을 방지합니다.
+                if (!probeEndpointOrDefaultPort(activeEndpoint.address, activeEndpoint.port, reconnect = false)) {
+                    triggerFastRecoverAndRestart()
+                }
+            } else {
+                triggerFastRecoverAndRestart()
+            }
         }
     }
 
@@ -248,7 +268,7 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
                     coroutineScope {
                         val probeJob = candidate?.let { target ->
                             launch {
-                                probeAndConnect(
+                                probeEndpointOrDefaultPort(
                                     host = target.address,
                                     port = target.port,
                                     reconnect = true
@@ -350,7 +370,10 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
 
         beginRequest(request.requestId)
         try {
-            val socket = openSocket(target, timeoutMillis = RemoteAutomationProtocol.STREAM_SOCKET_TIMEOUT_MS)
+            val socket = openSocketWithRecovery(
+                initialTarget = target,
+                timeoutMillis = RemoteAutomationProtocol.STREAM_SOCKET_TIMEOUT_MS
+            )
             if (!attachSocket(request.requestId, socket)) {
                 socket.close()
                 return@withContext
@@ -456,7 +479,7 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
             return@withContext RemoteActionResult.Failure("연결할 수신 기기를 찾지 못했습니다.")
         }
 
-        requestOnce(
+        requestOnceWithRecovery(
             target = target,
             request = RemoteProtocolMessage.CleanMemoryRequest(
                 senderId = store.installationId()
@@ -489,14 +512,14 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
             return@withContext RemoteActionResult.Failure("연결할 수신 기기를 찾지 못했습니다.")
         }
 
-        requestOnce(
+        requestOnceWithRecovery(
             target = target,
             request = RemoteProtocolMessage.SwitchAccountRequest(
                 senderId = store.installationId(),
                 email = email,
                 alias = alias
             ),
-            timeoutMillis = 20_000
+            timeoutMillis = SWITCH_ACCOUNT_SOCKET_TIMEOUT_MS
         ).fold(
             onSuccess = { responseLine ->
                 val line = responseLine
@@ -541,6 +564,57 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
                 null
             }
         }
+    }
+
+    /** 소켓 연결 단계에서 실패한 경우에만 엔드포인트를 1회 즉시 복구해 재시도합니다(이미 전송된 요청의 중복 실행 방지). */
+    private suspend fun requestOnceWithRecovery(
+        target: RemoteEndpoint,
+        request: RemoteProtocolMessage,
+        timeoutMillis: Int = RemoteAutomationProtocol.SOCKET_TIMEOUT_MS,
+        readResponse: Boolean = true
+    ): Result<String?> = runCatching {
+        openSocketWithRecovery(initialTarget = target, timeoutMillis = timeoutMillis).use { socket ->
+            PrintWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8), true).println(
+                RemoteAutomationProtocol.encode(request)
+            )
+            if (readResponse) {
+                BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8)).readLine()
+            } else {
+                null
+            }
+        }
+    }
+
+    private suspend fun openSocketWithRecovery(
+        initialTarget: RemoteEndpoint,
+        timeoutMillis: Int
+    ): Socket {
+        val firstAttempt = runCatching { openSocket(initialTarget, timeoutMillis = timeoutMillis) }
+        if (firstAttempt.isSuccess) return firstAttempt.getOrThrow()
+        val initialError = firstAttempt.exceptionOrNull()
+        if (initialError !is IOException || !isWifiConnected()) {
+            throw initialError ?: IOException("수신 기기에 연결하지 못했습니다.")
+        }
+        val recovered = recoverEndpointQuickly(initialTarget) ?: throw initialError
+        return openSocket(recovered, timeoutMillis = timeoutMillis)
+    }
+
+    private suspend fun recoverEndpointQuickly(failedTarget: RemoteEndpoint): RemoteEndpoint? {
+        if (probeEndpointOrDefaultPort(failedTarget.address, failedTarget.port, reconnect = true)) {
+            return endpoint
+        }
+        val saved = store.lastEndpoint()?.toRemoteEndpointOrNull()
+        if (saved != null &&
+            (saved.address != failedTarget.address || saved.port != failedTarget.port) &&
+            probeEndpointOrDefaultPort(saved.address, saved.port, reconnect = true)
+        ) {
+            return endpoint
+        }
+        discovery.restart()
+        val resolved = withTimeoutOrNull(QUICK_RECOVER_DISCOVERY_WAIT_MS) {
+            status.first { it.mode != AutomationMode.SENDER || (it.canSend && endpoint != null) }
+        }
+        return if (resolved?.canSend == true) endpoint else null
     }
 
     private inline fun <reified T : RemoteProtocolMessage> decodeOnce(
@@ -655,6 +729,21 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
         if (status.value.mode != AutomationMode.SENDER) return
         val current = endpoint ?: return
         if (current.name != serviceName) return
+        // Android NSD는 Wi-Fi 절전·멀티캐스트 드롭으로 onServiceLost를 빈번히 오탐하므로,
+        // 즉시 연결을 끊지 않고 실제 TCP 핑으로 수신기 생존 여부를 먼저 검증합니다.
+        serviceLostVerifyJob?.cancel()
+        serviceLostVerifyJob = scope.launch(Dispatchers.IO) {
+            if (status.value.mode != AutomationMode.SENDER) return@launch
+            if (isWifiConnected() && probeEndpointOrDefaultPort(current.address, current.port, reconnect = false)) {
+                return@launch
+            }
+            if (endpoint?.receiverId == current.receiverId) {
+                markConnectionLost()
+            }
+        }
+    }
+
+    private fun markConnectionLost() {
         endpoint = null
         RemoteAutomationStateHub.update {
             if (it.mode == AutomationMode.SENDER) {
@@ -683,13 +772,88 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
         }
     }
 
+    private fun startConnectionWatchdog() {
+        connectionWatchdogJob?.cancel()
+        connectionWatchdogJob = scope.launch(Dispatchers.IO) {
+            var consecutiveHealthFailures = 0
+            var reconnectAttempt = 0
+            while (isActive) {
+                val current = status.value
+                if (current.mode != AutomationMode.SENDER) break
+                if (store.isUserDisconnected() || !isWifiConnected() || isManualRetryInProgress) {
+                    consecutiveHealthFailures = 0
+                    reconnectAttempt = 0
+                    delay(WATCHDOG_IDLE_POLL_MS)
+                    continue
+                }
+                if (current.automationState is AutomationRunState.Running || activeRequestId != null) {
+                    consecutiveHealthFailures = 0
+                    reconnectAttempt = 0
+                    delay(WATCHDOG_CONNECTED_INTERVAL_MS)
+                    continue
+                }
+
+                if (current.canSend) {
+                    reconnectAttempt = 0
+                    delay(WATCHDOG_CONNECTED_INTERVAL_MS)
+                    val latest = status.value
+                    val target = endpoint
+                    if (latest.mode != AutomationMode.SENDER || !latest.canSend || target == null) continue
+                    if (latest.automationState is AutomationRunState.Running || activeRequestId != null || isManualRetryInProgress) continue
+
+                    val alive = probeEndpointOrDefaultPort(target.address, target.port, reconnect = false)
+                    if (alive) {
+                        consecutiveHealthFailures = 0
+                    } else {
+                        delay(WATCHDOG_RECHECK_DELAY_MS)
+                        val retryAlive = probeEndpointOrDefaultPort(target.address, target.port, reconnect = false)
+                        if (retryAlive) {
+                            consecutiveHealthFailures = 0
+                        } else {
+                            consecutiveHealthFailures += 1
+                            if (consecutiveHealthFailures >= WATCHDOG_MAX_CONSECUTIVE_FAILURES) {
+                                consecutiveHealthFailures = 0
+                                markConnectionLost()
+                                triggerFastRecoverAndRestart()
+                            }
+                        }
+                    }
+                } else {
+                    consecutiveHealthFailures = 0
+                    val backoffMs = when (reconnectAttempt) {
+                        0 -> WATCHDOG_RECONNECT_INITIAL_MS
+                        1 -> WATCHDOG_RECONNECT_SECOND_MS
+                        else -> WATCHDOG_RECONNECT_MAX_MS
+                    }
+                    delay(backoffMs)
+                    val latest = status.value
+                    if (latest.mode != AutomationMode.SENDER || latest.canSend || store.isUserDisconnected() || !isWifiConnected() || isManualRetryInProgress) {
+                        continue
+                    }
+                    reconnectAttempt += 1
+                    val candidate = endpoint ?: store.lastEndpoint()?.toRemoteEndpointOrNull()
+                    val probed = candidate != null &&
+                        probeEndpointOrDefaultPort(candidate.address, candidate.port, reconnect = true)
+                    if (!probed && reconnectAttempt % WATCHDOG_DISCOVERY_RESTART_EVERY == 1) {
+                        discovery.restart()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopConnectionWatchdog() {
+        connectionWatchdogJob?.cancel()
+        connectionWatchdogJob = null
+    }
+
     private suspend fun triggerFastRecoverAndRestart() {
         if (!isWifiConnected() || store.isUserDisconnected()) return
         val candidate = endpoint ?: store.lastEndpoint()?.toRemoteEndpointOrNull()
         coroutineScope {
             if (candidate != null) {
                 launch {
-                    probeAndConnect(
+                    probeEndpointOrDefaultPort(
                         host = candidate.address,
                         port = candidate.port,
                         reconnect = true
@@ -700,6 +864,24 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
                 discovery.restart()
             }
         }
+    }
+
+    private fun probeEndpointOrDefaultPort(
+        host: InetAddress,
+        port: Int,
+        reconnect: Boolean
+    ): Boolean {
+        if (probeAndConnect(host = host, port = port, reconnect = reconnect)) {
+            return true
+        }
+        if (port != SharedDefaults.DEFAULT_RECEIVER_PORT) {
+            return probeAndConnect(
+                host = host,
+                port = SharedDefaults.DEFAULT_RECEIVER_PORT,
+                reconnect = reconnect
+            )
+        }
+        return false
     }
 
     private fun probeAndConnect(
@@ -903,8 +1085,11 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
 
     override fun close() {
         unregisterWifiCallback()
+        stopConnectionWatchdog()
         autoRecoverJob?.cancel()
         autoRecoverJob = null
+        serviceLostVerifyJob?.cancel()
+        serviceLostVerifyJob = null
         discovery.close()
         endpoint = null
         scope.cancel()
@@ -921,6 +1106,16 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
         private const val RECEIVER_RETRY_TIMEOUT_MS = 3_000L
         private const val WIFI_RECOVER_DEBOUNCE_MS = 400L
         private const val FOREGROUND_RECOVER_COOLDOWN_MS = 3_000L
+        private const val SWITCH_ACCOUNT_SOCKET_TIMEOUT_MS = 35_000
+        private const val QUICK_RECOVER_DISCOVERY_WAIT_MS = 2_000L
+        private const val WATCHDOG_CONNECTED_INTERVAL_MS = 12_000L
+        private const val WATCHDOG_RECHECK_DELAY_MS = 1_000L
+        private const val WATCHDOG_IDLE_POLL_MS = 3_000L
+        private const val WATCHDOG_RECONNECT_INITIAL_MS = 3_000L
+        private const val WATCHDOG_RECONNECT_SECOND_MS = 5_000L
+        private const val WATCHDOG_RECONNECT_MAX_MS = 10_000L
+        private const val WATCHDOG_MAX_CONSECUTIVE_FAILURES = 2
+        private const val WATCHDOG_DISCOVERY_RESTART_EVERY = 2
     }
 }
 

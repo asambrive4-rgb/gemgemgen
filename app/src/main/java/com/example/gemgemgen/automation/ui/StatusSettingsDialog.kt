@@ -1,4 +1,4 @@
-﻿// 역할: 자동화 편의 설정(클립보드·사이드바·메모리 정리), 원격 자동 연결·연결 새로고침(오류 탈출), 화면 테마 및 표준 회색 알약 버튼 기반 시스템 환경 점검 상태를 확인하고 변경하는 설정 팝업을 표시합니다.
+// 역할: 자동화 편의 설정(클립보드·사이드바·메모리 정리), 원격 자동 연결·연결 새로고침(오류 탈출), 화면 테마 및 표준 회색 알약 버튼 기반 시스템 환경 점검 상태를 확인하고 변경하는 설정 팝업을 표시합니다.
 package com.example.gemgemgen.automation.ui
 
 import androidx.compose.foundation.BorderStroke
@@ -46,7 +46,6 @@ import com.example.gemgemgen.environment.domain.EnvironmentSetupInfo
 import com.example.gemgemgen.environment.domain.EnvironmentStatus
 import com.example.gemgemgen.automation.domain.AutomationMode
 import com.example.gemgemgen.remote.domain.RemoteAutomationStatus
-import com.example.gemgemgen.ui.theme.AppConfirmDialogContent
 import com.example.gemgemgen.ui.theme.AppDialogHostShell
 import com.example.gemgemgen.ui.theme.AppTheme
 import com.example.gemgemgen.ui.theme.NeuButton
@@ -56,55 +55,25 @@ import com.example.gemgemgen.ui.theme.AppThemePalette
 import com.example.gemgemgen.ui.theme.LocalAppThemeMode
 import com.example.gemgemgen.ui.theme.LocalAppThemePalette
 
-enum class SettingsDialogStage {
-    ACCESSIBILITY_PROMPT,
-    SETTINGS
-}
-
 @Composable
 internal fun SettingsDialogHost(
     uiState: AutomationUiState,
     actions: AutomationScreenActions,
     modifier: Modifier = Modifier
 ) {
-    val activeStage = when {
-        uiState.showAccessibilityPrompt -> SettingsDialogStage.ACCESSIBILITY_PROMPT
-        uiState.showSettings -> SettingsDialogStage.SETTINGS
-        else -> null
-    } ?: return
-
-    val onDismissRequest: () -> Unit = {
-        when (activeStage) {
-            SettingsDialogStage.ACCESSIBILITY_PROMPT -> actions.dismissAccessibilityPromptToSettings()
-            SettingsDialogStage.SETTINGS -> actions.hideSettings()
-        }
-    }
+    if (!uiState.showSettings) return
 
     AppDialogHostShell(
-        activeDialog = activeStage,
-        onDismissRequest = onDismissRequest,
+        activeDialog = true,
+        onDismissRequest = { actions.hideSettings() },
         modifier = modifier,
         contentKey = { it },
         label = "SettingsDialogHostCrossfade"
-    ) { stage ->
-        when (stage) {
-            SettingsDialogStage.ACCESSIBILITY_PROMPT -> {
-                AppConfirmDialogContent(
-                    title = AutomationUiText.ACCESSIBILITY_PROMPT_TITLE,
-                    message = AutomationUiText.ACCESSIBILITY_PROMPT_MESSAGE,
-                    confirmLabel = "이동",
-                    dismissLabel = "취소",
-                    onConfirm = { actions.onConfirmAccessibilityPrompt() },
-                    onDismiss = { actions.dismissAccessibilityPromptToSettings() }
-                )
-            }
-            SettingsDialogStage.SETTINGS -> {
-                StatusSettingsDialogContent(
-                    uiState = uiState,
-                    actions = actions
-                )
-            }
-        }
+    ) {
+        StatusSettingsDialogContent(
+            uiState = uiState,
+            actions = actions
+        )
     }
 }
 
@@ -663,6 +632,14 @@ private fun StatusSettingsDialogContent(
                 ) {
                     Text("접근성 설정 열기")
                 }
+            } else {
+                OutlinedButton(
+                    onClick = { actions.onOpenAccessibilitySettings() },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = AppTheme.colors.primary),
+                    border = BorderStroke(1.dp, AppTheme.colors.primary.copy(alpha = 0.5f))
+                ) {
+                    Text("접근성 설정 열기")
+                }
             }
 
             OutlinedButton(
@@ -695,8 +672,16 @@ private fun StatusSettingsDialogContent(
         Spacer(modifier = Modifier.height(16.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            NeuPillButton(
+                onClick = { actions.onOpenAccessibilitySettings() },
+                contentColor = AppTheme.colors.primary,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text("접근성 설정", fontWeight = FontWeight.SemiBold)
+            }
             NeuPillButton(
                 onClick = { actions.hideSettings() },
                 contentColor = AppTheme.colors.primary,

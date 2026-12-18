@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,6 +26,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
@@ -48,8 +52,10 @@ sealed interface AnalysisDialogType {
     data object None : AnalysisDialogType
     data object KeyManagement : AnalysisDialogType
     data class EditKeyLabel(val originalLabel: String, val currentLabel: String) : AnalysisDialogType
+    data class ConfirmDeleteApiKey(val label: String) : AnalysisDialogType
     data object ResetSession : AnalysisDialogType
-    data object AddDirection : AnalysisDialogType
+    data class AddDirection(val errorMessage: String) : AnalysisDialogType
+    data class ConfirmDeleteDirection(val title: String) : AnalysisDialogType
     data class Clarification(val question: String) : AnalysisDialogType
     data class Overwrite(val fileName: String) : AnalysisDialogType
     data class GrokLogin(
@@ -57,10 +63,13 @@ sealed interface AnalysisDialogType {
         val verificationUri: String,
         val isPolling: Boolean
     ) : AnalysisDialogType
+    data class ConfirmGrokLogout(val accountPreview: String) : AnalysisDialogType
 }
 
 fun deriveActiveAnalysisDialog(uiState: AnalysisUiState): AnalysisDialogType {
     return when {
+        uiState.pendingDeleteApiKey != null ->
+            AnalysisDialogType.ConfirmDeleteApiKey(uiState.pendingDeleteApiKey.label)
         uiState.editingApiKey != null ->
             AnalysisDialogType.EditKeyLabel(
                 originalLabel = uiState.editingApiKey.label,
@@ -72,10 +81,14 @@ fun deriveActiveAnalysisDialog(uiState: AnalysisUiState): AnalysisDialogType {
             AnalysisDialogType.ResetSession
         uiState.clarificationQuestion != null ->
             AnalysisDialogType.Clarification(uiState.clarificationQuestion)
+        uiState.pendingDeleteDirection != null ->
+            AnalysisDialogType.ConfirmDeleteDirection(uiState.pendingDeleteDirection.title)
         uiState.showAddDirectionDialog ->
-            AnalysisDialogType.AddDirection
+            AnalysisDialogType.AddDirection(uiState.addDirectionError)
         uiState.pendingOverwriteFileName != null ->
             AnalysisDialogType.Overwrite(uiState.pendingOverwriteFileName)
+        uiState.showGrokLogoutConfirmation ->
+            AnalysisDialogType.ConfirmGrokLogout(uiState.grokAccountPreview)
         uiState.showGrokLoginDialog ->
             AnalysisDialogType.GrokLogin(
                 userCode = uiState.grokLoginUserCode,
@@ -100,11 +113,14 @@ internal fun AnalysisDialogHost(
             AnalysisDialogType.None -> Unit
             AnalysisDialogType.KeyManagement -> actions.dismissKeyDialog()
             is AnalysisDialogType.EditKeyLabel -> actions.cancelEditingApiKey()
+            is AnalysisDialogType.ConfirmDeleteApiKey -> actions.dismissDeleteApiKey()
             AnalysisDialogType.ResetSession -> actions.dismissResetSession()
-            AnalysisDialogType.AddDirection -> actions.dismissAddDirectionDialog()
+            is AnalysisDialogType.AddDirection -> actions.dismissAddDirectionDialog()
+            is AnalysisDialogType.ConfirmDeleteDirection -> actions.dismissDeleteUserDirection()
             is AnalysisDialogType.Clarification -> actions.dismissClarification()
             is AnalysisDialogType.Overwrite -> actions.dismissOverwrite()
             is AnalysisDialogType.GrokLogin -> actions.cancelGrokLogin()
+            is AnalysisDialogType.ConfirmGrokLogout -> actions.dismissLogoutGrok()
         }
     }
 
@@ -117,6 +133,13 @@ internal fun AnalysisDialogHost(
             AnalysisDialogType.None -> Unit
             AnalysisDialogType.KeyManagement -> KeyManagementContent(uiState, actions)
             is AnalysisDialogType.EditKeyLabel -> EditKeyLabelContent(targetDialog, actions)
+            is AnalysisDialogType.ConfirmDeleteApiKey -> AppConfirmDialogContent(
+                title = "API 키 삭제",
+                message = "'${targetDialog.label}' 키를 삭제할까요? 삭제 후에는 복구할 수 없습니다.",
+                confirmLabel = "삭제",
+                onConfirm = actions::confirmDeleteApiKey,
+                onDismiss = actions::dismissDeleteApiKey
+            )
             AnalysisDialogType.ResetSession -> AppConfirmDialogContent(
                 title = "분석 세션 비우기",
                 message = "원문, 카테고리, 마스킹, 생성 결과와 변주 조건이 모두 지워집니다. " +
@@ -125,7 +148,14 @@ internal fun AnalysisDialogHost(
                 onConfirm = actions::confirmResetSession,
                 onDismiss = actions::dismissResetSession
             )
-            AnalysisDialogType.AddDirection -> AddDirectionContent(actions)
+            is AnalysisDialogType.AddDirection -> AddDirectionContent(targetDialog, actions)
+            is AnalysisDialogType.ConfirmDeleteDirection -> AppConfirmDialogContent(
+                title = "추천 방향 칩 삭제",
+                message = "'${targetDialog.title}' 칩을 삭제할까요?",
+                confirmLabel = "삭제",
+                onConfirm = actions::confirmDeleteUserDirection,
+                onDismiss = actions::dismissDeleteUserDirection
+            )
             is AnalysisDialogType.Clarification -> ClarificationContent(targetDialog, actions)
             is AnalysisDialogType.Overwrite -> AppConfirmDialogContent(
                 title = "같은 파일명이 있습니다",
@@ -136,6 +166,17 @@ internal fun AnalysisDialogHost(
                 onDismiss = actions::dismissOverwrite
             )
             is AnalysisDialogType.GrokLogin -> GrokLoginContent(targetDialog, actions)
+            is AnalysisDialogType.ConfirmGrokLogout -> AppConfirmDialogContent(
+                title = "Grok 로그아웃",
+                message = if (targetDialog.accountPreview.isNotBlank()) {
+                    "${targetDialog.accountPreview} 계정에서 로그아웃할까요?"
+                } else {
+                    "현재 연동된 Grok 계정에서 로그아웃할까요?"
+                },
+                confirmLabel = "로그아웃",
+                onConfirm = actions::confirmLogoutGrok,
+                onDismiss = actions::dismissLogoutGrok
+            )
         }
     }
 }
@@ -312,7 +353,7 @@ private fun KeyManagementContent(
                                     )
                                 }
                                 NeuPillButton(
-                                    onClick = { actions.deleteApiKey(key.id) },
+                                    onClick = { actions.requestDeleteApiKey(key) },
                                     contentColor = MaterialTheme.colorScheme.error,
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                                 ) {
@@ -353,7 +394,10 @@ private fun ClarificationContent(
     actions: AnalysisScreenActions
 ) {
     val answerState = rememberTextFieldState()
-    val canSubmit = answerState.text.isNotBlank()
+    val answerScrollState = rememberScrollState()
+    val canSubmit by remember(answerState) {
+        derivedStateOf { answerState.text.isNotBlank() }
+    }
 
     NeuConfigDialogContent(
         title = "AI가 확인을 요청했어요",
@@ -367,20 +411,31 @@ private fun ClarificationContent(
     ) {
         OutlinedTextField(
             state = answerState,
-            modifier = Modifier.fillMaxWidth(),
+            textStyle = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(120.dp),
             shape = RoundedCornerShape(12.dp),
             colors = appTextFieldColors(),
-            lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 2, maxHeightInLines = 5),
+            lineLimits = TextFieldLineLimits.MultiLine(),
+            scrollState = answerScrollState,
             label = { Text("답변") }
         )
     }
 }
 
 @Composable
-private fun AddDirectionContent(actions: AnalysisScreenActions) {
+private fun AddDirectionContent(
+    dialog: AnalysisDialogType.AddDirection,
+    actions: AnalysisScreenActions
+) {
     val titleState = rememberTextFieldState()
     val instructionState = rememberTextFieldState()
-    val canSave = titleState.text.isNotBlank() && instructionState.text.isNotBlank()
+    val instructionScrollState = rememberScrollState()
+    val canSave by remember(titleState, instructionState) {
+        derivedStateOf { titleState.text.isNotBlank() && instructionState.text.isNotBlank() }
+    }
+    val inputTextStyle = MaterialTheme.typography.bodyMedium
 
     NeuConfigDialogContent(
         title = "추천 방향 칩 추가",
@@ -395,23 +450,40 @@ private fun AddDirectionContent(actions: AnalysisScreenActions) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(
                 state = titleState,
+                textStyle = inputTextStyle,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
                 colors = appTextFieldColors(),
                 inputTransformation = InputTransformation.maxLength(AnalysisDirectionCatalog.MAX_TITLE_LENGTH),
                 lineLimits = TextFieldLineLimits.SingleLine,
-                label = { Text("칩 이름") }
+                label = { Text("칩 이름 (최대 ${AnalysisDirectionCatalog.MAX_TITLE_LENGTH}자)") }
             )
             OutlinedTextField(
                 state = instructionState,
-                modifier = Modifier.fillMaxWidth(),
+                textStyle = inputTextStyle,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(104.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = appTextFieldColors(),
                 inputTransformation = InputTransformation.maxLength(AnalysisDirectionCatalog.MAX_INSTRUCTION_LENGTH),
-                lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 2, maxHeightInLines = 4),
-                label = { Text("지시문") },
-                placeholder = { Text("예: 소재를 실크로, 톤은 더 밝게") }
+                lineLimits = TextFieldLineLimits.MultiLine(),
+                scrollState = instructionScrollState,
+                label = { Text("지시문 (최대 ${AnalysisDirectionCatalog.MAX_INSTRUCTION_LENGTH}자)") },
+                placeholder = {
+                    Text(
+                        text = "예: 소재를 실크로, 톤은 더 밝게",
+                        lineHeight = inputTextStyle.lineHeight
+                    )
+                }
             )
+            if (dialog.errorMessage.isNotBlank()) {
+                Text(
+                    text = dialog.errorMessage,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
         }
     }
 }

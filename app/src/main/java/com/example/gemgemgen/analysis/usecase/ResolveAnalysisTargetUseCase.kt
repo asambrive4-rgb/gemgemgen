@@ -66,7 +66,7 @@ class ResolveAnalysisTargetUseCase(
         val detectedTarget = AnalysisTargetSegmentPolicy.fromAutoReport(resolved.report, category)
             ?: existingTarget?.takeIf { AnalysisTargetSegmentPolicy.isStillValid(source, it) }?.copy(category = category)
             ?: throw AnalysisException(
-                "자동으로 변주 대상을 찾지 못했습니다. 원문에서 직접 구간을 선택해주세요."
+                "자동으로 변주 대상을 찾지 못했습니다. 카테고리를 바꾸거나 추가 요청사항에 바꿀 대상을 구체적으로 적어주세요."
             )
         val autoTarget = AnalysisEditPolicy.envelope(source, detectedTarget, resolved.report)
         val targetChanged = existingTarget != autoTarget
@@ -139,10 +139,15 @@ class ResolveAnalysisTargetUseCase(
             throw AnalysisException("원본 프롬프트를 입력해주세요.")
         }
         val normalizedCustomHint = customHint?.trim().orEmpty()
+        val stripped = com.example.gemgemgen.analysis.domain.AnalysisSystemInstructionStripper.strip(
+            sourcePrompt = sourcePrompt,
+            selectedHints = selectedHints,
+            customHint = normalizedCustomHint.ifBlank { null }
+        )
         val (credential, payload) = coroutineScope {
             val credentialDeferred = async { credentialResolver.resolveForRole(role) }
             val builtPayload = AnalysisPromptBuilder.buildAnalysisPrompt(
-                sourcePrompt = sourcePrompt,
+                sourcePrompt = stripped.body,
                 category = category,
                 selectedHints = selectedHints,
                 customHint = normalizedCustomHint.ifBlank { null }
@@ -155,7 +160,12 @@ class ResolveAnalysisTargetUseCase(
             payload = payload,
             provider = credential.provider
         )
-        val report = AnalysisResponseParser.parseReport(responseText, sourcePrompt)
+        val parsedBodyReport = AnalysisResponseParser.parseReport(responseText, stripped.body)
+        val report = com.example.gemgemgen.analysis.domain.AnalysisSystemInstructionStripper.restoreReport(
+            bodyReport = parsedBodyReport,
+            stripped = stripped,
+            includeHeaderInPreserved = category == AnalysisCategory.FREE_EDIT
+        )
         if (report.variationGoal.isNotBlank()) {
             report
         } else {

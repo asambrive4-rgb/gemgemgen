@@ -117,7 +117,9 @@ data class AppColors(
     val warningContainer: Color = Color(0xFFFEF3C7),
     val onWarningContainer: Color = Color(0xFF92400E),
     val searchHighlight: Color = Color(0x66FFEB3B),
-    val activeSearchHighlight: Color = Color(0xFFFF9800)
+    val activeSearchHighlight: Color = Color(0xFFFF9800),
+    val scheduledStart: Color = Color(0xFF7C3AED),
+    val onScheduledStart: Color = Color.White
 )
 
 val TossSignatureColors = AppColors(

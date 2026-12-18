@@ -42,7 +42,8 @@ sealed interface ExecuteAnalysisGenerationResult {
         val targetSegment: AnalysisTargetSegment,
         val cache: AnalysisReportCache,
         val warning: String,
-        val didAnalyze: Boolean
+        val didAnalyze: Boolean,
+        val variationGoal: String = ""
     ) : ExecuteAnalysisGenerationResult
     data class Failure(
         val message: String,
@@ -60,7 +61,7 @@ class ExecuteAnalysisGenerationUseCase(
     suspend fun execute(
         request: ExecuteAnalysisGenerationRequest,
         onStep: ((AnalysisGenerationStep) -> Unit)? = null,
-        onTargetChanged: ((AnalysisTargetSegment, String) -> Unit)? = null
+        onTargetChanged: ((AnalysisTargetSegment, String, String) -> Unit)? = null
     ): ExecuteAnalysisGenerationResult = withContext(dispatchers.io) {
         val needsMaskingAnalysis = AnalysisMaskingPolicy.shouldAnalyzeMasking(
             source = request.sourcePrompt,
@@ -105,7 +106,7 @@ class ExecuteAnalysisGenerationUseCase(
             coroutineContext.ensureActive()
 
             if (ensured.targetChanged) {
-                onTargetChanged?.invoke(ensured.target, ensured.warning)
+                onTargetChanged?.invoke(ensured.target, ensured.warning, ensured.report.variationGoal)
             }
 
             if (needsMaskingAnalysis) {
@@ -128,7 +129,8 @@ class ExecuteAnalysisGenerationUseCase(
                 targetSegment = ensured.target,
                 cache = ensured.cache,
                 warning = result.warning,
-                didAnalyze = ensured.didAnalyze
+                didAnalyze = ensured.didAnalyze,
+                variationGoal = ensured.report.variationGoal
             )
         } catch (e: CancellationException) {
             throw e

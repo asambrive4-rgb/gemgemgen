@@ -84,6 +84,28 @@ class AnalysisSessionPolicyTest {
     }
 
     @Test
+    fun canGenerateTxt_blocksFreeEditAndAllowsOtherCategories() {
+        assertFalse(
+            AnalysisSessionPolicy.canGenerateTxt(
+                category = AnalysisCategory.FREE_EDIT,
+                canGenerate = true
+            )
+        )
+        assertTrue(
+            AnalysisSessionPolicy.canGenerateTxt(
+                category = AnalysisCategory.WOMEN_CLOTHING,
+                canGenerate = true
+            )
+        )
+        assertFalse(
+            AnalysisSessionPolicy.canGenerateTxt(
+                category = AnalysisCategory.WOMEN_CLOTHING,
+                canGenerate = false
+            )
+        )
+    }
+
+    @Test
     fun canCopyOrSave_allowsOnlyWhenTxtModeAndCandidatesExistAndNotBusy() {
         // TXT 모드 + 후보 존재 + IDLE -> 허용
         assertTrue(

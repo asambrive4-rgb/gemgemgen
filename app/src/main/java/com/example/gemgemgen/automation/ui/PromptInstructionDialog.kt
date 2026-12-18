@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
@@ -22,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +40,9 @@ import com.example.gemgemgen.ui.theme.NeuActionChip
 import com.example.gemgemgen.ui.theme.NeuConfigDialogFrame
 import com.example.gemgemgen.ui.theme.NeuSegmentedTabBar
 import com.example.gemgemgen.ui.theme.appTextFieldColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun PromptInstructionDialog(
@@ -46,6 +52,7 @@ fun PromptInstructionDialog(
     onDismiss: () -> Unit
 ) {
     val clipboardGateway = rememberClipboardGateway()
+    val scope = rememberCoroutineScope()
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
     var topText by remember(config.topInstruction) { mutableStateOf(config.topInstruction) }
     var bottomText by remember(config.bottomInstruction) { mutableStateOf(config.bottomInstruction.orEmpty()) }
@@ -103,12 +110,17 @@ fun PromptInstructionDialog(
                     text = "가져오기",
                     icon = Icons.Default.ContentPaste,
                     onClick = {
-                        val clip = clipboardGateway.readText()
-                        if (clip.isNotBlank()) {
-                            if (activeTab == InstructionTab.TOP) {
-                                topText = clip
-                            } else {
-                                bottomText = clip
+                        val targetTab = activeTab
+                        scope.launch {
+                            val clip = withContext(Dispatchers.IO) {
+                                clipboardGateway.readText()
+                            }
+                            if (clip.isNotBlank()) {
+                                if (targetTab == InstructionTab.TOP) {
+                                    topText = clip
+                                } else {
+                                    bottomText = clip
+                                }
                             }
                         }
                     }
@@ -130,8 +142,13 @@ fun PromptInstructionDialog(
                     text = "복사",
                     icon = Icons.Default.ContentCopy,
                     onClick = {
-                        if (currentText.isNotBlank()) {
-                            clipboardGateway.writeText(currentText)
+                        val textToCopy = currentText
+                        if (textToCopy.isNotBlank()) {
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    clipboardGateway.writeText(textToCopy)
+                                }
+                            }
                         }
                     }
                 )
@@ -141,7 +158,7 @@ fun PromptInstructionDialog(
         // 에디터 본문 (AnimatedContent)
         AnimatedContent(
             targetState = activeTab,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            transitionSpec = { (fadeIn() togetherWith fadeOut()).using(null) },
             label = "InstructionEditorCrossfade"
         ) { tab ->
             val textValue = if (tab == InstructionTab.TOP) topText else bottomText
@@ -161,6 +178,7 @@ fun PromptInstructionDialog(
                 },
                 resetKey = tab
             )
+            val editorScrollState = rememberScrollState()
 
             OutlinedTextField(
                 state = instructionState,
@@ -168,14 +186,17 @@ fun PromptInstructionDialog(
                     Text(
                         text = placeholderText,
                         style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 18.sp,
                         color = AppTheme.colors.textSecondary.copy(alpha = 0.6f)
                     )
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 180.dp, max = 250.dp),
+                    .height(200.dp),
                 shape = RoundedCornerShape(14.dp),
                 colors = appTextFieldColors(),
+                lineLimits = TextFieldLineLimits.MultiLine(),
+                scrollState = editorScrollState,
                 textStyle = MaterialTheme.typography.bodySmall.copy(
                     color = AppTheme.colors.textPrimary,
                     lineHeight = 18.sp

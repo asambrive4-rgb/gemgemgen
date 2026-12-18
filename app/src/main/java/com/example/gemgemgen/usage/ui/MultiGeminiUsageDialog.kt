@@ -105,6 +105,7 @@ fun MultiGeminiUsageDialog(
     onTabSelected: ((GeminiAccountGroup) -> Unit)? = null,
     pendingSyncAccountIds: Set<String> = emptySet(),
     onSwitchAccount: ((accountId: String) -> Unit)? = null,
+    onSwitchAndStartAccount: ((accountId: String) -> Unit)? = null,
     onReserveAccount: ((accountId: String) -> Unit)? = null,
     reserveAccountBlockReason: ((entry: GeminiAccountUsageEntry, nowMillis: Long) -> String?)? = null,
     onMoveAccountGroup: ((accountId: String, targetGroup: GeminiAccountGroup) -> Unit)? = null,
@@ -171,7 +172,8 @@ fun MultiGeminiUsageDialog(
         AnimatedContent(
             targetState = activeStage,
             transitionSpec = {
-                fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(140))
+                (fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(140)))
+                    .using(null)
             },
             contentKey = { stage ->
                 when (stage) {
@@ -199,6 +201,7 @@ fun MultiGeminiUsageDialog(
                         onEditAccount = openExistingAccountStage,
                         onRemoveAccount = onRemoveAccount,
                         onSwitchAccount = onSwitchAccount,
+                        onSwitchAndStartAccount = onSwitchAndStartAccount,
                         onReserveAccount = onReserveAccount,
                         reserveAccountBlockReason = reserveAccountBlockReason,
                         onMoveAccountGroup = onMoveAccountGroup,
@@ -249,6 +252,7 @@ private fun MultiAccountListContent(
     onEditAccount: (GeminiAccountProfile) -> Unit,
     onRemoveAccount: (String) -> Unit,
     onSwitchAccount: ((String) -> Unit)? = null,
+    onSwitchAndStartAccount: ((String) -> Unit)? = null,
     onReserveAccount: ((String) -> Unit)? = null,
     reserveAccountBlockReason: ((GeminiAccountUsageEntry, Long) -> String?)? = null,
     onMoveAccountGroup: ((String, GeminiAccountGroup) -> Unit)? = null,
@@ -503,6 +507,7 @@ private fun MultiAccountListContent(
                             onEditAccount = onEditAccount,
                             onRemoveAccount = onRemoveAccount,
                             onSwitchAccount = onSwitchAccount,
+                            onSwitchAndStartAccount = onSwitchAndStartAccount,
                             onReserveAccount = onReserveAccount,
                             isReserveEnabled = reserveAccountBlockReason?.invoke(accountEntry, nowMillis) == null,
                             onMoveAccountGroup = onMoveAccountGroup,
@@ -548,6 +553,7 @@ private fun MultiAccountListContent(
                             onEditAccount = onEditAccount,
                             onRemoveAccount = onRemoveAccount,
                             onSwitchAccount = onSwitchAccount,
+                            onSwitchAndStartAccount = onSwitchAndStartAccount,
                             onReserveAccount = onReserveAccount,
                             isReserveEnabled = reserveAccountBlockReason?.invoke(accountEntry, nowMillis) == null,
                             onMoveAccountGroup = onMoveAccountGroup,
@@ -582,6 +588,7 @@ private fun UsageAccountRowCardItem(
     onEditAccount: (GeminiAccountProfile) -> Unit,
     onRemoveAccount: (String) -> Unit,
     onSwitchAccount: ((String) -> Unit)?,
+    onSwitchAndStartAccount: ((String) -> Unit)?,
     onReserveAccount: ((String) -> Unit)?,
     isReserveEnabled: Boolean,
     onMoveAccountGroup: ((String, GeminiAccountGroup) -> Unit)?,
@@ -608,6 +615,9 @@ private fun UsageAccountRowCardItem(
         },
         onSwitchAccount = onSwitchAccount?.let { switchFn ->
             { switchFn(accountEntry.profile.id) }
+        },
+        onSwitchAndStartAccount = onSwitchAndStartAccount?.let { switchAndStartFn ->
+            { switchAndStartFn(accountEntry.profile.id) }
         },
         onReserveAccount = onReserveAccount?.let { reserveFn ->
             { reserveFn(accountEntry.profile.id) }

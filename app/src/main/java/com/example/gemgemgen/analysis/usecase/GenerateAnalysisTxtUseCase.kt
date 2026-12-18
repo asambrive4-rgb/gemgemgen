@@ -46,13 +46,28 @@ class GenerateAnalysisTxtUseCase(
             throw AnalysisException("변주 대상 구간을 먼저 지정해주세요.")
         }
         val normalizedCount = count.coerceAtLeast(1)
+        val stripped = com.example.gemgemgen.analysis.domain.AnalysisSystemInstructionStripper.stripForTarget(
+            sourcePrompt = sourcePrompt,
+            targetSegment = targetSegment,
+            selectedHints = selectedHints,
+            customHint = customHint
+        )
+        val effectiveSource = stripped.body
+        val effectiveTarget = com.example.gemgemgen.analysis.domain.AnalysisSystemInstructionStripper.toBodyTarget(
+            targetSegment = targetSegment,
+            stripped = stripped
+        )
+        val effectiveReport = com.example.gemgemgen.analysis.domain.AnalysisSystemInstructionStripper.toBodyReport(
+            report = analysisReport,
+            stripped = stripped
+        )
         val (credential, payload) = coroutineScope {
             val credentialDeferred = async { credentialResolver.resolveForRole(AnalysisModelRole.GENERATION) }
             val builtPayload = AnalysisPromptBuilder.buildTxtPrompt(
-                sourcePrompt = sourcePrompt,
+                sourcePrompt = effectiveSource,
                 category = category,
-                targetSegment = targetSegment,
-                analysisReport = analysisReport,
+                targetSegment = effectiveTarget,
+                analysisReport = effectiveReport,
                 count = normalizedCount,
                 selectedHints = selectedHints,
                 customHint = customHint
@@ -69,7 +84,7 @@ class GenerateAnalysisTxtUseCase(
             val rawList = AnalysisResponseParser.parseEditCandidates(responseText).take(normalizedCount)
             var lastError: Throwable? = null
             val assembled = rawList.mapNotNull { edits ->
-                runCatching { AnalysisEditPolicy.assemble(sourcePrompt, targetSegment, edits, analysisReport) }
+                runCatching { AnalysisEditPolicy.assemble(effectiveSource, effectiveTarget, edits, effectiveReport) }
                     .onFailure { lastError = it }
                     .getOrNull()
             }
@@ -78,11 +93,16 @@ class GenerateAnalysisTxtUseCase(
             }
             assembled
         } else {
-            AnalysisResponseParser.parseTxtCandidates(responseText).take(normalizedCount).map { candidate ->
-                AnalysisEditPolicy.assemble(sourcePrompt, targetSegment, listOf(AnalysisTextEdit(
-                    AnalysisSourceRange(targetSegment.startIndex, targetSegment.endIndex, targetSegment.text), candidate
-                )), analysisReport)
-            }
+            AnalysisEditPolicy.validateRange(
+                sourcePrompt,
+                AnalysisSourceRange(targetSegment.startIndex, targetSegment.endIndex, targetSegment.text)
+            )
+            AnalysisResponseParser.parseTxtCandidates(responseText)
+                .take(normalizedCount)
+                .map { candidate ->
+                    candidate.replace("\r\n", " ").replace('\n', ' ').replace('\r', ' ').trim()
+                }
+                .filter { it.isNotBlank() }
         }.distinct()
         val warning = if (candidates.size < normalizedCount) {
             "요청한 ${normalizedCount}개보다 적은 ${candidates.size}개만 생성되었습니다."

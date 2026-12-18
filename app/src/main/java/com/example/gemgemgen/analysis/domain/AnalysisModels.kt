@@ -143,10 +143,3 @@ object GrokQuotaPolicy {
         return percent.coerceIn(0, 100)
     }
 }
-
-const val MODEL_GEMINI_3_8_FLASH = "gemini-3.8-flash"
-const val MODEL_GEMINI_3_7_FLASH = "gemini-3.7-flash"
-const val DEFAULT_ANALYSIS_MODEL = MODEL_GEMINI_3_7_FLASH
-const val MODEL_GEMINI_3_6_FLASH = "gemini-3.6-flash"
-const val MODEL_GEMINI_3_5_FLASH_LITE = "gemini-3.5-flash-lite"
-const val MODEL_GROK_4_5 = "grok-4.5"

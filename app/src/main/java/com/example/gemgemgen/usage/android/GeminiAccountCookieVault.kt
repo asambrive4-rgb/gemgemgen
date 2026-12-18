@@ -272,7 +272,8 @@ internal class GeminiAccountCookieVault(
          *    `Domain` 속성 없이 `https://gemini.google.com`에 **호스트 전용으로 단 한 번만** 설정합니다.
          */
         fun buildSetCookieCommands(
-            cookiesByOrigin: Map<String, List<String>>
+            cookiesByOrigin: Map<String, List<String>>,
+            persistMaxAgeSeconds: Long? = null
         ): List<Pair<String, String>> {
             val sanitizedByOrigin = sanitizeCookiesByOrigin(cookiesByOrigin)
             if (sanitizedByOrigin.isEmpty()) return emptyList()
@@ -315,17 +316,22 @@ internal class GeminiAccountCookieVault(
                 }
             }
 
+            val maxAgeSuffix = persistMaxAgeSeconds
+                ?.takeIf { it > 0L }
+                ?.let { "; Max-Age=$it" }
+                .orEmpty()
+
             val commands = ArrayList<Pair<String, String>>(
                 domainCookiesByName.size + accountsHostCookiesByName.size + geminiHostCookiesByName.size
             )
             domainCookiesByName.values.forEach { token ->
-                commands.add("https://www.google.com" to "$token; Domain=.google.com; Path=/; Secure")
+                commands.add("https://www.google.com" to "$token; Domain=.google.com; Path=/; Secure$maxAgeSuffix")
             }
             accountsHostCookiesByName.values.forEach { token ->
-                commands.add("https://accounts.google.com" to "$token; Path=/; Secure")
+                commands.add("https://accounts.google.com" to "$token; Path=/; Secure$maxAgeSuffix")
             }
             geminiHostCookiesByName.values.forEach { token ->
-                commands.add("https://gemini.google.com" to "$token; Path=/; Secure")
+                commands.add("https://gemini.google.com" to "$token; Path=/; Secure$maxAgeSuffix")
             }
             return commands
         }

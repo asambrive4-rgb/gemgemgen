@@ -13,7 +13,7 @@ import com.example.gemgemgen.analysis.domain.AnalysisResultPresentation
 import com.example.gemgemgen.analysis.domain.AnalysisStatus
 import com.example.gemgemgen.analysis.domain.AnalysisTargetSegment
 import com.example.gemgemgen.analysis.domain.AnalysisTxtCountPolicy
-import com.example.gemgemgen.analysis.domain.DEFAULT_ANALYSIS_MODEL
+import com.example.gemgemgen.core.credential.domain.DEFAULT_ANALYSIS_MODEL
 import com.example.gemgemgen.analysis.domain.DEFAULT_ANALYSIS_CATEGORY
 import com.example.gemgemgen.analysis.domain.DEFAULT_ANALYSIS_RESULT_FILE_NAME
 import com.example.gemgemgen.analysis.ui.AnalysisScreenActions
@@ -252,7 +252,8 @@ class AnalysisFeatureTest {
         assertTrue(payload.userPrompt.contains("User directive:"))
         assertTrue(payload.userPrompt.contains("1. \"Keep the same concept and write longer\""))
         assertTrue(payload.userPrompt.contains("2. \"레이스 디테일 추가\""))
-        assertTrue(payload.systemInstruction.contains("Length policy:"))
+        assertTrue(payload.systemInstruction.contains("Target segment selection rules:"))
+        assertFalse(payload.systemInstruction.contains("Length policy:"))
     }
 
     @Test
@@ -508,7 +509,7 @@ class AnalysisFeatureTest {
     @Test
     fun ensureForGeneration_usesMaskingModelNotGenerationModel() = runBlocking {
         val maskingModel = "gemini-3.5-flash-lite"
-        val generationModel = "gemini-3.7-flash"
+        val generationModel = "gemini-4-hydrogen"
         val aiGateway = FakeAnalysisAiGateway(
             analyzeResponse = analysisJson(exactText = "blue dress"),
             generateResponse = """[{"text":"후보","explanation":"설명"}]"""
@@ -1476,9 +1477,10 @@ class AnalysisFeatureTest {
         )
         val viewModel = analysisViewModel(aiGateway = aiGateway, keyRepository = keyRepo)
         // 생성 프로바이더를 Grok으로 명시적 설정 (Grok 미로그인 상태)
-        viewModel.onRoleProviderSelected(
+        viewModel.onRoleEngineSelected(
             com.example.gemgemgen.core.credential.domain.AnalysisModelRole.GENERATION,
-            com.example.gemgemgen.core.credential.domain.AnalysisProvider.GROK
+            com.example.gemgemgen.core.credential.domain.AnalysisProvider.GROK,
+            com.example.gemgemgen.core.credential.domain.MODEL_GROK_4_5
         )
 
         // 1. 원문 없음 -> 원문 안내 + canGenerate false
@@ -1504,9 +1506,10 @@ class AnalysisFeatureTest {
         assertFalse(viewModel.uiState.value.canGenerate)
 
         // 마스킹 모델을 Grok으로 변경 시 -> Grok 로그인 안내
-        viewModel.onRoleProviderSelected(
+        viewModel.onRoleEngineSelected(
             com.example.gemgemgen.core.credential.domain.AnalysisModelRole.MASKING,
-            com.example.gemgemgen.core.credential.domain.AnalysisProvider.GROK
+            com.example.gemgemgen.core.credential.domain.AnalysisProvider.GROK,
+            com.example.gemgemgen.core.credential.domain.MODEL_GROK_4_5
         )
         assertEquals(
             "자동 마스킹용 Grok에 로그인하세요.",
@@ -1515,9 +1518,10 @@ class AnalysisFeatureTest {
         assertFalse(viewModel.uiState.value.canGenerate)
 
         // 마스킹 모델을 다시 Gemini로 변경 후 Gemini 키 등록/활성화 -> 마스킹 인증 충족
-        viewModel.onRoleProviderSelected(
+        viewModel.onRoleEngineSelected(
             com.example.gemgemgen.core.credential.domain.AnalysisModelRole.MASKING,
-            com.example.gemgemgen.core.credential.domain.AnalysisProvider.GEMINI
+            com.example.gemgemgen.core.credential.domain.AnalysisProvider.GEMINI,
+            com.example.gemgemgen.core.credential.domain.MODEL_GEMINI_3_5_FLASH_LITE
         )
         viewModel.onKeyLabelChange("gemini-key")
         viewModel.onKeyValueChange("valid-key-value")
@@ -1530,9 +1534,10 @@ class AnalysisFeatureTest {
         assertFalse(viewModel.uiState.value.canGenerate)
 
         // 생성 모델도 Gemini로 변경 -> Gemini 키가 이미 있으므로 모든 조건 충족!
-        viewModel.onRoleProviderSelected(
+        viewModel.onRoleEngineSelected(
             com.example.gemgemgen.core.credential.domain.AnalysisModelRole.GENERATION,
-            com.example.gemgemgen.core.credential.domain.AnalysisProvider.GEMINI
+            com.example.gemgemgen.core.credential.domain.AnalysisProvider.GEMINI,
+            com.example.gemgemgen.core.credential.domain.MODEL_GEMINI_4_HYDROGEN
         )
         org.junit.Assert.assertNull(viewModel.uiState.value.preconditionHintMessage)
         assertTrue(viewModel.uiState.value.canGenerate)
@@ -1549,13 +1554,15 @@ class AnalysisFeatureTest {
             aiGateway = aiGateway,
             keyRepository = keyRepo
         )
-        viewModel.onRoleProviderSelected(
+        viewModel.onRoleEngineSelected(
             com.example.gemgemgen.core.credential.domain.AnalysisModelRole.MASKING,
-            com.example.gemgemgen.core.credential.domain.AnalysisProvider.GEMINI
+            com.example.gemgemgen.core.credential.domain.AnalysisProvider.GEMINI,
+            com.example.gemgemgen.core.credential.domain.MODEL_GEMINI_3_5_FLASH_LITE
         )
-        viewModel.onRoleProviderSelected(
+        viewModel.onRoleEngineSelected(
             com.example.gemgemgen.core.credential.domain.AnalysisModelRole.GENERATION,
-            com.example.gemgemgen.core.credential.domain.AnalysisProvider.GEMINI
+            com.example.gemgemgen.core.credential.domain.AnalysisProvider.GEMINI,
+            com.example.gemgemgen.core.credential.domain.MODEL_GEMINI_4_HYDROGEN
         )
 
         val prompt = "red hair and blue dress"
@@ -1573,9 +1580,10 @@ class AnalysisFeatureTest {
         assertFalse(viewModel.uiState.value.needsMaskingAnalysis)
 
         // 이제 마스킹 프로바이더를 Grok(로그인 안 됨)으로 변경
-        viewModel.onRoleProviderSelected(
+        viewModel.onRoleEngineSelected(
             com.example.gemgemgen.core.credential.domain.AnalysisModelRole.MASKING,
-            com.example.gemgemgen.core.credential.domain.AnalysisProvider.GROK
+            com.example.gemgemgen.core.credential.domain.AnalysisProvider.GROK,
+            com.example.gemgemgen.core.credential.domain.MODEL_GROK_4_5
         )
         assertFalse(viewModel.uiState.value.hasMaskingCredential)
         assertTrue(viewModel.uiState.value.hasGenerationCredential)
