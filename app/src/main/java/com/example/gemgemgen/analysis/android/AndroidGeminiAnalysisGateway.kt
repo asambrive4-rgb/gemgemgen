@@ -1,4 +1,4 @@
-﻿// 역할: Gemini AI 모델과 통신하여 프롬프트 분석 및 추천 요청을 수행합니다.
+// 역할: OkHttp 기반 취소 가능 HTTP 통신으로 Gemini AI 모델 프롬프트 분석 및 추천 요청을 수행합니다.
 package com.example.gemgemgen.analysis.android
 
 import com.example.gemgemgen.core.credential.domain.AnalysisPromptPayload
@@ -8,9 +8,9 @@ import com.example.gemgemgen.core.credential.domain.resolveThinkingLevel
 import com.example.gemgemgen.core.credential.domain.supportsSamplingTemperature
 import com.example.gemgemgen.core.credential.usecase.AnalysisAiGateway
 import com.example.gemgemgen.core.credential.domain.AnalysisException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -90,7 +90,7 @@ class AndroidGeminiAnalysisGateway(
         }
     }
 
-    private fun executeRequest(
+    private suspend fun executeRequest(
         apiKey: String,
         modelId: String,
         systemInstruction: String,
@@ -100,17 +100,6 @@ class AndroidGeminiAnalysisGateway(
         thinkingLevel: String?
     ): String {
         val encodedKey = URLEncoder.encode(apiKey, Charsets.UTF_8.name())
-        val url = URL(
-            "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$encodedKey"
-        )
-        val connection = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = CONNECT_TIMEOUT_MILLIS
-            readTimeout = READ_TIMEOUT_MILLIS
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        }
-
         val body = buildRequestBody(
             modelId = modelId,
             systemInstruction = systemInstruction,
@@ -119,7 +108,15 @@ class AndroidGeminiAnalysisGateway(
             temperature = temperature,
             thinkingLevel = thinkingLevel
         )
-        val (responseCode, responseText) = executeHttpRequest(connection, body.toString())
+        val request = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$encodedKey")
+            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        val (responseCode, responseText) = executeOkHttpRequest(
+            request = request,
+            connectTimeoutMillis = CONNECT_TIMEOUT_MILLIS,
+            readTimeoutMillis = READ_TIMEOUT_MILLIS
+        )
 
         if (responseCode !in 200..299) {
             val isRetryable = responseCode == 503 ||
@@ -143,7 +140,7 @@ class AndroidGeminiAnalysisGateway(
         temperature: Double?,
         thinkingLevel: String? = null
     ): JsonObject {
-        // 4 Hydrogen / 3.8 Flash에서는 서버 측 제약 디코딩(responseSchema) 지연·타임아웃을 피하기 위해
+        // Helium / 4 Hydrogen / 3.8 Flash에서는 서버 측 제약 디코딩(responseSchema) 지연·타임아웃을 피하기 위해
         // generationConfig.responseSchema를 생략하고, JSON 모드 + 시스템 지시 내 스키마 안내로 대체한다.
         val bypassConstrainedSchema = prefersJsonModeWithoutConstrainedSchema(modelId)
         val effectiveSystemInstruction = if (bypassConstrainedSchema && responseSchema.isNotEmpty()) {
@@ -192,11 +189,11 @@ class AndroidGeminiAnalysisGateway(
                     if (!bypassConstrainedSchema) {
                         put("responseSchema", responseSchema)
                     }
-                    // Gemini 4 계열은 temperature 파라미터가 deprecated 되어 생략한다.
+                    // Gemini Helium 및 4 계열은 temperature 파라미터가 고정(deprecated/무시)되어 생략한다.
                     if (temperature != null && supportsSamplingTemperature(modelId)) {
                         put("temperature", JsonPrimitive(temperature))
                     }
-                    // 추론 모델의 기본 과사고(4 Hydrogen=HIGH, 3.8 Flash=MEDIUM)를 막기 위해 모델별 허용 thinkingLevel을 명시한다.
+                    // 추론 모델의 기본 과사고(Helium·4 Hydrogen=HIGH, 3.8 Flash=MEDIUM)를 막기 위해 모델별 허용 thinkingLevel을 명시한다.
                     val resolvedThinking = resolveThinkingLevel(modelId, thinkingLevel)
                     if (resolvedThinking != null) {
                         put(

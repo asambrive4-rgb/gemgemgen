@@ -208,6 +208,23 @@ class ManageRemoteAutomationUseCaseTest {
         assertEquals(true, gateway.foregroundResumedCalled)
     }
 
+    @Test
+    fun updateRepeatCount_whenObservedRunningWithoutLocalActiveRequest_delegatesToGateway() {
+        val gateway = FakeRemoteAutomationGateway(
+            RemoteAutomationStatus(
+                mode = AutomationMode.SENDER,
+                discoveredDeviceName = "S25 FE",
+                isPaired = true,
+                automationState = AutomationRunState.Running("재연결 이어보기 중")
+            )
+        )
+        val useCase = ManageRemoteAutomationUseCase(gateway)
+
+        useCase.updateRepeatCount(7)
+
+        assertEquals("" to 7, gateway.updatedRepeatCount)
+    }
+
     private class FakeRemoteAutomationGateway(
         initialStatus: RemoteAutomationStatus = RemoteAutomationStatus(),
         private val holdSend: Boolean = false
@@ -216,6 +233,7 @@ class ManageRemoteAutomationUseCaseTest {
         val sendStarted = CompletableDeferred<Unit>()
         var sentRequest: RemoteAutomationRequest? = null
         var forceStoppedRequestId: String? = null
+        var updatedRepeatCount: Pair<String, Int>? = null
         var disconnectCalled = false
         var retryConnectionCalled = false
         var foregroundResumedCalled = false
@@ -245,7 +263,9 @@ class ManageRemoteAutomationUseCaseTest {
             if (holdSend) awaitCancellation()
         }
 
-        override fun updateRepeatCount(requestId: String, repeatCount: Int) = Unit
+        override fun updateRepeatCount(requestId: String, repeatCount: Int) {
+            updatedRepeatCount = requestId to repeatCount
+        }
 
         override fun forceStop(requestId: String?) {
             forceStoppedRequestId = requestId

@@ -10,6 +10,7 @@ import com.example.gemgemgen.usage.domain.GeminiUsageState
 import com.example.gemgemgen.usage.domain.MultiGeminiUsageState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,7 +19,9 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
@@ -37,6 +40,10 @@ data class GeminiUsageFetchResult(
  */
 fun interface MultiProfileGeminiUsageRemoteDataSource {
     suspend fun fetchUsage(profile: GeminiAccountProfile): GeminiUsageFetchResult
+
+    /** 원격 데이터 소스가 안전하게 동시 조회할 수 있는 최대 계정 수 (기본 1 = 순차, 네이티브 Multi-Profile = 2). */
+    val maxConcurrentFetches: Int
+        get() = 1
 
     /** 계정 삭제 시 해당 계정의 독립 WebView 쿠키/세션 데이터를 정리합니다. */
     suspend fun clearAccountSession(profile: GeminiAccountProfile) {}
@@ -813,13 +820,39 @@ class MultiGeminiUsageRepository(
             if (staleTargets.isEmpty()) return@withLock emptyMap()
 
             val results = linkedMapOf<String, GeminiUsageState>()
+            val concurrency = remoteDataSource.maxConcurrentFetches.coerceAtLeast(1)
             try {
-                for ((accountId, maxAge) in staleTargets) {
-                    val latest = _state.value.accounts.firstOrNull { it.profile.id == accountId } ?: continue
-                    if (!latest.needsBackgroundRefresh(nowProvider(), maxAge)) continue
-                    val result = refreshAccountInternal(accountId)
-                    if (result != null) {
-                        results[accountId] = result
+                if (concurrency <= 1 || staleTargets.size <= 1) {
+                    for ((accountId, maxAge) in staleTargets) {
+                        val latest = _state.value.accounts.firstOrNull { it.profile.id == accountId } ?: continue
+                        if (!latest.needsBackgroundRefresh(nowProvider(), maxAge)) continue
+                        val result = refreshAccountInternal(accountId)
+                        if (result != null) {
+                            results[accountId] = result
+                        }
+                    }
+                } else {
+                    val resultsMutex = Mutex()
+                    val first = staleTargets.first()
+                    val remaining = staleTargets.drop(1)
+                    val firstLatest = _state.value.accounts.firstOrNull { it.profile.id == first.first }
+                    if (firstLatest != null && firstLatest.needsBackgroundRefresh(nowProvider(), first.second)) {
+                        refreshAccountInternal(first.first)?.let { results[first.first] = it }
+                    }
+                    val semaphore = Semaphore(concurrency)
+                    coroutineScope {
+                        for ((accountId, maxAge) in remaining) {
+                            launch {
+                                semaphore.withPermit {
+                                    val latest = _state.value.accounts.firstOrNull { it.profile.id == accountId } ?: return@withPermit
+                                    if (!latest.needsBackgroundRefresh(nowProvider(), maxAge)) return@withPermit
+                                    val result = refreshAccountInternal(accountId)
+                                    if (result != null) {
+                                        resultsMutex.withLock { results[accountId] = result }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 results
@@ -881,12 +914,16 @@ class MultiGeminiUsageRepository(
                     }
                 }
 
-                for (entry in orderedEntries) {
-                    val accountId = entry.profile.id
+                val concurrency = remoteDataSource.maxConcurrentFetches.coerceAtLeast(1)
+                val resultsMutex = Mutex()
+
+                suspend fun refreshOneOrSkip(accountId: String) {
                     val latestEntry = _state.value.accounts.firstOrNull { it.profile.id == accountId }
                     if (latestEntry?.profile?.isSuspended == true) {
-                        latestEntry.displayedSuccess?.let { results[accountId] = it }
-                        continue
+                        latestEntry.displayedSuccess?.let { cached ->
+                            resultsMutex.withLock { results[accountId] = cached }
+                        }
+                        return
                     }
                     if (skipFreshWithinMillis > 0L) {
                         val latestSuccess = latestEntry?.usageState as? GeminiUsageState.Success
@@ -897,14 +934,33 @@ class MultiGeminiUsageRepository(
                             now - latestSuccess.updatedAt < skipFreshWithinMillis &&
                             !latestEntry.isFiveHourWindowExpired(now)
                         ) {
-                            results[accountId] = latestSuccess
-                            continue
+                            resultsMutex.withLock { results[accountId] = latestSuccess }
+                            return
                         }
                     }
 
                     val result = refreshAccountInternal(accountId)
                     if (result != null) {
-                        results[accountId] = result
+                        resultsMutex.withLock { results[accountId] = result }
+                    }
+                }
+
+                if (concurrency <= 1 || orderedEntries.size <= 1) {
+                    for (entry in orderedEntries) {
+                        refreshOneOrSkip(entry.profile.id)
+                    }
+                } else {
+                    // 대표 계정(1순위)을 먼저 갱신해 메인 요약 버튼을 최단 시간에 업데이트한 뒤 나머지를 제한 병렬 처리
+                    refreshOneOrSkip(orderedEntries.first().profile.id)
+                    val semaphore = Semaphore(concurrency)
+                    coroutineScope {
+                        for (entry in orderedEntries.drop(1)) {
+                            launch {
+                                semaphore.withPermit {
+                                    refreshOneOrSkip(entry.profile.id)
+                                }
+                            }
+                        }
                     }
                 }
                 results

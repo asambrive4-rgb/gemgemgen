@@ -204,7 +204,14 @@ class AndroidGeminiAnalysisGatewayTest {
     }
 
     @Test
-    fun `Gemini 4 요청 본문은 temperature를 생략하고 Gemini 3 요청 본문은 temperature를 포함한다`() {
+    fun `Gemini Helium 및 4 요청 본문은 temperature를 생략하고 Gemini 3 요청 본문은 temperature를 포함한다`() {
+        val heliumBody = gateway.buildRequestBody(
+            modelId = "gemini-helium",
+            systemInstruction = "sys",
+            userPrompt = "usr",
+            responseSchema = buildJsonObject {},
+            temperature = 0.65
+        )
         val hydrogenBody = gateway.buildRequestBody(
             modelId = "gemini-4-hydrogen",
             systemInstruction = "sys",
@@ -220,14 +227,32 @@ class AndroidGeminiAnalysisGatewayTest {
             temperature = 0.65
         )
 
+        val heliumConfig = heliumBody["generationConfig"] as kotlinx.serialization.json.JsonObject
         val hydrogenConfig = hydrogenBody["generationConfig"] as kotlinx.serialization.json.JsonObject
         val flash38Config = flash38Body["generationConfig"] as kotlinx.serialization.json.JsonObject
+        org.junit.Assert.assertFalse(heliumConfig.containsKey("temperature"))
         org.junit.Assert.assertFalse(hydrogenConfig.containsKey("temperature"))
         assertEquals("0.65", flash38Config["temperature"].toString())
     }
 
     @Test
-    fun `Gemini 3 및 4 요청 본문은 모델별 허용 thinkingLevel로 thinkingConfig를 설정한다`() {
+    fun `Gemini Helium 및 3·4 요청 본문은 모델별 허용 thinkingLevel로 thinkingConfig를 설정한다`() {
+        val heliumMasking = gateway.buildRequestBody(
+            modelId = "gemini-helium",
+            systemInstruction = "sys",
+            userPrompt = "usr",
+            responseSchema = buildJsonObject {},
+            temperature = 0.2,
+            thinkingLevel = "MINIMAL"
+        )["generationConfig"] as kotlinx.serialization.json.JsonObject
+        val heliumGeneration = gateway.buildRequestBody(
+            modelId = "gemini-helium",
+            systemInstruction = "sys",
+            userPrompt = "usr",
+            responseSchema = buildJsonObject {},
+            temperature = 0.65,
+            thinkingLevel = "LOW"
+        )["generationConfig"] as kotlinx.serialization.json.JsonObject
         val hydrogenMasking = gateway.buildRequestBody(
             modelId = "gemini-4-hydrogen",
             systemInstruction = "sys",
@@ -262,6 +287,14 @@ class AndroidGeminiAnalysisGatewayTest {
         )["generationConfig"] as kotlinx.serialization.json.JsonObject
 
         assertEquals(
+            "\"MINIMAL\"",
+            (heliumMasking["thinkingConfig"] as kotlinx.serialization.json.JsonObject)["thinkingLevel"].toString()
+        )
+        assertEquals(
+            "\"LOW\"",
+            (heliumGeneration["thinkingConfig"] as kotlinx.serialization.json.JsonObject)["thinkingLevel"].toString()
+        )
+        assertEquals(
             "\"LOW\"",
             (hydrogenMasking["thinkingConfig"] as kotlinx.serialization.json.JsonObject)["thinkingLevel"].toString()
         )
@@ -274,7 +307,8 @@ class AndroidGeminiAnalysisGatewayTest {
             (liteMasking["thinkingConfig"] as kotlinx.serialization.json.JsonObject)["thinkingLevel"].toString()
         )
         org.junit.Assert.assertFalse(legacyBody.containsKey("thinkingConfig"))
-        // 4 Hydrogen / 3.8 Flash는 responseSchema 제약 디코딩을 우회하고, 3.5 Lite는 유지한다.
+        // Helium / 4 Hydrogen / 3.8 Flash는 responseSchema 제약 디코딩을 우회하고, 3.5 Lite는 유지한다.
+        org.junit.Assert.assertFalse(heliumMasking.containsKey("responseSchema"))
         org.junit.Assert.assertFalse(hydrogenMasking.containsKey("responseSchema"))
         org.junit.Assert.assertFalse(flash38Masking.containsKey("responseSchema"))
         org.junit.Assert.assertTrue(liteMasking.containsKey("responseSchema"))

@@ -12,8 +12,8 @@ internal object GeminiNodeDescriptors {
         const val CHAT_MODE_TOGGLE = "com.google.android.googlequicksearchbox:id/gemini_chat_input_chat_mode_toggle"
 
         val DEFAULT_INPUT_VIEW_IDS: List<String> = listOf(
-            CHAT_INPUT_TEXT,
-            COLLAPSED_INPUT_HALF_SHEET
+            COLLAPSED_INPUT_HALF_SHEET,
+            CHAT_INPUT_TEXT
         )
         val CHAT_MODE_TOGGLE_IDS: List<String> = listOf(CHAT_MODE_TOGGLE)
     }
@@ -25,6 +25,7 @@ internal object GeminiNodeDescriptors {
         const val INPUT_SEND_BUTTON = "com.google.android.googlequicksearchbox:id/assistant_robin_input_send_button"
         const val CHAT_INPUT_SEND_BUTTON = "com.google.android.googlequicksearchbox:id/assistant_robin_chat_input_send_button"
         const val INPUT_SEND_BUTTON_COMPOSE = "com.google.android.googlequicksearchbox:id/assistant_robin_input_send_button_compose"
+        const val STOP_ICON_BUTTON_COMPOSE = "com.google.android.googlequicksearchbox:id/assistant_robin_stop_icon_button_compose"
 
         val DEFAULT_SEND_VIEW_IDS: List<String> = listOf(
             INPUT_SEND_BUTTON,
@@ -103,6 +104,11 @@ internal object GeminiNodeDescriptors {
         const val COMPACT_HEADER_SECONDARY_TEXT = "com.google.android.googlequicksearchbox:id/og_compact_header_secondary_text"
         val DEFAULT_COMPACT_HEADER_SECONDARY_TEXT_IDS: List<String> = listOf(
             COMPACT_HEADER_SECONDARY_TEXT
+        )
+
+        const val COMPACT_HEADER_TEXT_CONTAINER = "com.google.android.googlequicksearchbox:id/og_compact_header_text_container"
+        val DEFAULT_COMPACT_HEADER_TEXT_CONTAINER_IDS: List<String> = listOf(
+            COMPACT_HEADER_TEXT_CONTAINER
         )
 
         const val ACCOUNTS_LIST = "com.google.android.googlequicksearchbox:id/accounts"

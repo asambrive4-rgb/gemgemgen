@@ -57,6 +57,7 @@ import com.example.gemgemgen.wildcard.usecase.loadWildcardSets
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class AndroidAppContainer(
     context: Context,
@@ -64,6 +65,7 @@ class AndroidAppContainer(
 ) {
     private val appContext = context.applicationContext
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val storageIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val storageSafetyNotifier = com.example.gemgemgen.core.StorageSafetyNotifier()
 
     private val lastRunSnapshotStore by lazy {
@@ -105,7 +107,7 @@ class AndroidAppContainer(
     private val environmentGateway by lazy { AndroidEnvironmentGateway(appContext) }
     private val wildcardFileRepository by lazy { AndroidWildcardFileRepository(appContext) }
     private val wildcardSetRepository: WildcardSetRepository by lazy { WildcardSetRepository { wildcardFileRepository.loadWildcardSets() } }
-    internal val wildcardFolderRepository by lazy { AndroidWildcardFolderRepository(appContext) }
+    internal val wildcardFolderRepository by lazy { AndroidWildcardFolderRepository(appContext, scope = storageIoScope) }
 
     val themePaletteStore = com.example.gemgemgen.ui.theme.ThemePaletteStore(appContext, appScope)
     val promptWorkspace = PromptWorkspace()
@@ -118,6 +120,18 @@ class AndroidAppContainer(
             localDataSource = DataStoreMultiGeminiUsageDataSource(appContext),
             scope = appScope
         )
+    }
+
+    init {
+        // 앱 시작 직후 핵심 DataStore 저장소들을 백그라운드에서 선로딩해 최초 화면 접근 시 동기 대기를 제거합니다.
+        storageIoScope.launch {
+            lastRunSnapshotStore
+            promptHistoryStore
+            promptSnippetRepository
+            promptExperimentRepository
+            automationSettingsStore
+            wildcardFolderRepository
+        }
     }
 
     val automationViewModelFactory: ViewModelProvider.Factory = factory<AutomationViewModel> {

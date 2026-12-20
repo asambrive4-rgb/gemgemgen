@@ -8,6 +8,7 @@ import com.example.gemgemgen.core.credential.domain.DEFAULT_ANALYSIS_MODEL
 import com.example.gemgemgen.core.credential.domain.MODEL_GEMINI_3_1_FLASH_LITE
 import com.example.gemgemgen.core.credential.domain.MODEL_GEMINI_3_8_FLASH
 import com.example.gemgemgen.core.credential.domain.MODEL_GEMINI_4_HYDROGEN
+import com.example.gemgemgen.core.credential.domain.MODEL_GEMINI_HELIUM
 import com.example.gemgemgen.core.credential.domain.SUPPORTED_GEMINI_MODELS
 import com.example.gemgemgen.core.credential.domain.normalizeLegacyModelId
 import com.example.gemgemgen.core.credential.domain.supportsSamplingTemperature
@@ -18,18 +19,20 @@ import org.junit.Test
 
 class AnalysisModelsTest {
     @Test
-    fun `Gemini 기본 모델은 4 Hydrogen이고 지원 목록에 3점7 Flash는 없다`() {
-        assertEquals(MODEL_GEMINI_4_HYDROGEN, DEFAULT_ANALYSIS_MODEL)
+    fun `Gemini 기본 모델은 Helium이고 지원 목록에 4 Hydrogen과 3점1 Lite가 포함되며 3점7 Flash는 없다`() {
+        assertEquals(MODEL_GEMINI_HELIUM, DEFAULT_ANALYSIS_MODEL)
         val modelIds = SUPPORTED_GEMINI_MODELS.map { it.modelId }
+        assertTrue(MODEL_GEMINI_HELIUM in modelIds)
         assertTrue(MODEL_GEMINI_4_HYDROGEN in modelIds)
         assertTrue(MODEL_GEMINI_3_1_FLASH_LITE in modelIds)
         assertFalse("gemini-3.7-flash" in modelIds)
     }
 
     @Test
-    fun `지원 중단된 3점7 Flash는 4 Hydrogen으로 자동 마이그레이션되고 Gemini 4는 temperature를 생략한다`() {
-        assertEquals(MODEL_GEMINI_4_HYDROGEN, normalizeLegacyModelId("gemini-3.7-flash"))
+    fun `지원 중단된 3점7 Flash는 기본 모델로 자동 마이그레이션되고 Helium과 Gemini 4는 temperature를 생략한다`() {
+        assertEquals(MODEL_GEMINI_HELIUM, normalizeLegacyModelId("gemini-3.7-flash"))
         assertEquals(MODEL_GEMINI_3_8_FLASH, normalizeLegacyModelId(MODEL_GEMINI_3_8_FLASH))
+        assertFalse(supportsSamplingTemperature(MODEL_GEMINI_HELIUM))
         assertFalse(supportsSamplingTemperature(MODEL_GEMINI_4_HYDROGEN))
         assertTrue(supportsSamplingTemperature(MODEL_GEMINI_3_8_FLASH))
     }

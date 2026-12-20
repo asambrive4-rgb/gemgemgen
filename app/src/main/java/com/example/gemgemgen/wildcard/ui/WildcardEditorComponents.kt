@@ -320,7 +320,8 @@ internal fun WildcardEditorTextField(
     val editorState = rememberSyncedTextFieldState(
         value = editingText,
         onValueChange = onTextChange,
-        resetKey = fileKey
+        resetKey = fileKey,
+        debounceMillis = 75L
     )
 
     OutlinedTextField(

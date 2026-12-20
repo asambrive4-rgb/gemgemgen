@@ -968,6 +968,66 @@ class MultiGeminiUsageRepositoryTest {
         assertEquals(listOf("acc_1", "acc_2"), fetchedIds)
     }
 
+    @Test
+    fun refreshAll_runsRepresentativeFirstAndBoundsRemainingConcurrency() = runBlocking {
+        val inFlight = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxObservedConcurrency = java.util.concurrent.atomic.AtomicInteger(0)
+        val startedOrder = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+        val fakeRemote = object : MultiProfileGeminiUsageRemoteDataSource {
+            override val maxConcurrentFetches: Int = 2
+
+            override suspend fun fetchUsage(profile: GeminiAccountProfile): GeminiUsageFetchResult {
+                startedOrder.add(profile.id)
+                val active = inFlight.incrementAndGet()
+                maxObservedConcurrency.accumulateAndGet(active, ::maxOf)
+                try {
+                    kotlinx.coroutines.delay(40L)
+                } finally {
+                    inFlight.decrementAndGet()
+                }
+                return GeminiUsageFetchResult(
+                    usageState = GeminiUsageState.Success(
+                        fiveHourPercent = 20,
+                        fiveHourResetText = "4시간 후",
+                        weeklyPercent = 10,
+                        weeklyResetText = "5일 후",
+                        updatedAt = 1_760_500_000_000L
+                    )
+                )
+            }
+        }
+
+        val profiles = listOf(
+            GeminiAccountProfile(id = "rep", alias = "대표", sortOrder = 0, group = GeminiAccountGroup.MAIN),
+            GeminiAccountProfile(id = "acc_2", alias = "계정2", sortOrder = 1, group = GeminiAccountGroup.MAIN),
+            GeminiAccountProfile(id = "acc_3", alias = "계정3", sortOrder = 2, group = GeminiAccountGroup.MAIN),
+            GeminiAccountProfile(id = "acc_4", alias = "계정4", sortOrder = 3, group = GeminiAccountGroup.SUB)
+        )
+        val fakeLocal = InMemoryMultiUsageLocalDataSource(
+            PersistedMultiGeminiUsageSnapshot(
+                profiles = profiles,
+                selectedAccountId = "rep"
+            )
+        )
+        val repository = MultiGeminiUsageRepository(
+            remoteDataSource = fakeRemote,
+            localDataSource = fakeLocal,
+            scope = CoroutineScope(Dispatchers.Default),
+            dispatchers = AppDispatchers(io = Dispatchers.Default, main = Dispatchers.Default),
+            autoRefreshOnInit = false
+        )
+        kotlinx.coroutines.delay(30L)
+
+        val results = repository.refreshAll(skipFreshWithinMillis = 0L)
+
+        assertEquals(4, results.size)
+        assertEquals("rep", startedOrder.first())
+        assertTrue(maxObservedConcurrency.get() <= 2)
+        assertEquals(false, repository.state.value.isRefreshingAll)
+        assertTrue(repository.state.value.accounts.none { it.isRefreshing })
+    }
+
     private class InMemoryMultiUsageLocalDataSource(
         initial: PersistedMultiGeminiUsageSnapshot = PersistedMultiGeminiUsageSnapshot()
     ) : MultiGeminiUsageLocalDataSource {

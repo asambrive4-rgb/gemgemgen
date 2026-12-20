@@ -1,12 +1,12 @@
-﻿// 역할: Grok AI 모델과 통신하여 프롬프트 분석 및 개선 요청을 수행합니다.
+// 역할: OkHttp 기반 취소 가능 HTTP 통신으로 Grok AI 모델 프롬프트 분석 및 개선 요청을 수행합니다.
 package com.example.gemgemgen.analysis.android
 
 import com.example.gemgemgen.core.credential.domain.AnalysisPromptPayload
 import com.example.gemgemgen.core.credential.domain.AnalysisProvider
 import com.example.gemgemgen.core.credential.usecase.AnalysisAiGateway
 import com.example.gemgemgen.core.credential.domain.AnalysisException
-import java.net.HttpURLConnection
-import java.net.URL
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -91,7 +91,7 @@ class AndroidGrokAnalysisGateway(
         }
     }
 
-    private fun complete(
+    private suspend fun complete(
         accessToken: String,
         modelId: String,
         systemInstruction: String,
@@ -99,17 +99,6 @@ class AndroidGrokAnalysisGateway(
         responseSchema: JsonObject,
         temperature: Double
     ): String {
-        val url = URL("$API_BASE/chat/completions")
-        val connection = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = CONNECT_TIMEOUT_MILLIS
-            readTimeout = READ_TIMEOUT_MILLIS
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            setRequestProperty("Authorization", "Bearer $accessToken")
-            setRequestProperty("Accept", "application/json")
-        }
-
         val systemWithJson = buildString {
             append(systemInstruction.trim())
             append("\n\n")
@@ -139,7 +128,18 @@ class AndroidGrokAnalysisGateway(
             put("temperature", JsonPrimitive(temperature))
         }
 
-        val (responseCode, responseText) = executeHttpRequest(connection, body.toString())
+        val request = Request.Builder()
+            .url("$API_BASE/chat/completions")
+            .header("Authorization", "Bearer $accessToken")
+            .header("Accept", "application/json")
+            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val (responseCode, responseText) = executeOkHttpRequest(
+            request = request,
+            connectTimeoutMillis = CONNECT_TIMEOUT_MILLIS,
+            readTimeoutMillis = READ_TIMEOUT_MILLIS
+        )
 
         if (responseCode !in 200..299) {
             val isRetryable = responseCode == 502 ||

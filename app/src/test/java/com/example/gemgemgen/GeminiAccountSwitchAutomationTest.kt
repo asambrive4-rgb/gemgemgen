@@ -29,6 +29,7 @@ class GeminiAccountSwitchAutomationTest {
         assertTrue(labels.sidebarThreadItemIds.contains("thread_item"))
         assertTrue(labels.bentoMenuContainerIds.contains("com.google.android.googlequicksearchbox:id/og_bento_menu_content_container"))
         assertTrue(labels.accountHeaderContainerIds.contains("com.google.android.googlequicksearchbox:id/og_bento_account_management_header_container"))
+        assertTrue(labels.compactHeaderTextContainerIds.contains("com.google.android.googlequicksearchbox:id/og_compact_header_text_container"))
         assertTrue(labels.availableAccountRowIds.contains("com.google.android.googlequicksearchbox:id/og_bento_available_account_root"))
         assertTrue(labels.accountPrimaryInfoIds.contains("com.google.android.googlequicksearchbox:id/og_primary_account_information"))
         assertTrue(labels.accountSecondaryInfoIds.contains("com.google.android.googlequicksearchbox:id/og_secondary_account_information"))
@@ -353,6 +354,40 @@ class GeminiAccountSwitchAutomationTest {
     }
 
     @Test
+    fun findSidebarProfileCandidate_whenProfileRowContainsNestedSettingsButton_selectsProfileRowAndIgnoresSettingsButton() {
+        val labels = GeminiAccountSwitchNodeLabels()
+        val drawerContainer = GeminiSidebarProfileCandidate(
+            viewIdResourceName = "com.google.android.googlequicksearchbox:id/assistant_robin_side_nav_host_drawer_container",
+            bounds = NodeBounds(left = 0, top = 0, right = 1080, bottom = 2340)
+        )
+        val nestedSettingsButton = GeminiSidebarProfileCandidate(
+            className = "android.view.View",
+            childDescriptions = listOf("설정"),
+            isClickable = true,
+            isCheckable = false,
+            isInsideScrollable = false,
+            bounds = NodeBounds(left = 917, top = 2088, right = 1043, bottom = 2214)
+        )
+        val footerProfileRow = GeminiSidebarProfileCandidate(
+            className = "android.view.View",
+            childTexts = listOf("테스트사용자", "PLUS"),
+            childDescriptions = listOf("설정"),
+            isClickable = true,
+            isCheckable = false,
+            isInsideScrollable = false,
+            bounds = NodeBounds(left = 21, top = 2088, right = 1059, bottom = 2214)
+        )
+
+        val result = GeminiSidebarProfileMatcher.findSidebarProfileCandidate(
+            candidates = listOf(drawerContainer, footerProfileRow, nestedSettingsButton),
+            closeSidebarCandidates = labels.closeSidebarCandidates,
+            sidebarDrawerContainerIds = labels.sidebarDrawerContainerIds,
+            sidebarThreadItemIds = labels.sidebarThreadItemIds
+        )
+        assertEquals(footerProfileRow, result)
+    }
+
+    @Test
     fun toolbarProfileTapCalculator_returnsProfileCenterForHydrogenZeroState() {
         val toolbarBounds = NodeBounds(left = 0, top = 0, right = 1080, bottom = 265)
         val tempChatBounds = NodeBounds(left = 784, top = 118, right = 910, bottom = 244)
@@ -584,5 +619,49 @@ class GeminiAccountSwitchAutomationTest {
             state = afterLegacySwitchFreshState
         )
         assertEquals(GeminiAccountSwitchEntryAction.ClickExplicitProfileButton, action)
+    }
+
+    @Test
+    fun entryPlanner_coldStartRetriesAndProgressiveCooldown() {
+        assertEquals(6, GeminiAccountSwitchEntryPlanner.MAX_ZERO_STATE_PROFILE_ATTEMPTS)
+        assertEquals(650L, GeminiAccountSwitchEntryPlanner.profileTapCooldownMillis(0))
+        assertEquals(650L, GeminiAccountSwitchEntryPlanner.profileTapCooldownMillis(1))
+        assertEquals(1_000L, GeminiAccountSwitchEntryPlanner.profileTapCooldownMillis(2))
+        assertEquals(1_000L, GeminiAccountSwitchEntryPlanner.profileTapCooldownMillis(5))
+    }
+
+    @Test
+    fun entryPlanner_whenDirectProfileAttemptsExhausted_probesLegacyUiInsteadOfDeadlocking() {
+        val zeroStateSnapshot = GeminiAccountSwitchScreenSnapshot(
+            hasZeroStateToolbarProfile = true,
+            hasOpenSidebarButton = true
+        )
+        val exhaustedState = GeminiAccountSwitchEntryState(
+            directProfileAttemptCount = GeminiAccountSwitchEntryPlanner.MAX_ZERO_STATE_PROFILE_ATTEMPTS,
+            newUiObservationElapsedMs = GeminiAccountSwitchEntryPlanner.NEW_UI_FALLBACK_GRACE_MS
+        )
+
+        assertFalse(GeminiAccountSwitchEntryPlanner.hasActiveNewUiAction(zeroStateSnapshot, exhaustedState))
+        assertTrue(GeminiAccountSwitchEntryPlanner.shouldProbeLegacyUi(zeroStateSnapshot, exhaustedState))
+        assertEquals(
+            GeminiAccountSwitchEntryAction.ClickOpenSidebar,
+            GeminiAccountSwitchEntryPlanner.decide(zeroStateSnapshot, exhaustedState)
+        )
+    }
+
+    @Test
+    fun toolbarProfileTapCalculator_returnsProfileCenterForTabletNewUiZeroState() {
+        val toolbarBounds = NodeBounds(left = 0, top = 54, right = 865, bottom = 166)
+        val tempChatBounds = NodeBounds(left = 669, top = 68, right = 753, bottom = 152)
+        val rightGroupBounds = NodeBounds(left = 669, top = 68, right = 837, bottom = 152)
+
+        val tapPoint = GeminiToolbarProfileTapCalculator.calculateZeroStateProfileTapPoint(
+            toolbarBounds = toolbarBounds,
+            tempChatClickableBounds = tempChatBounds,
+            rightGroupContainerBounds = rightGroupBounds
+        )
+        assertNotNull(tapPoint)
+        assertEquals(795.0f, tapPoint!!.first, 0.01f)
+        assertEquals(110.0f, tapPoint.second, 0.01f)
     }
 }

@@ -1,4 +1,4 @@
-// 역할: 최근 앱 제어, 제스처 주입, 메모리 정리, 계정 자동 전환 및 안정적인 싱글톤 인프라 게이트웨이를 제공하는 접근성 인프라 서비스
+// 역할: 이벤트 반응형 접근성 신호, 최근 앱 제어, 제스처 주입, 코루틴 기반 메모리 정리·계정 자동 전환 및 안정적인 싱글톤 인프라 게이트웨이를 제공하는 접근성 인프라 서비스
 package com.example.gemgemgen.automation.android
 
 import android.accessibilityservice.AccessibilityService
@@ -25,27 +25,38 @@ import com.example.gemgemgen.automation.usecase.NewChatMode
 import com.example.gemgemgen.automation.usecase.PromptAutomationGateway
 import com.example.gemgemgen.automation.usecase.SwitchGeminiAccountResult
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class GeminiAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var closeAppCompletion: ((CloseGeminiAppResult) -> Unit)? = null
-    private var memoryCleanupToken: Any? = null
-    private var memoryCleanupCompletion: ((MemoryCleanupResult) -> Unit)? = null
-    private var memoryCleanupAutomation: GoogleAppForceStopAutomation? = null
-    private var accountSwitchToken: Any? = null
-    private var accountSwitchCompletion: ((SwitchGeminiAccountResult) -> Unit)? = null
-    private var accountSwitchAutomation: GeminiAccountSwitchAutomation? = null
+    private val windowChangeEvents = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    @Volatile
+    private var isPromptAutomationActive: Boolean = false
+    private var closeAppJob: Job? = null
+    private var closeAppTearDownReason: String? = null
+    private var memoryCleanupJob: Job? = null
+    private var memoryCleanupTearDownReason: String? = null
+    private var accountSwitchJob: Job? = null
+    private var accountSwitchTearDownReason: String? = null
     private var closeTaskTitle: String = GEMINI_TASK_TITLE
     private var closeTaskDescription: String = GEMINI_CLOSE_DESCRIPTION
     private val settingsStore by lazy { AutomationSettingsStore(applicationContext) }
@@ -65,7 +76,12 @@ class GeminiAccessibilityService : AccessibilityService() {
             coroutineScope = serviceScope,
             rootProvider = { findTargetAppRoot(GeminiAccessibilityNodeFinder.GEMINI_ACCESSIBILITY_PACKAGES) },
             copyToClipboard = ::copyTextToClipboard,
-            isSidebarOpenModeEnabled = { settingsStore.geminiSidebarOpenMode.first() }
+            isSidebarOpenModeEnabled = { settingsStore.geminiSidebarOpenMode.first() },
+            waitForRetry = ::awaitWindowChangeOrTimeout,
+            onActiveStateChanged = { active ->
+                isPromptAutomationActive = active
+                syncWindowEventTracking()
+            }
         )
     }
     private val chatGptAutomation by lazy {
@@ -110,7 +126,29 @@ class GeminiAccessibilityService : AccessibilityService() {
         }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event != null) {
+            windowChangeEvents.tryEmit(Unit)
+        }
+    }
+
+    private suspend fun awaitWindowChangeOrTimeout(maxWaitMillis: Long) {
+        if (maxWaitMillis <= 0L) return
+        withTimeoutOrNull(maxWaitMillis) {
+            windowChangeEvents.first()
+        }
+    }
+
+    private fun syncWindowEventTracking() {
+        val shouldTrack = isPromptAutomationActive ||
+            memoryCleanupJob?.isActive == true ||
+            accountSwitchJob?.isActive == true
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            setWindowEventTracking(enabled = shouldTrack)
+        } else {
+            handler.post { setWindowEventTracking(enabled = shouldTrack) }
+        }
+    }
 
     override fun onInterrupt() {
         // onInterrupt는 화면/다이얼로그 전환 시 시스템이 음성 피드백 중단을 요청할 때도 호출되므로,
@@ -131,12 +169,17 @@ class GeminiAccessibilityService : AccessibilityService() {
 
     private fun tearDownService(reason: String) {
         clearInstance(this)
+        isPromptAutomationActive = false
         setWindowEventTracking(enabled = false)
-        finishMemoryCleanup(MemoryCleanupResult.Failure(reason))
-        cancelMemoryCleanup(memoryCleanupToken ?: Any())
-        finishAccountSwitch(SwitchGeminiAccountResult.Failure(reason))
-        cancelAccountSwitch(accountSwitchToken ?: Any())
-        finishCloseApp(CloseGeminiAppResult.Failure(reason))
+        memoryCleanupTearDownReason = reason
+        memoryCleanupJob?.cancel()
+        memoryCleanupJob = null
+        accountSwitchTearDownReason = reason
+        accountSwitchJob?.cancel()
+        accountSwitchJob = null
+        closeAppTearDownReason = reason
+        closeAppJob?.cancel()
+        closeAppJob = null
         ProcessAutomationHolder.onAccessibilityLost()
         serviceScope.coroutineContext.cancelChildren()
         handler.removeCallbacksAndMessages(null)
@@ -160,37 +203,20 @@ class GeminiAccessibilityService : AccessibilityService() {
     internal suspend fun cleanDeviceMemory(
         launchDashboard: () -> Boolean
     ): MemoryCleanupResult {
-        if (
-            memoryCleanupToken != null ||
-            accountSwitchToken != null ||
-            closeAppCompletion != null ||
-            ProcessAutomationHolder.current()?.runState?.value is AutomationRunState.Running
-        ) {
-            return MemoryCleanupResult.InProgress
-        }
-
-        return suspendCancellableCoroutine { continuation ->
-            val token = Any()
-            memoryCleanupToken = token
-            setWindowEventTracking(enabled = true)
-            memoryCleanupCompletion = completion@{ result ->
-                if (memoryCleanupToken !== token) return@completion
-                memoryCleanupToken = null
-                memoryCleanupCompletion = null
-                memoryCleanupAutomation?.cancel()
-                memoryCleanupAutomation = null
-                if (accountSwitchToken == null) {
-                    setWindowEventTracking(enabled = false)
-                }
-                if (continuation.isActive) {
-                    continuation.resume(result)
-                }
+        return withContext(Dispatchers.Main.immediate) {
+            if (
+                memoryCleanupJob?.isActive == true ||
+                accountSwitchJob?.isActive == true ||
+                closeAppJob?.isActive == true ||
+                ProcessAutomationHolder.current()?.runState?.value is AutomationRunState.Running
+            ) {
+                return@withContext MemoryCleanupResult.InProgress
             }
 
-            handler.post {
-                if (memoryCleanupToken !== token) return@post
-                memoryCleanupAutomation = GoogleAppForceStopAutomation(
-                    handler = handler,
+            memoryCleanupTearDownReason = null
+            setWindowEventTracking(enabled = true)
+            val deferred = serviceScope.async(Dispatchers.Main.immediate) {
+                GoogleAppForceStopAutomation(
                     rootProvider = { rootInActiveWindow },
                     allRootsProvider = {
                         val winRoots = runCatching { windows.mapNotNull { it.root } }.getOrNull().orEmpty()
@@ -202,12 +228,27 @@ class GeminiAccessibilityService : AccessibilityService() {
                     },
                     performBack = { performGlobalAction(GLOBAL_ACTION_BACK) },
                     launchDetails = launchDashboard,
-                    onFinished = { result -> finishMemoryCleanup(token, result) }
-                )
-                memoryCleanupAutomation?.start()
+                    waitForNextCheck = ::awaitWindowChangeOrTimeout
+                ).execute()
             }
-            continuation.invokeOnCancellation {
-                handler.post { cancelMemoryCleanup(token) }
+            memoryCleanupJob = deferred
+
+            try {
+                deferred.await()
+            } catch (e: CancellationException) {
+                val tearDownReason = memoryCleanupTearDownReason
+                if (tearDownReason != null) {
+                    MemoryCleanupResult.Failure(tearDownReason)
+                } else {
+                    deferred.cancel()
+                    throw e
+                }
+            } finally {
+                if (memoryCleanupJob === deferred) {
+                    memoryCleanupJob = null
+                    memoryCleanupTearDownReason = null
+                }
+                syncWindowEventTracking()
             }
         }
     }
@@ -219,40 +260,21 @@ class GeminiAccessibilityService : AccessibilityService() {
         launchGemini: () -> Boolean,
         launchHostApp: () -> Boolean
     ): SwitchGeminiAccountResult {
-        if (
-            accountSwitchToken != null ||
-            memoryCleanupToken != null ||
-            closeAppCompletion != null ||
-            ProcessAutomationHolder.current()?.runState?.value is AutomationRunState.Running
-        ) {
-            return SwitchGeminiAccountResult.InProgress
-        }
-
-        return suspendCancellableCoroutine { continuation ->
-            val token = Any()
-            accountSwitchToken = token
-            setWindowEventTracking(enabled = true)
-            accountSwitchCompletion = completion@{ result ->
-                if (accountSwitchToken !== token) return@completion
-                accountSwitchToken = null
-                accountSwitchCompletion = null
-                accountSwitchAutomation?.cancel()
-                accountSwitchAutomation = null
-                if (memoryCleanupToken == null) {
-                    setWindowEventTracking(enabled = false)
-                }
-                if (continuation.isActive) {
-                    continuation.resume(result)
-                }
+        return withContext(Dispatchers.Main.immediate) {
+            if (
+                accountSwitchJob?.isActive == true ||
+                memoryCleanupJob?.isActive == true ||
+                closeAppJob?.isActive == true ||
+                ProcessAutomationHolder.current()?.runState?.value is AutomationRunState.Running
+            ) {
+                return@withContext SwitchGeminiAccountResult.InProgress
             }
 
-            handler.post {
-                if (accountSwitchToken !== token) return@post
-                accountSwitchAutomation = GeminiAccountSwitchAutomation(
-                    targetEmail = targetEmail,
-                    targetAlias = targetAlias,
-                    returnToHostApp = returnToHostApp,
-                    handler = handler,
+            accountSwitchTearDownReason = null
+            setWindowEventTracking(enabled = true)
+            val deferred = serviceScope.async(Dispatchers.Main.immediate) {
+                val nodeFinder = GeminiAccountSwitchNodeFinder(
+                    labels = GeminiAccountSwitchNodeLabels(),
                     rootProvider = { findTargetAppRoot(GeminiAccessibilityNodeFinder.GEMINI_ACCESSIBILITY_PACKAGES) },
                     allRootsProvider = {
                         runCatching { clearCache() }
@@ -266,17 +288,38 @@ class GeminiAccessibilityService : AccessibilityService() {
                     },
                     currentPackageProvider = {
                         rootInActiveWindow?.packageName?.toString()
-                    },
+                    }
+                )
+                GeminiAccountSwitchAutomation(
+                    targetEmail = targetEmail,
+                    targetAlias = targetAlias,
+                    returnToHostApp = returnToHostApp,
+                    nodeFinder = nodeFinder,
                     performBack = { performGlobalAction(GLOBAL_ACTION_BACK) },
                     tapCoordinates = { x, y, onCompleted -> tapCoordinates(x, y, onCompleted) },
                     launchGemini = launchGemini,
                     launchHostApp = launchHostApp,
-                    onFinished = { result -> finishAccountSwitch(token, result) }
-                )
-                accountSwitchAutomation?.start()
+                    waitForNextCheck = ::awaitWindowChangeOrTimeout
+                ).execute()
             }
-            continuation.invokeOnCancellation {
-                handler.post { cancelAccountSwitch(token) }
+            accountSwitchJob = deferred
+
+            try {
+                deferred.await()
+            } catch (e: CancellationException) {
+                val tearDownReason = accountSwitchTearDownReason
+                if (tearDownReason != null) {
+                    SwitchGeminiAccountResult.Failure(tearDownReason)
+                } else {
+                    deferred.cancel()
+                    throw e
+                }
+            } finally {
+                if (accountSwitchJob === deferred) {
+                    accountSwitchJob = null
+                    accountSwitchTearDownReason = null
+                }
+                syncWindowEventTracking()
             }
         }
     }
@@ -289,43 +332,84 @@ class GeminiAccessibilityService : AccessibilityService() {
         taskTitle: String,
         closeDescription: String
     ): CloseGeminiAppResult {
-        return suspendCancellableCoroutine { continuation ->
-            closeAppFromRecents(
-                taskTitle = taskTitle,
-                closeDescription = closeDescription
-            ) { result ->
-                if (continuation.isActive) {
-                    continuation.resume(result)
+        return withContext(Dispatchers.Main.immediate) {
+            if (closeAppJob?.isActive == true) {
+                return@withContext CloseGeminiAppResult.Failure("앱 종료가 이미 진행 중입니다.")
+            }
+
+            closeTaskTitle = taskTitle
+            closeTaskDescription = closeDescription
+            closeAppTearDownReason = null
+
+            val deferred = serviceScope.async(Dispatchers.Default) {
+                val opened = withContext(Dispatchers.Main.immediate) {
+                    tapDexRecentsButtonAndAwait()
                 }
-            }
-            continuation.invokeOnCancellation {
-                closeAppCompletion = null
-            }
-        }
-    }
+                if (!opened) {
+                    return@async CloseGeminiAppResult.RecentsUnavailable
+                }
 
-    private fun closeAppFromRecents(
-        taskTitle: String,
-        closeDescription: String,
-        onFinished: (CloseGeminiAppResult) -> Unit
-    ) {
-        if (closeAppCompletion != null) {
-            onFinished(CloseGeminiAppResult.Failure("앱 종료가 이미 진행 중입니다."))
-            return
-        }
+                delay(RECENTS_OPEN_WAIT_MS)
 
-        closeTaskTitle = taskTitle
-        closeTaskDescription = closeDescription
-        closeAppCompletion = onFinished
-        handler.post {
-            val opened = tapDexRecentsButton {
-                handler.postDelayed(
-                    { closeNextTaskCard(closedCount = 0, clickCount = 0) },
-                    RECENTS_OPEN_WAIT_MS
-                )
+                var closedCount = 0
+                var clickCount = 0
+                var result: CloseGeminiAppResult? = null
+                while (result == null) {
+                    if (clickCount >= MAX_TASK_CLOSE_CLICKS) {
+                        result = if (closedCount > 0) {
+                            CloseGeminiAppResult.Success(closedCount)
+                        } else {
+                            CloseGeminiAppResult.Failure("${closeTaskTitle} 닫기 버튼을 누르지 못했습니다.")
+                        }
+                        break
+                    }
+
+                    val closeNode = findTaskCloseNode()
+                    if (closeNode == null) {
+                        result = if (closedCount > 0) {
+                            CloseGeminiAppResult.Success(closedCount)
+                        } else {
+                            CloseGeminiAppResult.NotFound
+                        }
+                        break
+                    }
+
+                    val clicked = withContext(Dispatchers.Main.immediate) {
+                        AccessibilityNodeTraversal.clickNodeOrParent(closeNode, MAX_CLICKABLE_PARENT_DEPTH)
+                    }
+                    if (!clicked) {
+                        result = CloseGeminiAppResult.Failure("${closeTaskTitle} 닫기 버튼을 누르지 못했습니다.")
+                        break
+                    }
+
+                    closedCount += 1
+                    clickCount += 1
+                    delay(CARD_CLOSE_WAIT_MS)
+                }
+
+                withContext(Dispatchers.Main.immediate) {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                }
+                delay(RECENTS_DISMISS_WAIT_MS)
+                result ?: CloseGeminiAppResult.NotFound
             }
-            if (!opened) {
-                finishCloseApp(CloseGeminiAppResult.RecentsUnavailable)
+            closeAppJob = deferred
+
+            try {
+                deferred.await()
+            } catch (e: CancellationException) {
+                val tearDownReason = closeAppTearDownReason
+                if (tearDownReason != null) {
+                    CloseGeminiAppResult.Failure(tearDownReason)
+                } else {
+                    deferred.cancel()
+                    throw e
+                }
+            } finally {
+                if (closeAppJob === deferred) {
+                    closeAppJob = null
+                    closeAppTearDownReason = null
+                }
             }
         }
     }
@@ -358,7 +442,7 @@ class GeminiAccessibilityService : AccessibilityService() {
         )
     }
 
-    private fun tapDexRecentsButton(onCompleted: () -> Unit): Boolean {
+    private suspend fun tapDexRecentsButtonAndAwait(): Boolean = suspendCancellableCoroutine { continuation ->
         val windowMetrics = getSystemService(WindowManager::class.java).currentWindowMetrics
         val displayBounds = windowMetrics.bounds
         val navigationInsets = windowMetrics.windowInsets.getInsets(WindowInsets.Type.navigationBars())
@@ -374,70 +458,21 @@ class GeminiAccessibilityService : AccessibilityService() {
             .addStroke(GestureDescription.StrokeDescription(tapPath, 0L, RECENTS_BUTTON_TAP_MS))
             .build()
 
-        return dispatchGesture(
+        val dispatched = dispatchGesture(
             gesture,
             object : AccessibilityService.GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
-                    onCompleted()
+                    if (continuation.isActive) continuation.resume(true)
                 }
 
                 override fun onCancelled(gestureDescription: GestureDescription?) {
-                    finishCloseApp(CloseGeminiAppResult.RecentsUnavailable)
+                    if (continuation.isActive) continuation.resume(false)
                 }
             },
             handler
         )
-    }
-
-    private fun closeNextTaskCard(closedCount: Int, clickCount: Int) {
-        serviceScope.launch(Dispatchers.Default) {
-            if (clickCount >= MAX_TASK_CLOSE_CLICKS) {
-                val result = if (closedCount > 0) {
-                    CloseGeminiAppResult.Success(closedCount)
-                } else {
-                    CloseGeminiAppResult.Failure("${closeTaskTitle} 닫기 버튼을 누르지 못했습니다.")
-                }
-                finishCloseAppAfterDismissingRecents(result)
-                return@launch
-            }
-
-            val closeNode = findTaskCloseNode()
-            if (closeNode == null) {
-                finishCloseAppAfterDismissingRecents(
-                    if (closedCount > 0) {
-                        CloseGeminiAppResult.Success(closedCount)
-                    } else {
-                        CloseGeminiAppResult.NotFound
-                    }
-                )
-                return@launch
-            }
-
-            val clicked = withContext(Dispatchers.Main.immediate) {
-                AccessibilityNodeTraversal.clickNodeOrParent(closeNode, MAX_CLICKABLE_PARENT_DEPTH)
-            }
-            if (!clicked) {
-                finishCloseAppAfterDismissingRecents(
-                    CloseGeminiAppResult.Failure("${closeTaskTitle} 닫기 버튼을 누르지 못했습니다.")
-                )
-                return@launch
-            }
-
-            delay(CARD_CLOSE_WAIT_MS)
-            closeNextTaskCard(
-                closedCount = closedCount + 1,
-                clickCount = clickCount + 1
-            )
-        }
-    }
-
-    private fun finishCloseAppAfterDismissingRecents(result: CloseGeminiAppResult) {
-        handler.post {
-            performGlobalAction(GLOBAL_ACTION_BACK)
-            handler.postDelayed(
-                { finishCloseApp(result) },
-                RECENTS_DISMISS_WAIT_MS
-            )
+        if (!dispatched && continuation.isActive) {
+            continuation.resume(false)
         }
     }
 
@@ -492,53 +527,9 @@ class GeminiAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun finishCloseApp(result: CloseGeminiAppResult) {
-        val completion = closeAppCompletion ?: return
-        closeAppCompletion = null
-        completion(result)
-    }
 
-    private fun finishMemoryCleanup(result: MemoryCleanupResult) {
-        val token = memoryCleanupToken ?: return
-        finishMemoryCleanup(token, result)
-    }
 
-    private fun finishMemoryCleanup(token: Any, result: MemoryCleanupResult) {
-        if (memoryCleanupToken !== token) return
-        memoryCleanupCompletion?.invoke(result)
-    }
 
-    private fun cancelMemoryCleanup(token: Any) {
-        if (memoryCleanupToken !== token) return
-        memoryCleanupToken = null
-        memoryCleanupCompletion = null
-        memoryCleanupAutomation?.cancel()
-        memoryCleanupAutomation = null
-        if (accountSwitchToken == null) {
-            setWindowEventTracking(enabled = false)
-        }
-    }
-
-    private fun finishAccountSwitch(result: SwitchGeminiAccountResult) {
-        val token = accountSwitchToken ?: return
-        finishAccountSwitch(token, result)
-    }
-
-    private fun finishAccountSwitch(token: Any, result: SwitchGeminiAccountResult) {
-        if (accountSwitchToken !== token) return
-        accountSwitchCompletion?.invoke(result)
-    }
-
-    private fun cancelAccountSwitch(token: Any) {
-        if (accountSwitchToken !== token) return
-        accountSwitchToken = null
-        accountSwitchCompletion = null
-        accountSwitchAutomation?.cancel()
-        accountSwitchAutomation = null
-        if (memoryCleanupToken == null) {
-            setWindowEventTracking(enabled = false)
-        }
-    }
 
 
     private fun copyTextToClipboard(text: String) {

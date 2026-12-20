@@ -18,9 +18,6 @@ sealed interface ApplyCandidateResult {
     data class SegmentInvalid(
         val message: String = "마스킹 구간이 원문과 맞지 않아 교체할 수 없습니다."
     ) : ApplyCandidateResult
-    data class SourceMismatch(
-        val message: String = "분석 원문이 변경되었습니다. 자동화 프롬프트를 원본으로 되돌린 뒤 다시 적용해 주세요."
-    ) : ApplyCandidateResult
     data class ReplacementFailed(
         val message: String = "후보는 복사했지만 자동화 프롬프트에서 교체할 구간을 찾지 못했습니다. 자동화에서 원문을 다시 가져와 주세요."
     ) : ApplyCandidateResult
@@ -64,13 +61,19 @@ class ManageCandidateHandoffUseCase(
             return@withContext ApplyCandidateResult.SegmentInvalid()
         }
 
-        val existing = currentSession
-        if (existing != null && !existing.matches(sourcePrompt, segment)) {
-            return@withContext ApplyCandidateResult.SourceMismatch()
+        // 원문·마스킹 구간이 바뀌었거나 자동화 프롬프트가 외부에서 변경돼 이전 적용 후보가 사라졌으면
+        // 이전 세션을 자동 확정(해제)하고 현재 마스킹 구간 기준으로 새 치환을 시작한다.
+        val activeSession = currentSession?.takeIf { session ->
+            if (!session.matches(sourcePrompt, segment)) {
+                false
+            } else {
+                val livePrompt = promptWorkspace?.resolveCurrentPrompt().orEmpty()
+                livePrompt.isBlank() || livePrompt.contains(session.appliedCandidate)
+            }
         }
 
-        val expectedSegment = existing?.appliedCandidate ?: segment.text
-        val preferredStartIndex = existing?.automationSegmentStartIndex ?: segment.startIndex
+        val expectedSegment = activeSession?.appliedCandidate ?: segment.text
+        val preferredStartIndex = activeSession?.automationSegmentStartIndex ?: segment.startIndex
 
         try {
             clipboardGateway.writeText(candidate)
@@ -81,8 +84,8 @@ class ManageCandidateHandoffUseCase(
             ) ?: return@withContext ApplyCandidateResult.ReplacementFailed()
 
             val newSession = CandidateAutomationSession(
-                originalSource = existing?.originalSource ?: sourcePrompt,
-                targetSegment = existing?.targetSegment ?: segment,
+                originalSource = activeSession?.originalSource ?: sourcePrompt,
+                targetSegment = activeSession?.targetSegment ?: segment,
                 appliedCandidate = candidate,
                 automationSegmentStartIndex = appliedStartIndex
             )

@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.gemgemgen.automation.domain.AutomationRunState
@@ -25,6 +26,7 @@ import com.example.gemgemgen.ui.clearFocusOnOutsideTap
 import com.example.gemgemgen.ui.rememberIsImeVisible
 import com.example.gemgemgen.ui.theme.AppTheme
 import com.example.gemgemgen.ui.theme.NeuSnackbarHost
+import com.example.gemgemgen.ui.theme.dismissSnackbarOnOutsideTouch
 import com.example.gemgemgen.ui.theme.rememberNeuSnackbarHostState
 import com.example.gemgemgen.usage.ui.GeminiUsageSummaryButton
 import com.example.gemgemgen.usage.ui.MultiGeminiUsageDialog
@@ -53,48 +55,60 @@ internal fun AutomationScreen(
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        containerColor = AppTheme.colors.canvas,
-        snackbarHost = { NeuSnackbarHost(hostState = snackbarHostState) }
+        containerColor = AppTheme.colors.canvas
     ) { innerPadding ->
         Box(
             modifier = Modifier
                 .padding(innerPadding)
                 .fillMaxSize()
                 .imePadding()
+                .dismissSnackbarOnOutsideTouch(snackbarHostState)
                 .clearFocusOnOutsideTap { actions.onClearFocus() }
         ) {
             Column(
                 modifier = Modifier.fillMaxSize()
             ) {
-                Column(
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(AutomationScreenContentPadding),
-                    verticalArrangement = Arrangement.spacedBy(AutomationScreenSectionSpacing)
                 ) {
-                    PromptEditorSection(
-                        uiState = uiState,
-                        promptTemplateState = promptTemplateState,
-                        actions = actions,
-                        showPromptActions = !isKeyboardVisible,
-                        showWildcardSuggestions = !isKeyboardVisible
-                    )
-
-                    if (!isKeyboardVisible) {
-                        GeminiUsageSummaryButton(
-                            multiUsageState = uiState.multiGeminiUsageState,
-                            onClick = actions::openMultiGeminiUsageDialog,
-                            onRefreshClick = actions::refreshRepresentativeGeminiUsage,
-                            isPendingUsageSync = uiState.isRepresentativePendingUsageSync,
-                            pendingSwitchAlias = uiState.pendingSenderAccountSwitch?.displayLabel,
-                            isPendingSwitchEnabled = uiState.canSwitchPendingSenderAccount,
-                            isSwitchingPendingAccount = uiState.isMaintenanceBusy,
-                            onSwitchPendingSenderAccount = actions::switchSenderToPendingAccount,
-                            onDismissPendingSenderAccount = actions::dismissPendingSenderAccountSwitch
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(AutomationScreenContentPadding),
+                        verticalArrangement = Arrangement.spacedBy(AutomationScreenSectionSpacing)
+                    ) {
+                        PromptEditorSection(
+                            uiState = uiState,
+                            promptTemplateState = promptTemplateState,
+                            actions = actions,
+                            showPromptActions = !isKeyboardVisible,
+                            showWildcardSuggestions = !isKeyboardVisible
                         )
+
+                        if (!isKeyboardVisible) {
+                            GeminiUsageSummaryButton(
+                                multiUsageState = uiState.multiGeminiUsageState,
+                                onClick = actions::openMultiGeminiUsageDialog,
+                                onRefreshClick = actions::refreshRepresentativeGeminiUsage,
+                                isPendingUsageSync = uiState.isRepresentativePendingUsageSync,
+                                pendingSwitchAlias = uiState.pendingSenderAccountSwitch?.displayLabel,
+                                isPendingSwitchEnabled = uiState.canSwitchPendingSenderAccount,
+                                isSwitchingPendingAccount = uiState.isMaintenanceBusy,
+                                onSwitchPendingSenderAccount = actions::switchSenderToPendingAccount,
+                                onDismissPendingSenderAccount = actions::dismissPendingSenderAccountSwitch
+                            )
+                        }
                     }
+
+                    NeuSnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                    )
                 }
 
                 if (!isKeyboardVisible) {

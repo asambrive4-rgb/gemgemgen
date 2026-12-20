@@ -1,12 +1,12 @@
-// 역할: Google 앱 상세 설정 화면에서 강제 중지 및 확인 팝업을 조작하고, 일반/삼성 DeX 창 환경에 맞춰 설정 화면을 닫아 메모리를 확보합니다.
+// 역할: 코루틴 기반 이벤트 반응형 대기로 Google 앱 상세 설정 화면에서 강제 중지 및 확인 팝업을 조작하고, 일반/삼성 DeX 창 환경에 맞춰 설정 화면을 닫아 메모리를 확보합니다.
 package com.example.gemgemgen.automation.android
 
 import android.graphics.Rect
-import android.os.Handler
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.gemgemgen.automation.domain.AutomationRetryWaitPolicy
 import com.example.gemgemgen.automation.usecase.MemoryCleanupResult
+import kotlinx.coroutines.delay
 
 internal data class ForceStopNodeLabels(
     val settingsPackageNames: List<String> = listOf("com.android.settings"),
@@ -67,14 +67,13 @@ internal fun isTopRightCaptionCloseBounds(
 }
 
 internal class GoogleAppForceStopAutomation(
-    private val handler: Handler,
     private val rootProvider: () -> AccessibilityNodeInfo?,
     private val allRootsProvider: () -> List<AccessibilityNodeInfo> = { listOfNotNull(rootProvider()) },
     private val currentPackageProvider: () -> String?,
     private val performBack: () -> Boolean,
     private val launchDetails: () -> Boolean,
-    private val onFinished: (MemoryCleanupResult) -> Unit,
-    private val labels: ForceStopNodeLabels = ForceStopNodeLabels()
+    private val labels: ForceStopNodeLabels = ForceStopNodeLabels(),
+    private val waitForNextCheck: suspend (Long) -> Unit = { delay(it) }
 ) {
     private enum class Phase {
         LAUNCH_SETTINGS,
@@ -84,163 +83,132 @@ internal class GoogleAppForceStopAutomation(
         CLOSE_SETTINGS
     }
 
-    private var active = false
-    private var phase = Phase.LAUNCH_SETTINGS
-    private var phaseStartedAtMillis = 0L
-    private var backCount = 0
-    private var windowCloseCount = 0
-    private var unfocusedCloseWaitCount = 0
-
-    fun start() {
-        if (active) return
-        active = true
+    suspend fun execute(): MemoryCleanupResult {
         if (!launchDetails()) {
-            finish(MemoryCleanupResult.Failure("Google 앱 설정 화면 실행에 실패했습니다."))
-            return
+            return MemoryCleanupResult.Failure("Google 앱 설정 화면 실행에 실패했습니다.")
         }
-        enter(Phase.LAUNCH_SETTINGS)
-    }
 
-    fun cancel() {
-        active = false
-    }
+        var phase = Phase.LAUNCH_SETTINGS
+        var phaseStartedAtMillis = SystemClock.uptimeMillis()
+        var backCount = 0
+        var windowCloseCount = 0
+        var unfocusedCloseWaitCount = 0
 
-    private fun enter(nextPhase: Phase, initialDelayMillis: Long = 0L) {
-        if (!active) return
-        phase = nextPhase
-        phaseStartedAtMillis = SystemClock.uptimeMillis()
-        if (nextPhase == Phase.CLOSE_SETTINGS) {
-            backCount = 0
-            windowCloseCount = 0
-            unfocusedCloseWaitCount = 0
+        fun transitionTo(nextPhase: Phase) {
+            phase = nextPhase
+            phaseStartedAtMillis = SystemClock.uptimeMillis()
+            if (nextPhase == Phase.CLOSE_SETTINGS) {
+                backCount = 0
+                windowCloseCount = 0
+                unfocusedCloseWaitCount = 0
+            }
         }
-        if (initialDelayMillis > 0L) {
-            handler.postDelayed(
-                {
-                    if (active) checkPhase()
-                },
-                initialDelayMillis
-            )
-        } else {
-            checkPhase()
+
+        suspend fun waitOrFail(failureMessage: String): MemoryCleanupResult.Failure? {
+            val elapsedMillis = SystemClock.uptimeMillis() - phaseStartedAtMillis
+            val retryWaitMillis = AutomationRetryWaitPolicy.nextDelayMillis(elapsedMillis)
+                ?: return MemoryCleanupResult.Failure(failureMessage)
+            waitForNextCheck(retryWaitMillis)
+            return null
         }
-    }
 
-    private fun checkPhase() {
-        if (!active) return
-
-        when (phase) {
-            Phase.LAUNCH_SETTINGS -> {
-                if (isSettingsVisible()) {
-                    enter(Phase.FIND_FORCE_STOP)
-                } else {
-                    retryOrFail("설정 화면을 찾지 못했습니다.") { checkPhase() }
-                }
-            }
-
-            Phase.FIND_FORCE_STOP -> {
-                val nodes = allNodes()
-                val forceStopNode = findForceStopNode(nodes)
-                if (forceStopNode != null) {
-                    if (!forceStopNode.isEnabled) {
-                        // 이미 비활성화(회색)된 상태면 프로세스가 종료되어 있는 상태이므로 성공 처리 후 복귀
-                        enter(Phase.CLOSE_SETTINGS)
+        while (true) {
+            when (phase) {
+                Phase.LAUNCH_SETTINGS -> {
+                    if (isSettingsVisible()) {
+                        transitionTo(Phase.FIND_FORCE_STOP)
                     } else {
-                        enter(Phase.CLICK_FORCE_STOP)
+                        waitOrFail("설정 화면을 찾지 못했습니다.")?.let { return it }
                     }
-                } else {
-                    retryOrFail("강제 중지 버튼을 찾지 못했습니다.") { checkPhase() }
                 }
-            }
 
-            Phase.CLICK_FORCE_STOP -> {
-                val nodes = allNodes()
-                val forceStopNode = findForceStopNode(nodes)
-                if (forceStopNode != null) {
-                    if (!forceStopNode.isEnabled) {
-                        enter(Phase.CLOSE_SETTINGS)
-                    } else if (AccessibilityNodeTraversal.clickNodeOrParent(forceStopNode, maxDepth = MAX_ANCESTOR_SEARCH_DEPTH)) {
-                        enter(Phase.WAIT_CONFIRM_DIALOG)
-                    } else {
-                        retryOrFail("강제 중지 버튼을 누르지 못했습니다.") { checkPhase() }
-                    }
-                } else {
-                    retryOrFail("강제 중지 버튼을 찾지 못했습니다.") { checkPhase() }
-                }
-            }
-
-            Phase.WAIT_CONFIRM_DIALOG -> {
-                val nodes = allNodes()
-                val confirmNode = findConfirmDialogNode(nodes)
-                if (confirmNode != null) {
-                    if (AccessibilityNodeTraversal.clickNodeOrParent(confirmNode, maxDepth = MAX_ANCESTOR_SEARCH_DEPTH)) {
-                        enter(Phase.CLOSE_SETTINGS, initialDelayMillis = POST_CONFIRM_CLOSE_DELAY_MS)
-                    } else {
-                        retryOrFail("강제 중지 확인 버튼을 누르지 못했습니다.") { checkPhase() }
-                    }
-                } else {
-                    // 확인 다이얼로그가 없는 특수 기기 대비 Fallback:
-                    // 충분한 대기 시간(1.5초) 후에도 팝업이 없고 강제 중지 버튼이 비활성화된 경우에만 완료 처리
-                    val elapsedMillis = SystemClock.uptimeMillis() - phaseStartedAtMillis
+                Phase.FIND_FORCE_STOP -> {
+                    val nodes = allNodes()
                     val forceStopNode = findForceStopNode(nodes)
-                    if (elapsedMillis >= NO_DIALOG_FALLBACK_WAIT_MS && forceStopNode != null && !forceStopNode.isEnabled) {
-                        enter(Phase.CLOSE_SETTINGS)
+                    if (forceStopNode != null) {
+                        if (!forceStopNode.isEnabled) {
+                            // 이미 비활성화(회색)된 상태면 프로세스가 종료되어 있는 상태이므로 성공 처리 후 복귀
+                            transitionTo(Phase.CLOSE_SETTINGS)
+                        } else {
+                            transitionTo(Phase.CLICK_FORCE_STOP)
+                        }
                     } else {
-                        retryOrFail("강제 중지 확인 팝업을 찾지 못했습니다.") { checkPhase() }
+                        waitOrFail("강제 중지 버튼을 찾지 못했습니다.")?.let { return it }
+                    }
+                }
+
+                Phase.CLICK_FORCE_STOP -> {
+                    val nodes = allNodes()
+                    val forceStopNode = findForceStopNode(nodes)
+                    if (forceStopNode != null) {
+                        if (!forceStopNode.isEnabled) {
+                            transitionTo(Phase.CLOSE_SETTINGS)
+                        } else if (AccessibilityNodeTraversal.clickNodeOrParent(forceStopNode, maxDepth = MAX_ANCESTOR_SEARCH_DEPTH)) {
+                            transitionTo(Phase.WAIT_CONFIRM_DIALOG)
+                        } else {
+                            waitOrFail("강제 중지 버튼을 누르지 못했습니다.")?.let { return it }
+                        }
+                    } else {
+                        waitOrFail("강제 중지 버튼을 찾지 못했습니다.")?.let { return it }
+                    }
+                }
+
+                Phase.WAIT_CONFIRM_DIALOG -> {
+                    val nodes = allNodes()
+                    val confirmNode = findConfirmDialogNode(nodes)
+                    if (confirmNode != null) {
+                        if (AccessibilityNodeTraversal.clickNodeOrParent(confirmNode, maxDepth = MAX_ANCESTOR_SEARCH_DEPTH)) {
+                            transitionTo(Phase.CLOSE_SETTINGS)
+                            waitForNextCheck(POST_CONFIRM_CLOSE_DELAY_MS)
+                        } else {
+                            waitOrFail("강제 중지 확인 버튼을 누르지 못했습니다.")?.let { return it }
+                        }
+                    } else {
+                        // 확인 다이얼로그가 없는 특수 기기 대비 Fallback:
+                        // 충분한 대기 시간(1.5초) 후에도 팝업이 없고 강제 중지 버튼이 비활성화된 경우에만 완료 처리
+                        val elapsedMillis = SystemClock.uptimeMillis() - phaseStartedAtMillis
+                        val forceStopNode = findForceStopNode(nodes)
+                        if (elapsedMillis >= NO_DIALOG_FALLBACK_WAIT_MS && forceStopNode != null && !forceStopNode.isEnabled) {
+                            transitionTo(Phase.CLOSE_SETTINGS)
+                        } else {
+                            waitOrFail("강제 중지 확인 팝업을 찾지 못했습니다.")?.let { return it }
+                        }
+                    }
+                }
+
+                Phase.CLOSE_SETTINGS -> {
+                    if (!isSettingsVisible()) {
+                        return MemoryCleanupResult.Success
+                    }
+
+                    // 삼성 DeX / 프리폼 창 환경에서는 뒤로가기로 창이 닫히지 않으므로 설정 창 상단 X(닫기) 버튼을 우선 클릭합니다.
+                    if (windowCloseCount < MAX_WINDOW_CLOSE_ATTEMPTS) {
+                        val closeNode = findSettingsWindowCloseNode()
+                        if (closeNode != null && AccessibilityNodeTraversal.clickNodeOrParent(closeNode, maxDepth = MAX_ANCESTOR_SEARCH_DEPTH)) {
+                            windowCloseCount += 1
+                            waitOrFail("설정 화면을 닫지 못했습니다.")?.let { return it }
+                            continue
+                        }
+                    }
+
+                    if (isSettingsFocused()) {
+                        if (backCount >= MAX_SETTINGS_BACKS) {
+                            return MemoryCleanupResult.Success
+                        } else if (performBack()) {
+                            backCount += 1
+                            waitOrFail("설정 화면을 닫지 못했습니다.")?.let { return it }
+                        } else {
+                            waitOrFail("설정 화면 뒤로 가기에 실패했습니다.")?.let { return it }
+                        }
+                    } else if (windowCloseCount < MAX_WINDOW_CLOSE_ATTEMPTS && unfocusedCloseWaitCount < MAX_UNFOCUSED_CLOSE_WAITS) {
+                        // 확인 팝업 직후 캡션 바나 포커스가 아직 정착되지 않았을 수 있으므로 짧게 재확인합니다.
+                        unfocusedCloseWaitCount += 1
+                        waitOrFail("설정 화면을 닫지 못했습니다.")?.let { return it }
+                    } else {
+                        return MemoryCleanupResult.Success
                     }
                 }
             }
-
-            Phase.CLOSE_SETTINGS -> {
-                if (!isSettingsVisible()) {
-                    finish(MemoryCleanupResult.Success)
-                    return
-                }
-
-                // 삼성 DeX / 프리폼 창 환경에서는 뒤로가기로 창이 닫히지 않으므로 설정 창 상단 X(닫기) 버튼을 우선 클릭합니다.
-                if (windowCloseCount < MAX_WINDOW_CLOSE_ATTEMPTS) {
-                    val closeNode = findSettingsWindowCloseNode()
-                    if (closeNode != null && AccessibilityNodeTraversal.clickNodeOrParent(closeNode, maxDepth = MAX_ANCESTOR_SEARCH_DEPTH)) {
-                        windowCloseCount += 1
-                        retryOrFail("설정 화면을 닫지 못했습니다.") { checkPhase() }
-                        return
-                    }
-                }
-
-                if (isSettingsFocused()) {
-                    if (backCount >= MAX_SETTINGS_BACKS) {
-                        finish(MemoryCleanupResult.Success)
-                    } else if (performBack()) {
-                        backCount += 1
-                        retryOrFail("설정 화면을 닫지 못했습니다.") { checkPhase() }
-                    } else {
-                        retryOrFail("설정 화면 뒤로 가기에 실패했습니다.") { checkPhase() }
-                    }
-                } else if (windowCloseCount < MAX_WINDOW_CLOSE_ATTEMPTS && unfocusedCloseWaitCount < MAX_UNFOCUSED_CLOSE_WAITS) {
-                    // 확인 팝업 직후 캡션 바나 포커스가 아직 정착되지 않았을 수 있으므로 짧게 재확인합니다.
-                    unfocusedCloseWaitCount += 1
-                    retryOrFail("설정 화면을 닫지 못했습니다.") { checkPhase() }
-                } else {
-                    finish(MemoryCleanupResult.Success)
-                }
-            }
-        }
-    }
-
-    private fun retryOrFail(failureMessage: String, retry: () -> Unit) {
-        if (!active) return
-
-        val elapsedMillis = SystemClock.uptimeMillis() - phaseStartedAtMillis
-        val retryWaitMillis = AutomationRetryWaitPolicy.nextDelayMillis(elapsedMillis)
-        if (retryWaitMillis == null) {
-            finish(MemoryCleanupResult.Failure(failureMessage))
-        } else {
-            handler.postDelayed(
-                {
-                    if (active) retry()
-                },
-                retryWaitMillis
-            )
         }
     }
 
@@ -392,12 +360,6 @@ internal class GoogleAppForceStopAutomation(
     private fun isButtonLike(node: AccessibilityNodeInfo): Boolean {
         val className = node.className?.toString().orEmpty()
         return className.endsWith("Button") || node.isClickable
-    }
-
-    private fun finish(result: MemoryCleanupResult) {
-        if (!active) return
-        active = false
-        onFinished(result)
     }
 
     private companion object {

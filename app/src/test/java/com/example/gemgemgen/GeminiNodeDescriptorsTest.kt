@@ -13,9 +13,13 @@ class GeminiNodeDescriptorsTest {
     @Test
     fun inputDescriptors_containExpectedDefaultIds() {
         val inputIds = GeminiNodeDescriptors.Input.DEFAULT_INPUT_VIEW_IDS
-        assertTrue(inputIds.contains("com.google.android.googlequicksearchbox:id/assistant_robin_chat_input_text"))
-        assertTrue(inputIds.contains("com.google.android.googlequicksearchbox:id/assistant_robin_input_collapsed_text_half_sheet"))
-        assertEquals(2, inputIds.size)
+        assertEquals(
+            listOf(
+                "com.google.android.googlequicksearchbox:id/assistant_robin_input_collapsed_text_half_sheet",
+                "com.google.android.googlequicksearchbox:id/assistant_robin_chat_input_text"
+            ),
+            inputIds
+        )
 
         assertEquals(
             "com.google.android.googlequicksearchbox:id/gemini_chat_input_chat_mode_toggle",
@@ -37,6 +41,10 @@ class GeminiNodeDescriptorsTest {
         assertEquals(
             "com.google.android.googlequicksearchbox:id/assistant_robin_input_send_button_compose",
             GeminiNodeDescriptors.Send.INPUT_SEND_BUTTON_COMPOSE
+        )
+        assertEquals(
+            "com.google.android.googlequicksearchbox:id/assistant_robin_stop_icon_button_compose",
+            GeminiNodeDescriptors.Send.STOP_ICON_BUTTON_COMPOSE
         )
         assertEquals(
             listOf(GeminiNodeDescriptors.Send.INPUT_SEND_BUTTON_COMPOSE),
@@ -76,6 +84,9 @@ class GeminiNodeDescriptorsTest {
 
         val availableRowIds = GeminiNodeDescriptors.AccountSwitch.DEFAULT_AVAILABLE_ACCOUNT_ROW_IDS
         assertTrue(availableRowIds.contains("com.google.android.googlequicksearchbox:id/og_bento_available_account_root"))
+
+        val headerTextContainerIds = GeminiNodeDescriptors.AccountSwitch.DEFAULT_COMPACT_HEADER_TEXT_CONTAINER_IDS
+        assertTrue(headerTextContainerIds.contains("com.google.android.googlequicksearchbox:id/og_compact_header_text_container"))
     }
 
     @Test

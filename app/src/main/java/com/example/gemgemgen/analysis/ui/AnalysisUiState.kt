@@ -76,9 +76,10 @@ data class AnalysisUiState(
     /** 자동 마스킹 모델을 통한 분석이 필요한지 여부 (캐시 미스 등) */
     val needsMaskingAnalysis: Boolean = true
 ) {
-    /** 화면에 보이는 칩 전체(기본 + 사용자). 가나다순. */
-    val allDirections: List<AnalysisDirection>
-        get() = AnalysisDirectionCatalog.merged(userDirections)
+    /** 화면에 보이는 칩 전체(기본 + 사용자). 가나다순. 인스턴스당 1회만 병합·정렬합니다. */
+    val allDirections: List<AnalysisDirection> by lazy(LazyThreadSafetyMode.NONE) {
+        AnalysisDirectionCatalog.merged(userDirections)
+    }
 
     val hasMaskingCredential: Boolean
         get() = hasCredentialFor(maskingProvider)

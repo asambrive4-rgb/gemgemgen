@@ -17,9 +17,9 @@ import org.junit.Test
 
 class AutomationRetryWaitPolicyTest {
     @Test
-    fun nextDelayMillis_retriesEvery250msDuringFirst3Seconds() {
-        assertEquals(250L, AutomationRetryWaitPolicy.nextDelayMillis(0L))
-        assertEquals(250L, AutomationRetryWaitPolicy.nextDelayMillis(2750L))
+    fun nextDelayMillis_retriesEvery200msDuringFirst3Seconds() {
+        assertEquals(200L, AutomationRetryWaitPolicy.nextDelayMillis(0L))
+        assertEquals(200L, AutomationRetryWaitPolicy.nextDelayMillis(2800L))
     }
 
     @Test

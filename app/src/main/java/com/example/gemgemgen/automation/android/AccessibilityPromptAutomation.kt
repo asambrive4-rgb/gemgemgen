@@ -25,7 +25,9 @@ internal abstract class AccessibilityPromptAutomation(
     protected val dispatcher: CoroutineDispatcher = Dispatchers.Default,
     protected val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val targetAppName: String,
-    protected val copyToClipboard: ((String) -> Unit)? = null
+    protected val copyToClipboard: ((String) -> Unit)? = null,
+    protected val waitForRetry: suspend (Long) -> Unit = { delay(it) },
+    private val onActiveStateChanged: ((Boolean) -> Unit)? = null
 ) : PromptAutomationGateway {
     private var activeJob: Job? = null
 
@@ -77,6 +79,7 @@ internal abstract class AccessibilityPromptAutomation(
         }
 
         activeJob = coroutineScope.launch(dispatcher) {
+            onActiveStateChanged?.invoke(true)
             try {
                 val flowSuccess = flowBlock(notifyState)
                 if (flowSuccess) {
@@ -97,6 +100,7 @@ internal abstract class AccessibilityPromptAutomation(
                     onStateChange(AutomationRunState.Failure("자동화 실행 실패: ${error.message}"))
                 }
             } finally {
+                onActiveStateChanged?.invoke(false)
                 onRunFinished()
             }
         }
@@ -221,7 +225,7 @@ internal abstract class AccessibilityPromptAutomation(
                 return null
             }
 
-            delay(retryWaitMillis)
+            waitForRetry(retryWaitMillis)
             attempt++
         }
         return null
@@ -368,13 +372,13 @@ internal abstract class AccessibilityPromptAutomation(
     private companion object {
         const val MIN_RECOVER_ATTEMPTS = 3
         const val MAX_CLICKABLE_PARENT_DEPTH = 8
-        const val LAUNCH_SETTLE_WAIT_MS = 300L
+        const val LAUNCH_SETTLE_WAIT_MS = 240L
         const val STATE_NOTIFY_THROTTLE_MS = 1200L
-        const val INPUT_CLICK_SETTLE_MS = 150L
+        const val INPUT_CLICK_SETTLE_MS = 130L
         const val INPUT_FOCUS_WAIT_MAX_MS = 1000L
         const val INPUT_FOCUS_POLL_MS = 50L
         const val INPUT_PASTE_SETTLE_MS = 100L
-        const val INPUT_CONFIRM_WAIT_MS = 500L
-        const val SEND_CONFIRM_WAIT_MS = 600L
+        const val INPUT_CONFIRM_WAIT_MS = 200L
+        const val SEND_CONFIRM_WAIT_MS = 480L
     }
 }

@@ -1,4 +1,4 @@
-// 역할: androidx.webkit 네이티브 Multi-Profile(ProfileStore) 기반 계정별 완전 격리 세션, 기존 CookieVault 무중단 1회 자동 마이그레이션, Google Silent Refresh 허용 및 실제 뷰포트 렌더링을 통해 다중 계정 제미나이 사용량을 안정적으로 수집·관리합니다.
+// 역할: androidx.webkit 네이티브 Multi-Profile(ProfileStore) 기반 계정별 완전 격리 세션과 제한 병렬 조회, 기존 CookieVault 무중단 1회 자동 마이그레이션, Google Silent Refresh 허용 및 실제 뷰포트 렌더링을 통해 다중 계정 제미나이 사용량을 빠르고 안정적으로 수집·관리합니다.
 package com.example.gemgemgen.usage.android
 
 import android.annotation.SuppressLint
@@ -27,6 +27,7 @@ import com.example.gemgemgen.usage.domain.GeminiUsageState
 import com.example.gemgemgen.usage.usecase.GeminiUsageFetchResult
 import com.example.gemgemgen.usage.usecase.MultiProfileGeminiUsageRemoteDataSource
 import java.io.ByteArrayInputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
@@ -38,7 +39,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
@@ -60,6 +63,8 @@ class MultiProfileGeminiUsageFetcher(
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sessionMutex = Mutex()
+    private val nativeFetchSemaphore = Semaphore(MAX_CONCURRENT_NATIVE_FETCHES)
+    private val nativeProfileMutexes = ConcurrentHashMap<String, Mutex>()
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cookieVault = GeminiAccountCookieVault(appContext)
 
@@ -87,6 +92,12 @@ class MultiProfileGeminiUsageFetcher(
         registerInstance(this)
     }
 
+    override val maxConcurrentFetches: Int
+        get() = if (supportsNativeMultiProfile) MAX_CONCURRENT_NATIVE_FETCHES else 1
+
+    private fun nativeProfileMutex(profileName: String): Mutex =
+        nativeProfileMutexes.computeIfAbsent(profileName) { Mutex() }
+
     override suspend fun fetchUsage(profile: GeminiAccountProfile): GeminiUsageFetchResult {
         return if (supportsNativeMultiProfile) {
             fetchUsageWithNativeProfile(profile)
@@ -99,35 +110,38 @@ class MultiProfileGeminiUsageFetcher(
         profile: GeminiAccountProfile
     ): GeminiUsageFetchResult {
         val profileName = profile.webViewProfileName
+        val profileMutex = nativeProfileMutex(profileName)
         while (true) {
             // 동일 계정이 인앱 로그인 WebView에서 열려 있는 동안에만 대기 (타 계정 로그인과는 완전 독립)
             activeLoginProfilesFlow.first { profileName !in it }
-            val resultOrRetry = sessionMutex.withLock {
-                if (profileName in activeLoginProfilesFlow.value) {
-                    null
-                } else {
-                    // 최초 1회 무중단 마이그레이션에 대비해 기존 CookieVault 스냅샷을 IO에서 먼저 읽어 둡니다.
-                    val preloadedVaultCookies = withContext(Dispatchers.IO) {
-                        cookieVault.loadCookiesForProfile(profileName)
-                    }
-                    withContext(Dispatchers.Main) {
-                        val nativeProfile = ensureNativeProfileReadyOnMain(
-                            profileName = profileName,
-                            preloadedVaultCookies = preloadedVaultCookies
-                        )
-                        val webView = createScrapeWebViewOnMain(
-                            nativeProfileName = profileName,
-                            cookieManager = nativeProfile?.cookieManager ?: CookieManager.getInstance()
-                        )
-                        try {
-                            val scrapeResult = performWebViewScrapeOnMain(webView)
-                            // Google Silent Refresh 등으로 갱신된 최신 쿠키를 디스크에 즉시 반영
-                            runCatching {
-                                (nativeProfile?.cookieManager ?: CookieManager.getInstance()).flush()
+            val resultOrRetry = nativeFetchSemaphore.withPermit {
+                profileMutex.withLock {
+                    if (profileName in activeLoginProfilesFlow.value) {
+                        null
+                    } else {
+                        // 최초 1회 무중단 마이그레이션에 대비해 기존 CookieVault 스냅샷을 IO에서 먼저 읽어 둡니다.
+                        val preloadedVaultCookies = withContext(Dispatchers.IO) {
+                            cookieVault.loadCookiesForProfile(profileName)
+                        }
+                        withContext(Dispatchers.Main) {
+                            val nativeProfile = ensureNativeProfileReadyOnMain(
+                                profileName = profileName,
+                                preloadedVaultCookies = preloadedVaultCookies
+                            )
+                            val webView = createScrapeWebViewOnMain(
+                                nativeProfileName = profileName,
+                                cookieManager = nativeProfile?.cookieManager ?: CookieManager.getInstance()
+                            )
+                            try {
+                                val scrapeResult = performWebViewScrapeOnMain(webView)
+                                // Google Silent Refresh 등으로 갱신된 최신 쿠키를 디스크에 즉시 반영
+                                runCatching {
+                                    (nativeProfile?.cookieManager ?: CookieManager.getInstance()).flush()
+                                }
+                                scrapeResult
+                            } finally {
+                                destroyWebViewSafelyOnMain(webView)
                             }
-                            scrapeResult
-                        } finally {
-                            destroyWebViewSafelyOnMain(webView)
                         }
                     }
                 }
@@ -178,9 +192,9 @@ class MultiProfileGeminiUsageFetcher(
 
     override suspend fun clearAccountSession(profile: GeminiAccountProfile) {
         pendingSnapshotJob?.join()
-        sessionMutex.withLock {
+        val profileName = profile.webViewProfileName
+        val clearBlock: suspend () -> Unit = {
             withContext(Dispatchers.Main) {
-                val profileName = profile.webViewProfileName
                 cookieVault.clearProfile(profileName)
                 sanitizedProfilesInSession.remove(profileName)
 
@@ -191,6 +205,12 @@ class MultiProfileGeminiUsageFetcher(
                     activeCookieProfileName = null
                 }
             }
+        }
+        if (supportsNativeMultiProfile) {
+            nativeProfileMutex(profileName).withLock { clearBlock() }
+            nativeProfileMutexes.remove(profileName)
+        } else {
+            sessionMutex.withLock { clearBlock() }
         }
     }
 
@@ -546,10 +566,15 @@ class MultiProfileGeminiUsageFetcher(
             }
 
             continuation.invokeOnCancellation {
+                completed.set(true)
                 timeoutRunnable?.let(mainHandler::removeCallbacks)
                 pollTickRunnable?.let(mainHandler::removeCallbacks)
-                mainHandler.post {
+                if (Looper.myLooper() == Looper.getMainLooper()) {
                     resetWebViewAfterScrape(webView)
+                } else {
+                    mainHandler.post {
+                        resetWebViewAfterScrape(webView)
+                    }
                 }
             }
 
@@ -873,6 +898,7 @@ class MultiProfileGeminiUsageFetcher(
     companion object {
         const val BRIDGE_NAME = "UsageBridge"
         const val BLANK_URL = "about:blank"
+        const val MAX_CONCURRENT_NATIVE_FETCHES = 2
         const val POLL_INTERVAL_MS = 80L
         const val MAX_POLL_DURATION_MS = 16_000L
         private const val DOM_SETTLE_MS = 350L

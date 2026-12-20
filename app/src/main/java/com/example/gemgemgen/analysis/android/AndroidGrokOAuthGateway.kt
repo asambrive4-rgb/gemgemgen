@@ -1,4 +1,4 @@
-﻿// 역할: Grok 계정 연동을 위한 기기 인증, 토큰 발급 및 사용량 쿼터 조회를 처리합니다.
+// 역할: OkHttp 기반 취소 가능 HTTP 통신으로 Grok 계정 기기 인증, 토큰 발급 및 사용량 쿼터 조회를 처리합니다.
 package com.example.gemgemgen.analysis.android
 
 import com.example.gemgemgen.analysis.domain.GrokQuotaPolicy
@@ -7,13 +7,14 @@ import com.example.gemgemgen.analysis.usecase.GrokAuthGateway
 import com.example.gemgemgen.analysis.usecase.GrokAuthSession
 import com.example.gemgemgen.analysis.usecase.GrokDeviceLoginChallenge
 import com.example.gemgemgen.analysis.usecase.GrokQuotaInfo
-import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -116,7 +117,7 @@ class AndroidGrokOAuthGateway(
         serviceName: String,
         serverLabel: String = "xAI 인증 서버",
         timeoutMillis: Int = READ_TIMEOUT_MS,
-        block: () -> T
+        block: suspend () -> T
     ): T = withContext(ioDispatcher) {
         try {
             block()
@@ -175,7 +176,7 @@ class AndroidGrokOAuthGateway(
         val deviceAuthorizationEndpoint: String?
     )
 
-    private fun fetchDiscovery(): Discovery {
+    private suspend fun fetchDiscovery(): Discovery {
         val response = get(DISCOVERY_URL)
         if (response.code !in 200..299) {
             throw AnalysisException("Grok 로그인 서버 정보를 가져오지 못했습니다.")
@@ -210,26 +211,30 @@ class AndroidGrokOAuthGateway(
         return url
     }
 
-    private fun get(url: String): AnalysisHttpResponse {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            setRequestProperty("Accept", "application/json")
-        }
-        return executeHttpRequest(connection)
+    private suspend fun get(url: String): AnalysisHttpResponse {
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        return executeOkHttpRequest(
+            request = request,
+            connectTimeoutMillis = CONNECT_TIMEOUT_MS,
+            readTimeoutMillis = READ_TIMEOUT_MS
+        )
     }
 
-    private fun postForm(url: String, body: String): AnalysisHttpResponse {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            doOutput = true
-            setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-            setRequestProperty("Accept", "application/json")
-        }
-        return executeHttpRequest(connection, body)
+    private suspend fun postForm(url: String, body: String): AnalysisHttpResponse {
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .post(body.toRequestBody(FORM_MEDIA_TYPE))
+            .build()
+        return executeOkHttpRequest(
+            request = request,
+            connectTimeoutMillis = CONNECT_TIMEOUT_MS,
+            readTimeoutMillis = READ_TIMEOUT_MS
+        )
     }
 
     private fun formBody(vararg pairs: Pair<String, String>): String {
@@ -255,14 +260,17 @@ class AndroidGrokOAuthGateway(
             serverLabel = "Grok 서버",
             timeoutMillis = BILLING_TIMEOUT_MS
         ) {
-            val connection = (URL(BILLING_URL).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = BILLING_TIMEOUT_MS
-                readTimeout = BILLING_TIMEOUT_MS
-                setRequestProperty("Authorization", "Bearer $accessToken")
-                setRequestProperty("Accept", "application/json")
-            }
-            val (code, body) = executeHttpRequest(connection)
+            val request = Request.Builder()
+                .url(BILLING_URL)
+                .header("Authorization", "Bearer $accessToken")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            val (code, body) = executeOkHttpRequest(
+                request = request,
+                connectTimeoutMillis = BILLING_TIMEOUT_MS,
+                readTimeoutMillis = BILLING_TIMEOUT_MS
+            )
 
             if (code !in 200..299) {
                 val detail = extractJsonErrorMessage(body)

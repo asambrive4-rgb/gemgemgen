@@ -9,7 +9,6 @@ internal class GeminiAccessibilityNodeFinder(
     private val inputResourceId: String
 ) : BaseAccessibilityNodeFinder(rootProvider, GEMINI_ACCESSIBILITY_PACKAGES) {
     private val inputViewIds = (listOf(
-        GeminiNodeDescriptors.Input.CHAT_INPUT_TEXT,
         inputResourceId
     ) + GeminiNodeDescriptors.Input.DEFAULT_INPUT_VIEW_IDS).distinct()
 
@@ -33,12 +32,29 @@ internal class GeminiAccessibilityNodeFinder(
         for (containerId in COMPOSE_SEND_CONTAINER_IDS) {
             val container = findNodeByViewId(root, containerId) ?: continue
             val clickableChild = AccessibilityNodeTraversal.lazyTraverse(container, ::isTargetPackage)
-                .firstOrNull { it !== container && it.isClickable && it.isEnabled }
+                .firstOrNull { node ->
+                    node !== container &&
+                        node.isClickable &&
+                        node.isEnabled &&
+                        !isExcludedComposeSendNode(node)
+                }
             if (clickableChild != null) {
                 return clickableChild
             }
         }
         return null
+    }
+
+    private fun isExcludedComposeSendNode(node: AccessibilityNodeInfo): Boolean {
+        val labels = AccessibilityNodeTraversal.lazyTraverse(node, ::isTargetPackage)
+            .flatMap { candidate ->
+                sequenceOf(
+                    candidate.text?.toString(),
+                    candidate.contentDescription?.toString()
+                )
+            }
+            .filterNotNull()
+        return GeminiComposeSendNodeMatcher.isExcluded(labels)
     }
 
     private fun findLegacySendNodeByViewId(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -67,6 +83,20 @@ internal class GeminiAccessibilityNodeFinder(
         return closeSidebarNodes.any { it.matchesExactTextOrDescription(CLOSE_SIDEBAR_DESCRIPTION) }
     }
 
+    fun findOpenSidebarNode(): AccessibilityNodeInfo? =
+        cachedNode("open_sidebar") { root ->
+            for (toolbarId in GeminiNodeDescriptors.AccountSwitch.DEFAULT_TOOLBAR_IDS) {
+                val toolbar = findNodeByViewId(root, toolbarId) ?: continue
+                val match = AccessibilityNodeTraversal.lazyTraverse(toolbar, ::isTargetPackage)
+                    .firstOrNull { node ->
+                        node.matchesTextOrDescription(OPEN_SIDEBAR_DESCRIPTION)
+                    }
+                if (match != null) return@cachedNode match
+            }
+
+            findFirstNodeContainingTextOrDescription(root, OPEN_SIDEBAR_DESCRIPTION)
+        }
+
     fun findToolbarNewChatNode(): AccessibilityNodeInfo? =
         cachedNode("toolbar_new_chat") { root ->
             for (toolbarId in GeminiNodeDescriptors.AccountSwitch.DEFAULT_TOOLBAR_IDS) {
@@ -94,19 +124,31 @@ internal class GeminiAccessibilityNodeFinder(
         }
     }
 
+    private fun findSidebarDrawerContainer(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        return GeminiNodeDescriptors.AccountSwitch.DEFAULT_SIDEBAR_DRAWER_CONTAINER_IDS
+            .firstNotNullOfOrNull { viewId -> findNodeByViewId(root, viewId) }
+    }
+
     fun findNewChatNearestToSearch(): AccessibilityNodeInfo? {
         val root = rootProvider() ?: return null
-        val searchNode = findNodeByTextOrDescription("채팅 검색") ?: return null
+        val drawerNode = findSidebarDrawerContainer(root)
+        // 드로어 컨테이너로 탐색 범위를 제한해, 배경 툴바의 숨겨진 '새 채팅' 버튼이
+        // '채팅 검색' 아이콘 바로 뒤(근거리)에 겹쳐 오선택되는 현상을 차단합니다.
+        val searchRoot = drawerNode ?: root
+        val searchNode = findFirstNodeContainingTextOrDescription(searchRoot, SEARCH_CHAT_DESCRIPTION) ?: return null
         val searchBounds = searchNode.nodeBounds() ?: return null
 
-        val nativeCandidates = findNodesByText(root, NEW_CHAT_DESCRIPTION)
+        val nativeCandidates = findNodesByText(searchRoot, NEW_CHAT_DESCRIPTION)
         val candidateSequence = if (nativeCandidates.isNotEmpty()) {
             nativeCandidates.asSequence()
         } else {
-            traverseTargetPackage(root)
+            traverseTargetPackage(searchRoot)
         }
         val candidateBoundsSequence = candidateSequence
-            .filter { it.matchesTextOrDescription(NEW_CHAT_DESCRIPTION) }
+            .filter { node ->
+                node.matchesTextOrDescription(NEW_CHAT_DESCRIPTION) &&
+                    (drawerNode != null || !isInsideToolbar(node))
+            }
             .mapNotNull { node -> node.nodeBounds()?.let { node to it } }
 
         return NearestNodeSelector.nearestTo(
@@ -117,14 +159,15 @@ internal class GeminiAccessibilityNodeFinder(
 
     fun findSidebarChatFabNode(assumeSidebarOpen: Boolean = false): AccessibilityNodeInfo? {
         val root = rootProvider() ?: return null
-        val drawerNode = GeminiNodeDescriptors.AccountSwitch.DEFAULT_SIDEBAR_DRAWER_CONTAINER_IDS
-            .firstNotNullOfOrNull { viewId -> findNodeByViewId(root, viewId) }
+        val drawerNode = findSidebarDrawerContainer(root)
 
         if (drawerNode == null && !assumeSidebarOpen) {
             if (!isSidebarOpenInRoot(root)) return null
         }
 
         val searchRoot = drawerNode ?: root
+        // Compose 드로어 가상 노드는 findAccessibilityNodeInfosByText(searchRoot, ...)로 누락될 수 있어
+        // 역방향 지연 순회로 하단 끝의 '채팅' FAB부터 직접 탐색합니다.
         val containerBounds = searchRoot.nodeBounds()
         val labelSet = SIDEBAR_NEW_CHAT_FAB_LABELS.map { it.trim().lowercase() }.toSet()
 
@@ -161,15 +204,32 @@ internal class GeminiAccessibilityNodeFinder(
         return candidateToClickable[matched]
     }
 
+    private fun isInsideToolbar(node: AccessibilityNodeInfo): Boolean {
+        return hasAncestorWithViewIds(
+            node = node,
+            viewIds = GeminiNodeDescriptors.AccountSwitch.DEFAULT_TOOLBAR_IDS,
+            maxDepth = MAX_TOOLBAR_ANCESTOR_DEPTH
+        )
+    }
+
     private fun isInsideChatModeToggle(node: AccessibilityNodeInfo): Boolean {
+        return hasAncestorWithViewIds(
+            node = node,
+            viewIds = GeminiNodeDescriptors.Input.CHAT_MODE_TOGGLE_IDS,
+            maxDepth = MAX_CHAT_MODE_TOGGLE_ANCESTOR_DEPTH
+        )
+    }
+
+    private fun hasAncestorWithViewIds(
+        node: AccessibilityNodeInfo,
+        viewIds: List<String>,
+        maxDepth: Int
+    ): Boolean {
         var current: AccessibilityNodeInfo? = node
         var depth = 0
-        while (current != null && depth < MAX_CHAT_MODE_TOGGLE_ANCESTOR_DEPTH) {
+        while (current != null && depth < maxDepth) {
             val viewId = current.viewIdResourceName?.trim().orEmpty()
-            if (viewId.isNotEmpty() && GeminiNodeDescriptors.Input.CHAT_MODE_TOGGLE_IDS.any {
-                    it.equals(viewId, ignoreCase = true)
-                }
-            ) {
+            if (viewId.isNotEmpty() && viewIds.any { it.equals(viewId, ignoreCase = true) }) {
                 return true
             }
             current = current.parent
@@ -232,6 +292,8 @@ internal class GeminiAccessibilityNodeFinder(
         get() = width.toLong() * height.toLong()
 
     internal companion object {
+        const val OPEN_SIDEBAR_DESCRIPTION = "사이드바 열기"
+        const val SEARCH_CHAT_DESCRIPTION = "채팅 검색"
         const val NEW_CHAT_DESCRIPTION = "새 채팅"
         const val CLOSE_SIDEBAR_DESCRIPTION = "사이드바 닫기"
         val TOOLBAR_NEW_CHAT_CANDIDATES = listOf("새 채팅", "New chat")
@@ -251,6 +313,7 @@ internal class GeminiAccessibilityNodeFinder(
         )
         private const val MAX_FAB_ANCESTOR_DEPTH = 4
         private const val MAX_CHAT_MODE_TOGGLE_ANCESTOR_DEPTH = 6
+        private const val MAX_TOOLBAR_ANCESTOR_DEPTH = 10
 
         val GEMINI_ACCESSIBILITY_PACKAGES = setOf(
             AppDefaults.GEMINI_PACKAGE_NAME,
@@ -317,5 +380,44 @@ internal object GeminiSidebarNewChatFabMatcher {
                 true
             }
             .maxByOrNull { it.bounds?.bottom ?: 0 }
+    }
+}
+
+internal object GeminiComposeSendNodeMatcher {
+    private val NON_ALPHANUMERIC_REGEX = Regex("[^\\p{L}\\p{N}]+")
+
+    val EXCLUDED_KOREAN_SUBSTRINGS = listOf(
+        "마이크",
+        "음성",
+        "녹음",
+        "중지"
+    )
+
+    val EXCLUDED_ENGLISH_TOKENS = setOf(
+        "mic",
+        "microphone",
+        "voice",
+        "live",
+        "stop"
+    )
+
+    fun isExcluded(labels: Sequence<String>): Boolean {
+        return labels.any(::isExcludedLabel)
+    }
+
+    fun isExcluded(labels: Iterable<String>): Boolean {
+        return labels.any(::isExcludedLabel)
+    }
+
+    fun isExcludedLabel(rawLabel: String): Boolean {
+        val normalized = rawLabel.trim().lowercase()
+        if (normalized.isEmpty()) return false
+
+        if (EXCLUDED_KOREAN_SUBSTRINGS.any { normalized.contains(it) }) {
+            return true
+        }
+
+        val tokens = normalized.split(NON_ALPHANUMERIC_REGEX)
+        return tokens.any { it in EXCLUDED_ENGLISH_TOKENS }
     }
 }

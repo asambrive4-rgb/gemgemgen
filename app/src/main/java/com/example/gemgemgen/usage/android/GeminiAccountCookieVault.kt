@@ -56,7 +56,7 @@ internal class GeminiAccountCookieVault(
                 loadGate.ensureLoaded(::loadInitialFromDataStore)
             }
         } else {
-            loadGate.awaitLoaded { }
+            loadGate.markInitialized()
         }
     }
 

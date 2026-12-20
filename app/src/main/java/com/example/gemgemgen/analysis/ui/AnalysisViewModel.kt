@@ -146,9 +146,12 @@ class AnalysisViewModel(
             showError("자동화에 입력된 텍스트가 없습니다.")
             return
         }
+        candidateHandoff.clearSession()
         applySourcePromptEdit(value = text, forceStateSync = true)
         _uiState.update {
             it.copy(
+                selectedCandidateIndex = null,
+                hasAppliedCandidateToAutomation = false,
                 message = "자동화 프롬프트를 가져왔습니다.",
                 error = "",
                 status = if (it.status == AnalysisStatus.ERROR) AnalysisStatus.IDLE else it.status
@@ -436,6 +439,7 @@ class AnalysisViewModel(
         failureFallback: String,
         updateResultFileName: Boolean
     ) {
+        if (runningJob?.isActive == true) return
         pendingGeneration = PendingGeneration(count, presentation, generatingMessage, failureFallback, updateResultFileName)
         val snapshot = _uiState.value
         val source = currentSourcePrompt()
@@ -446,7 +450,6 @@ class AnalysisViewModel(
             failureFallback = failureFallback
         )
 
-        runningJob?.cancel()
         runningJob = scope.launch {
             runningJob = coroutineContext[Job]
             try {
@@ -670,7 +673,6 @@ class AnalysisViewModel(
                 }
                 is ApplyCandidateResult.SegmentMissing -> showError(result.message)
                 is ApplyCandidateResult.SegmentInvalid -> showError(result.message)
-                is ApplyCandidateResult.SourceMismatch -> showError(result.message)
                 is ApplyCandidateResult.ReplacementFailed -> showError(result.message)
                 is ApplyCandidateResult.Failure -> showError(result.message)
             }

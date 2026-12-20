@@ -4,7 +4,7 @@ package com.example.gemgemgen.automation.domain
 object AutomationRetryWaitPolicy {
     private const val FAST_RETRY_WINDOW_MS = 3000L
     private const val TOTAL_RETRY_WINDOW_MS = 10000L
-    private const val FAST_RETRY_WAIT_MS = 250L
+    private const val FAST_RETRY_WAIT_MS = 200L
     private const val SLOW_RETRY_WAIT_MS = 1000L
 
     fun nextDelayMillis(elapsedMillis: Long): Long? {

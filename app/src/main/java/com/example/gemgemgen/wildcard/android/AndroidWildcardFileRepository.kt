@@ -146,9 +146,9 @@ class AndroidWildcardFileRepository(
     private fun listSafFiles(): List<WildcardTextFile> {
         val folderUri = currentFolderUri()
         val now = System.currentTimeMillis()
-        val cached = cachedSafFiles
-        if (cached != null && cachedSafFolderUri == folderUri && now - cachedSafFilesAtMs < SAF_CACHE_TTL_MS) {
-            return cached
+        val cached = cachedSafSnapshot
+        if (cached != null && cached.folderUri == folderUri && now - cached.cachedAtMs < SAF_CACHE_TTL_MS) {
+            return cached.files
         }
 
         val resolver = context.contentResolver
@@ -185,9 +185,11 @@ class AndroidWildcardFileRepository(
         }
 
         val sorted = result.sortedBy { it.fileName.lowercase() }
-        cachedSafFolderUri = folderUri
-        cachedSafFiles = sorted
-        cachedSafFilesAtMs = now
+        cachedSafSnapshot = SafFileCacheSnapshot(
+            folderUri = folderUri,
+            files = sorted,
+            cachedAtMs = now
+        )
         return sorted
     }
 
@@ -201,16 +203,18 @@ class AndroidWildcardFileRepository(
         return DocumentsContract.buildDocumentUriUsingTree(folderUri, file.id)
     }
 
+    private data class SafFileCacheSnapshot(
+        val folderUri: Uri,
+        val files: List<WildcardTextFile>,
+        val cachedAtMs: Long
+    )
+
     companion object {
-        private const val SAF_CACHE_TTL_MS = 2_000L
-        @Volatile private var cachedSafFiles: List<WildcardTextFile>? = null
-        @Volatile private var cachedSafFilesAtMs: Long = 0L
-        @Volatile private var cachedSafFolderUri: Uri? = null
+        private const val SAF_CACHE_TTL_MS = 15_000L
+        @Volatile private var cachedSafSnapshot: SafFileCacheSnapshot? = null
 
         fun clearSafCache() {
-            cachedSafFiles = null
-            cachedSafFilesAtMs = 0L
-            cachedSafFolderUri = null
+            cachedSafSnapshot = null
         }
     }
 }

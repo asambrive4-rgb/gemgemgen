@@ -123,7 +123,8 @@ class ManageRemoteAutomationUseCase(
     }
 
     fun updateRepeatCount(repeatCount: Int) {
-        val requestId = activeRequestId.get() ?: return
+        val requestId = activeRequestId.get()
+            ?: if (status.value.automationState is AutomationRunState.Running) "" else return
         gateway.updateRepeatCount(requestId, repeatCount.coerceIn(1, 999))
     }
 

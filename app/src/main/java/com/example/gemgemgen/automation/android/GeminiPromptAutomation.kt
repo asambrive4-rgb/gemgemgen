@@ -15,13 +15,17 @@ internal class GeminiPromptAutomation(
     mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     rootProvider: () -> AccessibilityNodeInfo?,
     copyToClipboard: ((String) -> Unit)? = null,
-    private val isSidebarOpenModeEnabled: suspend () -> Boolean = { false }
+    private val isSidebarOpenModeEnabled: suspend () -> Boolean = { false },
+    waitForRetry: suspend (Long) -> Unit = { delay(it) },
+    onActiveStateChanged: ((Boolean) -> Unit)? = null
 ) : AccessibilityPromptAutomation(
     coroutineScope = coroutineScope,
     dispatcher = dispatcher,
     mainDispatcher = mainDispatcher,
     targetAppName = "Gemini",
-    copyToClipboard = copyToClipboard
+    copyToClipboard = copyToClipboard,
+    waitForRetry = waitForRetry,
+    onActiveStateChanged = onActiveStateChanged
 ) {
     private val nodeFinder = GeminiAccessibilityNodeFinder(
         rootProvider = rootProvider,
@@ -121,7 +125,7 @@ internal class GeminiPromptAutomation(
             if (nodeFinder.isSidebarOpen()) {
                 return@retryUntilFound true
             }
-            val node = nodeFinder.findNodeByTextOrDescription("사이드바 열기")
+            val node = nodeFinder.findOpenSidebarNode()
             if (node != null && clickNodeOrParent(node)) {
                 notifyState(AutomationRunState.Running("사이드바 열기 완료"))
                 true
@@ -215,12 +219,23 @@ internal class GeminiPromptAutomation(
                 notifyState(AutomationRunState.Running("새 채팅 클릭 완료"))
                 nodeFinder.invalidateCache()
                 delay(NEW_CHAT_SETTLE_MS)
+                if (!isSidebarOpenModeEnabled()) {
+                    awaitSidebarClosed()
+                }
                 true
             } else {
                 restoreSidebarTopOnce(notifyState, assumeSidebarOpen = assumeSidebarOpen)
                 null
             }
         } == true
+    }
+
+    private suspend fun awaitSidebarClosed() {
+        var waitedMs = 0L
+        while (nodeFinder.isSidebarOpen() && waitedMs < SIDEBAR_CLOSE_WAIT_MAX_MS) {
+            waitForRetry(SIDEBAR_CLOSE_POLL_MS)
+            waitedMs += SIDEBAR_CLOSE_POLL_MS
+        }
     }
 
     private suspend fun restoreSidebarTopOnce(
@@ -239,6 +254,8 @@ internal class GeminiPromptAutomation(
 
     private companion object {
         const val INPUT_RESOURCE_ID = GeminiNodeDescriptors.Input.COLLAPSED_INPUT_HALF_SHEET
-        const val NEW_CHAT_SETTLE_MS = 350L
+        const val NEW_CHAT_SETTLE_MS = 300L
+        const val SIDEBAR_CLOSE_WAIT_MAX_MS = 600L
+        const val SIDEBAR_CLOSE_POLL_MS = 100L
     }
 }

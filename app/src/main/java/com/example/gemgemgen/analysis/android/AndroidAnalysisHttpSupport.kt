@@ -1,52 +1,80 @@
-// 역할: AI 분석 및 인증 게이트웨이의 Keep-Alive 친화적 공통 HTTP 입출력과 오류 메시지 변환을 지원합니다.
+// 역할: AI 분석 및 인증 게이트웨이의 OkHttp 기반 취소 가능(코루틴 연동)·HTTP/2 커넥션 풀 공용 HTTP 입출력과 오류 메시지 변환을 지원합니다.
 package com.example.gemgemgen.analysis.android
 
-import java.io.OutputStreamWriter
+import java.io.IOException
 import java.net.ConnectException
-import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 
 internal val analysisJson = Json { ignoreUnknownKeys = true }
+
+internal val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+internal val FORM_MEDIA_TYPE = "application/x-www-form-urlencoded; charset=utf-8".toMediaType()
+
+internal val sharedAnalysisHttpClient: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .retryOnConnectionFailure(true)
+        .build()
+}
 
 internal data class AnalysisHttpResponse(
     val code: Int,
     val body: String
 )
 
-internal fun executeHttpRequest(
-    connection: HttpURLConnection,
-    requestBody: String? = null
+/**
+ * 코루틴 취소 시 진행 중인 네트워크 소켓을 즉시 중단(call.cancel())하는 OkHttp 비동기 요청 실행기.
+ * 커넥션 풀과 스레드 풀은 [sharedAnalysisHttpClient]를 공유하고 요청별 타임아웃만 경량 복제(newBuilder)합니다.
+ */
+internal suspend fun executeOkHttpRequest(
+    request: Request,
+    connectTimeoutMillis: Int,
+    readTimeoutMillis: Int,
+    client: OkHttpClient = sharedAnalysisHttpClient
 ): AnalysisHttpResponse {
-    if (requestBody != null) {
-        writeRequestBody(connection, requestBody)
-    }
-    val code = connection.responseCode
-    return AnalysisHttpResponse(code, readResponseBody(connection, code))
-}
+    val callClient = client.newBuilder()
+        .connectTimeout(connectTimeoutMillis.toLong(), TimeUnit.MILLISECONDS)
+        .readTimeout(readTimeoutMillis.toLong(), TimeUnit.MILLISECONDS)
+        .writeTimeout(readTimeoutMillis.toLong(), TimeUnit.MILLISECONDS)
+        .build()
+    val call = callClient.newCall(request)
+    return suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation {
+            call.cancel()
+        }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) {
+                    continuation.resumeWithException(e)
+                }
+            }
 
-internal fun writeRequestBody(connection: HttpURLConnection, body: String) {
-    OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { writer ->
-        writer.write(body)
+            override fun onResponse(call: Call, response: Response) {
+                response.use { res ->
+                    val bodyText = runCatching { res.body?.string().orEmpty() }.getOrDefault("")
+                    if (continuation.isActive) {
+                        continuation.resume(AnalysisHttpResponse(res.code, bodyText))
+                    }
+                }
+            }
+        })
     }
-}
-
-internal fun readResponseBody(
-    connection: HttpURLConnection,
-    responseCode: Int = connection.responseCode
-): String {
-    val stream = if (responseCode in 200..299) {
-        connection.inputStream
-    } else {
-        connection.errorStream
-    }
-    return stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
 }
 
 internal fun extractJsonErrorMessage(responseText: String, json: Json = analysisJson): String {

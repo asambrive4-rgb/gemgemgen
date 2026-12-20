@@ -64,6 +64,7 @@ import com.example.gemgemgen.ui.theme.NeuButton
 import com.example.gemgemgen.ui.theme.NeuInsetBed
 import com.example.gemgemgen.ui.theme.NeuModalDialogFrame
 import com.example.gemgemgen.ui.theme.NeuSnackbarHost
+import com.example.gemgemgen.ui.theme.dismissSnackbarOnOutsideTouch
 import com.example.gemgemgen.ui.theme.rememberNeuSnackbarHostState
 import com.example.gemgemgen.usage.android.GeminiAccountLoginSessionHandler
 import com.example.gemgemgen.usage.android.MultiProfileGeminiUsageFetcher
@@ -282,7 +283,11 @@ private fun MultiAccountListContent(
         }
     }
 
-    Box(modifier = Modifier.fillMaxWidth()) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .dismissSnackbarOnOutsideTouch(snackbarHostState)
+    ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -571,7 +576,7 @@ private fun MultiAccountListContent(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(horizontal = 4.dp, vertical = 4.dp)
+                .padding(horizontal = 8.dp, vertical = 10.dp)
         )
     }
 }

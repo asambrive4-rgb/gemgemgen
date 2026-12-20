@@ -1,4 +1,4 @@
-// 역할: 화면 액션 인터페이스 구현, 프롬프트 편집 및 작성 중 Draft 자동 임시 저장·복구, 저장소 안전 이벤트 스낵바 안내, 실험 세트 관리, 상용구/연동 와일드카드 자동완성·롱프레스 직행 편집 및 일괄 치환, 제미나이 사용량 모니터링, 계정 전환 후 자동화 시작·수신 기기 선행 예약 생성·송신 단독 계정 전환, 종료 후 시작 예약 및 메모리 정리를 총괄 관리하는 뷰모델입니다.
+// 역할: 자동화 실행·예약·유지보수·설정 오케스트레이션과 화면 액션 위임(편집·상용구·실험·계정/사용량 코디네이터 통합)을 담당하는 뷰모델입니다.
 package com.example.gemgemgen.automation.ui
 
 import androidx.compose.foundation.text.input.TextFieldState
@@ -7,13 +7,10 @@ import androidx.lifecycle.viewModelScope
 import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.domain.AutomationTargetApp
 import com.example.gemgemgen.automation.domain.InstructionTab
-import com.example.gemgemgen.automation.domain.PromptExperimentItem
 import com.example.gemgemgen.automation.domain.PromptExperimentPolicy
 import com.example.gemgemgen.automation.domain.PromptExperimentPreset
 import com.example.gemgemgen.automation.domain.PromptHistoryItem
 import com.example.gemgemgen.automation.domain.PromptInstructionConfig
-import com.example.gemgemgen.automation.domain.PromptSnippet
-import com.example.gemgemgen.automation.domain.replaceContent
 import com.example.gemgemgen.automation.domain.RepeatCountParser
 import com.example.gemgemgen.automation.domain.VariationPromptConfig
 import com.example.gemgemgen.automation.domain.WildcardTokenAutocomplete
@@ -46,25 +43,22 @@ import com.example.gemgemgen.remote.domain.formatCompactRemoteDeviceName
 import com.example.gemgemgen.remote.usecase.ManageRemoteAutomationUseCase
 import com.example.gemgemgen.usage.domain.GeminiAccountGroup
 import com.example.gemgemgen.usage.domain.GeminiUsagePostRunRefreshPolicy
-import com.example.gemgemgen.usage.domain.GeminiUsageState
 import com.example.gemgemgen.usage.domain.PostRunUsageSnapshot
 import com.example.gemgemgen.usage.usecase.MultiGeminiUsageRepository
 import com.example.gemgemgen.wildcard.usecase.WildcardFileRepository
 import com.example.gemgemgen.wildcard.usecase.WildcardLinkedFilesRepository
-import com.example.gemgemgen.wildcard.usecase.loadWildcardSets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private data class AutomationInitialState(
@@ -86,6 +80,14 @@ private enum class PreStartAccountSwitchScope {
     BOTH_SENDER_AND_RECEIVER,
     LOCAL_ONLY
 }
+
+private data class AutomationSettingsSnapshot(
+    val copyPromptOnStart: Boolean,
+    val geminiSidebarOpenMode: Boolean,
+    val autoMemoryCleanupEnabled: Boolean,
+    val autoMemoryCleanupThresholdText: String,
+    val cumulativeGeminiGenerationCount: Int
+)
 
 private data class PreStartAccountSwitchRequest(
     val target: PendingSenderAccountSwitch,
@@ -121,7 +123,7 @@ class AutomationViewModel(
 ) : ViewModel(), AutomationScreenActions {
     private val scope = coroutineScope ?: viewModelScope
     private var automationPreparationJob: Job? = null
-    private val postAutomationUsageRefreshJobs = mutableMapOf<String, Job>()
+    private var maintenanceJob: Job? = null
     private var isRemoteRunActive = false
     private var activeRunTargetApp: AutomationTargetApp? = null
     private var activeRunRequestedCount: Int = 0
@@ -137,7 +139,6 @@ class AutomationViewModel(
     private var lastPersistedDraftText: String? = null
     private var lastExecutedPromptTemplate: String? = null
     private var draftAutoSaveJob: Job? = null
-    private val snippetMutex = Mutex()
     override val promptEditor: PromptEditorCoordinator = PromptEditorCoordinator(
         clipboardGateway = clipboardGateway,
         scope = scope,
@@ -168,6 +169,45 @@ class AutomationViewModel(
     private val _automationBarUiState = MutableStateFlow(AutomationBarUiState())
     val automationBarUiState: StateFlow<AutomationBarUiState> =
         _automationBarUiState.asStateFlow()
+
+    private val snippetCoordinator = PromptSnippetCoordinator(
+        scope = scope,
+        dispatchers = dispatchers,
+        uiState = _uiState,
+        promptEditor = promptEditor,
+        wildcardFileRepository = wildcardFileRepository,
+        promptSnippetRepository = promptSnippetRepository,
+        wildcardLinkedFilesRepository = wildcardLinkedFilesRepository
+    )
+    private val experimentCoordinator = PromptExperimentCoordinator(
+        scope = scope,
+        dispatchers = dispatchers,
+        uiState = _uiState,
+        promptEditor = promptEditor,
+        promptExperimentRepository = promptExperimentRepository
+    )
+    private val accountUsageCoordinator = GeminiAccountUsageCoordinator(
+        scope = scope,
+        dispatchers = dispatchers,
+        uiState = _uiState,
+        appMaintenance = appMaintenance,
+        multiGeminiUsageRepository = multiGeminiUsageRepository,
+        postAutomationUsageRefreshDelayMillis = postAutomationUsageRefreshDelayMillis,
+        postAutomationFollowUpDelaysMillis = postAutomationFollowUpDelaysMillis,
+        nowProvider = nowProvider,
+        createSnackbarMessage = ::createSnackbarMessage,
+        executeCleanDeviceMemory = ::executeCleanDeviceMemory,
+        executeMaintenance = { canExecute, unavailableMessage, startingText, canceledText, action, onSuccess ->
+            executeMaintenance(
+                canExecute = canExecute,
+                unavailableMessage = unavailableMessage,
+                startingText = startingText,
+                canceledText = canceledText,
+                action = action,
+                onSuccess = onSuccess
+            )
+        }
+    )
 
     init {
         wildcardLinkedFilesRepository?.let { repo ->
@@ -220,28 +260,30 @@ class AutomationViewModel(
         }
         automationSettingsStore?.let { store ->
             scope.launch {
-                store.copyPromptOnStart.collect { enabled ->
-                    _uiState.update { it.copy(copyPromptOnStart = enabled) }
-                }
-            }
-            scope.launch {
-                store.geminiSidebarOpenMode.collect { enabled ->
-                    _uiState.update { it.copy(geminiSidebarOpenMode = enabled) }
-                }
-            }
-            scope.launch {
-                store.autoMemoryCleanupEnabled.collect { enabled ->
-                    _uiState.update { it.copy(autoMemoryCleanupEnabled = enabled) }
-                }
-            }
-            scope.launch {
-                store.autoMemoryCleanupThreshold.collect { threshold ->
-                    _uiState.update { it.copy(autoMemoryCleanupThresholdText = threshold.toString()) }
-                }
-            }
-            scope.launch {
-                store.geminiGenerationCountSinceCleanup.collect { count ->
-                    _uiState.update { it.copy(cumulativeGeminiGenerationCount = count) }
+                combine(
+                    store.copyPromptOnStart,
+                    store.geminiSidebarOpenMode,
+                    store.autoMemoryCleanupEnabled,
+                    store.autoMemoryCleanupThreshold,
+                    store.geminiGenerationCountSinceCleanup
+                ) { copyOnStart, sidebarOpenMode, autoCleanupEnabled, autoCleanupThreshold, cumulativeCount ->
+                    AutomationSettingsSnapshot(
+                        copyPromptOnStart = copyOnStart,
+                        geminiSidebarOpenMode = sidebarOpenMode,
+                        autoMemoryCleanupEnabled = autoCleanupEnabled,
+                        autoMemoryCleanupThresholdText = autoCleanupThreshold.toString(),
+                        cumulativeGeminiGenerationCount = cumulativeCount
+                    )
+                }.distinctUntilChanged().collect { snapshot ->
+                    _uiState.update { current ->
+                        current.copy(
+                            copyPromptOnStart = snapshot.copyPromptOnStart,
+                            geminiSidebarOpenMode = snapshot.geminiSidebarOpenMode,
+                            autoMemoryCleanupEnabled = snapshot.autoMemoryCleanupEnabled,
+                            autoMemoryCleanupThresholdText = snapshot.autoMemoryCleanupThresholdText,
+                            cumulativeGeminiGenerationCount = snapshot.cumulativeGeminiGenerationCount
+                        )
+                    }
                 }
             }
         }
@@ -279,132 +321,35 @@ class AutomationViewModel(
     }
     override fun onRunVariation(selectedText: String?) { runVariation(selectedText) }
 
-    override fun openMultiGeminiUsageDialog() {
-        _uiState.update { it.copy(showMultiGeminiUsageDialog = true) }
-        val multiState = _uiState.value.multiGeminiUsageState
-        if (multiState.accounts.isNotEmpty()) {
-            val initialTab = multiState.exclusiveAccountGroup
-                ?: multiState.representativeAccount?.profile?.group
-                ?: GeminiAccountGroup.MAIN
-            multiGeminiUsageRepository?.triggerRefreshStaleAccounts(
-                group = initialTab,
-                includeRepresentative = true
-            )
-        }
-    }
+    override fun openMultiGeminiUsageDialog() = accountUsageCoordinator.openMultiGeminiUsageDialog()
 
-    override fun closeMultiGeminiUsageDialog() {
-        _uiState.update { it.copy(showMultiGeminiUsageDialog = false) }
-    }
+    override fun closeMultiGeminiUsageDialog() = accountUsageCoordinator.closeMultiGeminiUsageDialog()
 
     override fun addGeminiAccount(
         alias: String,
         email: String,
         accountId: String?,
         group: GeminiAccountGroup
-    ) {
-        multiGeminiUsageRepository?.triggerAddAccount(
-            alias = alias,
-            email = email,
-            accountId = accountId,
-            group = group,
-            autoRefresh = true
-        )
-    }
+    ) = accountUsageCoordinator.addGeminiAccount(alias, email, accountId, group)
 
-    override fun updateGeminiAccount(accountId: String, alias: String, email: String) {
-        multiGeminiUsageRepository?.triggerUpdateAccountProfile(
-            accountId = accountId,
-            alias = alias,
-            email = email
-        )
-    }
+    override fun updateGeminiAccount(accountId: String, alias: String, email: String) =
+        accountUsageCoordinator.updateGeminiAccount(accountId, alias, email)
 
-    override fun removeGeminiAccount(accountId: String) {
-        cancelPostAutomationUsageRefresh(accountId)
-        _uiState.update { current ->
-            if (current.pendingSenderAccountSwitch?.accountId == accountId) {
-                current.copy(pendingSenderAccountSwitch = null)
-            } else {
-                current
-            }
-        }
-        multiGeminiUsageRepository?.triggerRemoveAccount(accountId)
-    }
+    override fun removeGeminiAccount(accountId: String) = accountUsageCoordinator.removeGeminiAccount(accountId)
 
-    override fun moveGeminiAccountGroup(accountId: String, targetGroup: GeminiAccountGroup) {
-        multiGeminiUsageRepository?.triggerMoveAccountGroup(accountId, targetGroup)
-    }
+    override fun moveGeminiAccountGroup(accountId: String, targetGroup: GeminiAccountGroup) =
+        accountUsageCoordinator.moveGeminiAccountGroup(accountId, targetGroup)
 
-    override fun selectRepresentativeGeminiAccount(accountId: String) {
-        multiGeminiUsageRepository?.triggerSelectRepresentativeAccount(accountId)
-    }
+    override fun selectRepresentativeGeminiAccount(accountId: String) =
+        accountUsageCoordinator.selectRepresentativeGeminiAccount(accountId)
 
-    override fun toggleGeminiAccountManualExhaustion(accountId: String, isExhausted: Boolean) {
-        multiGeminiUsageRepository?.triggerSetAccountManuallyExhausted(accountId, isExhausted)
-    }
+    override fun toggleGeminiAccountManualExhaustion(accountId: String, isExhausted: Boolean) =
+        accountUsageCoordinator.toggleGeminiAccountManualExhaustion(accountId, isExhausted)
 
-    override fun toggleGeminiAccountSuspension(accountId: String, isSuspended: Boolean) {
-        multiGeminiUsageRepository?.triggerSetAccountSuspended(accountId, isSuspended)
-    }
+    override fun toggleGeminiAccountSuspension(accountId: String, isSuspended: Boolean) =
+        accountUsageCoordinator.toggleGeminiAccountSuspension(accountId, isSuspended)
 
-    override fun switchGeminiAccount(accountId: String) {
-        val currentState = _uiState.value
-        val targetEntry = currentState.multiGeminiUsageState.accounts
-            .firstOrNull { it.profile.id == accountId }
-        if (targetEntry == null) {
-            _uiState.update {
-                it.copy(
-                    maintenanceState = MaintenanceState(
-                        isBusy = false,
-                        message = "전환할 계정을 찾지 못했습니다."
-                    )
-                )
-            }
-            return
-        }
-
-        val profile = targetEntry.profile
-        val willStartSwitch = currentState.canSwitchGeminiAccount
-        selectRepresentativeGeminiAccount(accountId)
-        _uiState.update {
-            it.copy(
-                showMultiGeminiUsageDialog = false,
-                pendingSenderAccountSwitch = if (willStartSwitch) null else it.pendingSenderAccountSwitch
-            )
-        }
-
-        val mode = _uiState.value.automationMode
-        if (mode == AutomationMode.SENDER && willStartSwitch) {
-            multiGeminiUsageRepository?.triggerRefreshAccountIfStale(
-                accountId = accountId,
-                maxAgeMillis = MultiGeminiUsageRepository.DEFAULT_ACCOUNT_SWITCH_STALE_MS
-            )
-        }
-        executeMaintenance(
-            canExecute = AutomationUiState::canSwitchGeminiAccount,
-            unavailableMessage = AutomationUiText::geminiAccountSwitchUnavailableMessage,
-            startingText = AutomationUiText.geminiAccountSwitchStartingText(profile.displayAlias, mode),
-            canceledText = AutomationUiText.geminiAccountSwitchCanceledText(mode),
-            action = {
-                appMaintenance.switchGeminiAccount(
-                    email = profile.email,
-                    alias = profile.displayAlias,
-                    mode = mode
-                )
-            },
-            onSuccess = if (mode != AutomationMode.SENDER) {
-                {
-                    multiGeminiUsageRepository?.triggerRefreshAccountIfStale(
-                        accountId = accountId,
-                        maxAgeMillis = MultiGeminiUsageRepository.DEFAULT_ACCOUNT_SWITCH_STALE_MS
-                    )
-                }
-            } else {
-                null
-            }
-        )
-    }
+    override fun switchGeminiAccount(accountId: String) = accountUsageCoordinator.switchGeminiAccount(accountId)
 
     override fun reserveGeminiAccount(accountId: String) {
         promptEditor.syncPromptTemplateFromTextField()
@@ -545,90 +490,9 @@ class AutomationViewModel(
         }
     }
 
-    override fun switchSenderToPendingAccount() {
-        val currentState = _uiState.value
-        val pending = currentState.pendingSenderAccountSwitch ?: return
-        val blockReason = currentState.senderLocalSwitchUnavailableReason
-        if (blockReason != null) {
-            _uiState.update {
-                it.copy(
-                    maintenanceState = MaintenanceState(isBusy = false, message = blockReason),
-                    snackbarMessage = createSnackbarMessage(blockReason)
-                )
-            }
-            return
-        }
+    override fun switchSenderToPendingAccount() = accountUsageCoordinator.switchSenderToPendingAccount()
 
-        val targetLabel = pending.displayLabel
-        _uiState.update {
-            it.copy(
-                maintenanceState = MaintenanceState(
-                    isBusy = true,
-                    message = AutomationUiText.senderLocalAccountSwitchStartingText(targetLabel)
-                )
-            )
-        }
-        scope.launch {
-            val result = try {
-                withContext(dispatchers.io) {
-                    appMaintenance.switchLocalGeminiAccount(
-                        email = pending.email,
-                        alias = targetLabel,
-                        returnToHostApp = false
-                    )
-                }
-            } catch (error: CancellationException) {
-                _uiState.update {
-                    it.copy(
-                        maintenanceState = MaintenanceState(
-                            isBusy = false,
-                            message = AutomationUiText.senderLocalAccountSwitchCanceledText()
-                        )
-                    )
-                }
-                throw error
-            } catch (error: Exception) {
-                MaintenanceResult.Failure(error.message ?: "송신 기기 계정 전환 중 오류가 발생했습니다.")
-            }
-
-            if (result is MaintenanceResult.Success) {
-                selectRepresentativeGeminiAccount(pending.accountId)
-                multiGeminiUsageRepository?.triggerRefreshAccountIfStale(
-                    accountId = pending.accountId,
-                    maxAgeMillis = MultiGeminiUsageRepository.DEFAULT_ACCOUNT_SWITCH_STALE_MS
-                )
-                _uiState.update { current ->
-                    current.copy(
-                        pendingSenderAccountSwitch = if (current.pendingSenderAccountSwitch == pending) {
-                            null
-                        } else {
-                            current.pendingSenderAccountSwitch
-                        },
-                        maintenanceState = MaintenanceState(
-                            isBusy = false,
-                            message = result.displayMessage
-                        )
-                    )
-                }
-            } else {
-                _uiState.update {
-                    it.copy(
-                        maintenanceState = MaintenanceState(
-                            isBusy = false,
-                            message = result.displayMessage
-                        ),
-                        snackbarMessage = createSnackbarMessage(result.displayMessage)
-                    )
-                }
-            }
-        }
-    }
-
-    override fun dismissPendingSenderAccountSwitch() {
-        _uiState.update {
-            if (it.pendingSenderAccountSwitch == null) it else it.copy(pendingSenderAccountSwitch = null)
-        }
-    }
+    override fun dismissPendingSenderAccountSwitch() = accountUsageCoordinator.dismissPendingSenderAccountSwitch()
 
     override fun consumeSnackbarMessage(id: Long) {
         _uiState.update {
@@ -643,42 +507,23 @@ class AutomationViewModel(
         _uiState.update { it.copy(snackbarMessage = createSnackbarMessage(text)) }
     }
 
-    private fun clearPendingSwitchIfMatches(target: PendingSenderAccountSwitch?) {
-        if (target == null) return
-        _uiState.update { current ->
-            if (current.pendingSenderAccountSwitch == target) {
-                current.copy(pendingSenderAccountSwitch = null)
-            } else {
-                current
-            }
-        }
-    }
+    private fun clearPendingSwitchIfMatches(target: PendingSenderAccountSwitch?) =
+        accountUsageCoordinator.clearPendingSwitchIfMatches(target)
 
-    override fun refreshGeminiAccountUsage(accountId: String) {
-        multiGeminiUsageRepository?.triggerRefreshAccount(accountId)
-    }
+    override fun refreshGeminiAccountUsage(accountId: String) =
+        accountUsageCoordinator.refreshGeminiAccountUsage(accountId)
 
-    override fun refreshRepresentativeGeminiUsage() {
-        multiGeminiUsageRepository?.triggerRefreshRepresentativeAccount()
-    }
+    override fun refreshRepresentativeGeminiUsage() =
+        accountUsageCoordinator.refreshRepresentativeGeminiUsage()
 
-    override fun refreshAllGeminiUsage(prioritizedGroup: GeminiAccountGroup?) {
-        multiGeminiUsageRepository?.triggerRefreshAll(
-            prioritizedGroup = prioritizedGroup,
-            skipFreshWithinMillis = 0L
-        )
-    }
+    override fun refreshAllGeminiUsage(prioritizedGroup: GeminiAccountGroup?) =
+        accountUsageCoordinator.refreshAllGeminiUsage(prioritizedGroup)
 
-    override fun refreshStaleGeminiUsageForGroup(group: GeminiAccountGroup) {
-        multiGeminiUsageRepository?.triggerRefreshStaleAccounts(
-            group = group,
-            includeRepresentative = false
-        )
-    }
+    override fun refreshStaleGeminiUsageForGroup(group: GeminiAccountGroup) =
+        accountUsageCoordinator.refreshStaleGeminiUsageForGroup(group)
 
-    override fun setGeminiExclusiveAccountGroup(group: GeminiAccountGroup?) {
-        multiGeminiUsageRepository?.triggerSetExclusiveAccountGroup(group)
-    }
+    override fun setGeminiExclusiveAccountGroup(group: GeminiAccountGroup?) =
+        accountUsageCoordinator.setGeminiExclusiveAccountGroup(group)
 
     override fun onToggleCopyPromptOnStart(enabled: Boolean) {
         scope.launch {
@@ -878,158 +723,24 @@ class AutomationViewModel(
     }
 
 
-    private data class SnippetCatalogSnapshot(
-        val candidates: List<WildcardTokenAutocomplete.Candidate>,
-        val snippets: List<PromptSnippet>,
-        val categories: List<String>
-    )
-
     /** 와일드카드 폴더, 상용구 및 카테고리 목록으로 추천 후보를 다시 읽는다. */
-    fun refreshAutocompleteCandidates() {
-        scope.launch {
-            val catalog = withContext(dispatchers.io) {
-                loadSortedCandidatesAndSnippets()
-            }
-            promptEditor.updateAutocompleteCandidates(catalog.candidates)
-            _uiState.update { state ->
-                state.copy(
-                    promptSnippets = catalog.snippets,
-                    promptSnippetCategories = catalog.categories
-                )
-            }
-        }
-    }
+    fun refreshAutocompleteCandidates() = snippetCoordinator.refreshAutocompleteCandidates()
 
-    private fun loadSortedCandidatesAndSnippets(): SnippetCatalogSnapshot {
-        val wildcardCandidates = runCatching {
-            WildcardTokenAutocomplete.candidatesFromFileNames(
-                wildcardFileRepository?.listFiles().orEmpty().map { it.fileName }
-            )
-        }.getOrDefault(emptyList())
-        val snippets = runCatching { promptSnippetRepository?.load().orEmpty() }.getOrDefault(emptyList())
-        val storedCategories = runCatching { promptSnippetRepository?.loadCategories().orEmpty() }.getOrDefault(emptyList())
-        val mergedCategories = mergeSnippetCategories(storedCategories, snippets)
-        val snippetCandidates = WildcardTokenAutocomplete.candidatesFromSnippets(snippets)
-        val linkedFileNames = runCatching { wildcardLinkedFilesRepository?.getLinkedFileNames().orEmpty() }.getOrDefault(emptySet())
-        val linkedSets = if (linkedFileNames.isNotEmpty()) {
-            runCatching { wildcardFileRepository?.loadWildcardSets(linkedFileNames).orEmpty() }.getOrDefault(emptyList())
-        } else {
-            emptyList()
-        }
-        val wildcardItemCandidates = WildcardTokenAutocomplete.candidatesFromWildcardSets(linkedSets)
-        val combined = (wildcardCandidates + snippetCandidates + wildcardItemCandidates).sortedWith(
-            WildcardTokenAutocomplete.CANDIDATE_COMPARATOR
-        )
-        return SnippetCatalogSnapshot(
-            candidates = combined,
-            snippets = snippets,
-            categories = mergedCategories
-        )
-    }
+    override fun showPromptSnippetDialog() = snippetCoordinator.showPromptSnippetDialog()
 
-    private fun mergeSnippetCategories(
-        storedCategories: List<String>,
-        snippets: List<PromptSnippet>
-    ): List<String> {
-        val result = mutableListOf<String>()
-        storedCategories.forEach { cat ->
-            val trimmed = cat.trim()
-            if (trimmed.isNotEmpty() && result.none { it.equals(trimmed, ignoreCase = true) }) {
-                result.add(trimmed)
-            }
-        }
-        snippets.forEach { snippet ->
-            val trimmed = snippet.category.trim()
-            if (trimmed.isNotEmpty() && result.none { it.equals(trimmed, ignoreCase = true) }) {
-                result.add(trimmed)
-            }
-        }
-        return result
-    }
+    override fun dismissPromptSnippetDialog() = snippetCoordinator.dismissPromptSnippetDialog()
 
-    override fun showPromptSnippetDialog() {
-        _uiState.update {
-            it.copy(
-                showPromptSnippetDialog = true,
-                initialEditingSnippetId = null
-            )
-        }
-    }
-
-    override fun dismissPromptSnippetDialog() {
-        _uiState.update {
-            it.copy(
-                showPromptSnippetDialog = false,
-                initialEditingSnippetId = null
-            )
-        }
-    }
-
-    override fun onEditSuggestionCandidate(candidate: WildcardTokenAutocomplete.Candidate) {
-        if (candidate.type != WildcardTokenAutocomplete.Candidate.Type.SNIPPET) return
-        val matchedSnippet = _uiState.value.promptSnippets.firstOrNull {
-            it.shortcut.trim().equals(candidate.name.trim(), ignoreCase = true)
-        } ?: return
-        _uiState.update {
-            it.copy(
-                showPromptSnippetDialog = true,
-                initialEditingSnippetId = matchedSnippet.id
-            )
-        }
-    }
-
-    private fun mutateSnippets(block: () -> Unit) {
-        scope.launch {
-            snippetMutex.withLock {
-                withContext(dispatchers.io) {
-                    block()
-                }
-            }
-            refreshAutocompleteCandidates()
-        }
-    }
+    override fun onEditSuggestionCandidate(candidate: WildcardTokenAutocomplete.Candidate) =
+        snippetCoordinator.onEditSuggestionCandidate(candidate)
 
     override fun addPromptSnippet(
         shortcut: String,
         additionalShortcuts: List<String>,
         content: String,
         category: String
-    ) {
-        mutateSnippets {
-            val trimmedCategory = category.trim()
-            val cleanedShortcut = shortcut.trim()
-            val cleanedAdditional = additionalShortcuts
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && !it.equals(cleanedShortcut, ignoreCase = true) }
-                .distinctBy { it.lowercase() }
-            val current = promptSnippetRepository?.load().orEmpty().toMutableList()
-            current.removeAll { it.shortcut.equals(cleanedShortcut, ignoreCase = true) }
-            current.add(
-                PromptSnippet(
-                    shortcut = cleanedShortcut,
-                    additionalShortcuts = cleanedAdditional,
-                    content = content.trim(),
-                    category = trimmedCategory
-                )
-            )
-            promptSnippetRepository?.save(current)
-            if (trimmedCategory.isNotEmpty()) {
-                val categories = promptSnippetRepository?.loadCategories().orEmpty().toMutableList()
-                if (categories.none { it.equals(trimmedCategory, ignoreCase = true) }) {
-                    categories.add(trimmedCategory)
-                    promptSnippetRepository?.saveCategories(categories)
-                }
-            }
-        }
-    }
+    ) = snippetCoordinator.addPromptSnippet(shortcut, additionalShortcuts, content, category)
 
-    override fun deletePromptSnippet(id: String) {
-        mutateSnippets {
-            val current = promptSnippetRepository?.load().orEmpty().toMutableList()
-            current.removeAll { it.id == id }
-            promptSnippetRepository?.save(current)
-        }
-    }
+    override fun deletePromptSnippet(id: String) = snippetCoordinator.deletePromptSnippet(id)
 
     override fun updatePromptSnippet(
         id: String,
@@ -1037,389 +748,75 @@ class AutomationViewModel(
         additionalShortcuts: List<String>,
         content: String,
         category: String
-    ) {
-        mutateSnippets {
-            val trimmedCategory = category.trim()
-            val cleanedShortcut = shortcut.trim()
-            val cleanedAdditional = additionalShortcuts
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && !it.equals(cleanedShortcut, ignoreCase = true) }
-                .distinctBy { it.lowercase() }
-            val current = promptSnippetRepository?.load().orEmpty().toMutableList()
-            val index = current.indexOfFirst { it.id == id }
-            if (index != -1) {
-                current[index] = current[index].copy(
-                    shortcut = cleanedShortcut,
-                    additionalShortcuts = cleanedAdditional,
-                    content = content.trim(),
-                    category = trimmedCategory
-                )
-                promptSnippetRepository?.save(current)
-            }
-            if (trimmedCategory.isNotEmpty()) {
-                val categories = promptSnippetRepository?.loadCategories().orEmpty().toMutableList()
-                if (categories.none { it.equals(trimmedCategory, ignoreCase = true) }) {
-                    categories.add(trimmedCategory)
-                    promptSnippetRepository?.saveCategories(categories)
-                }
-            }
-        }
-    }
+    ) = snippetCoordinator.updatePromptSnippet(id, shortcut, additionalShortcuts, content, category)
 
-    override fun batchReplacePromptSnippets(searchText: String, replacementText: String) {
-        mutateSnippets {
-            val current = promptSnippetRepository?.load().orEmpty()
-            val (updated, changedCount) = current.replaceContent(searchText, replacementText)
-            if (changedCount > 0) {
-                promptSnippetRepository?.save(updated)
-            }
-        }
-    }
+    override fun batchReplacePromptSnippets(searchText: String, replacementText: String) =
+        snippetCoordinator.batchReplacePromptSnippets(searchText, replacementText)
 
-    override fun addPromptSnippetCategory(category: String) {
-        val trimmed = category.trim()
-        if (trimmed.isEmpty()) return
-        mutateSnippets {
-            val current = promptSnippetRepository?.loadCategories().orEmpty().toMutableList()
-            if (current.none { it.equals(trimmed, ignoreCase = true) }) {
-                current.add(trimmed)
-                promptSnippetRepository?.saveCategories(current)
-            }
-        }
-    }
+    override fun addPromptSnippetCategory(category: String) =
+        snippetCoordinator.addPromptSnippetCategory(category)
 
-    override fun renamePromptSnippetCategory(oldCategory: String, newCategory: String) {
-        val oldTrimmed = oldCategory.trim()
-        val newTrimmed = newCategory.trim()
-        if (oldTrimmed.isEmpty() || newTrimmed.isEmpty()) return
-        mutateSnippets {
-            val currentCategories = promptSnippetRepository?.loadCategories().orEmpty().toMutableList()
-            val index = currentCategories.indexOfFirst { it.equals(oldTrimmed, ignoreCase = true) }
-            if (index != -1) {
-                val duplicateIndex = currentCategories.indexOfFirst {
-                    it.equals(newTrimmed, ignoreCase = true)
-                }
-                if (duplicateIndex != -1 && duplicateIndex != index) {
-                    currentCategories.removeAt(index)
-                } else {
-                    currentCategories[index] = newTrimmed
-                }
-                promptSnippetRepository?.saveCategories(currentCategories)
-            }
+    override fun renamePromptSnippetCategory(oldCategory: String, newCategory: String) =
+        snippetCoordinator.renamePromptSnippetCategory(oldCategory, newCategory)
 
-            val currentSnippets = promptSnippetRepository?.load().orEmpty()
-            var changed = false
-            val updatedSnippets = currentSnippets.map { snippet ->
-                if (snippet.category.trim().equals(oldTrimmed, ignoreCase = true)) {
-                    changed = true
-                    snippet.copy(category = newTrimmed)
-                } else {
-                    snippet
-                }
-            }
-            if (changed) {
-                promptSnippetRepository?.save(updatedSnippets)
-            }
-        }
-    }
+    override fun deletePromptSnippetCategory(category: String) =
+        snippetCoordinator.deletePromptSnippetCategory(category)
 
-    override fun deletePromptSnippetCategory(category: String) {
-        val trimmed = category.trim()
-        if (trimmed.isEmpty()) return
-        mutateSnippets {
-            val currentCategories = promptSnippetRepository?.loadCategories().orEmpty()
-                .filterNot { it.equals(trimmed, ignoreCase = true) }
-            promptSnippetRepository?.saveCategories(currentCategories)
+    override fun movePromptSnippetCategory(category: String, delta: Int) =
+        snippetCoordinator.movePromptSnippetCategory(category, delta)
 
-            // 소속 상용구들은 삭제하지 않고 안전하게 '미분류("")' 상태로 전환
-            val currentSnippets = promptSnippetRepository?.load().orEmpty()
-            var changed = false
-            val updatedSnippets = currentSnippets.map { snippet ->
-                if (snippet.category.trim().equals(trimmed, ignoreCase = true)) {
-                    changed = true
-                    snippet.copy(category = "")
-                } else {
-                    snippet
-                }
-            }
-            if (changed) {
-                promptSnippetRepository?.save(updatedSnippets)
-            }
-        }
-    }
-
-    override fun movePromptSnippetCategory(category: String, delta: Int) {
-        val trimmed = category.trim()
-        if (trimmed.isEmpty()) return
-        mutateSnippets {
-            val current = promptSnippetRepository?.loadCategories().orEmpty()
-            val fromIndex = current.indexOfFirst { it.equals(trimmed, ignoreCase = true) }
-            val updated = PromptExperimentPolicy.moveElement(current, fromIndex, delta)
-            if (updated != current) {
-                promptSnippetRepository?.saveCategories(updated)
-            }
-        }
-    }
-
-    override fun reorderPromptSnippetCategories(fromIndex: Int, toIndex: Int) {
-        mutateSnippets {
-            val current = promptSnippetRepository?.loadCategories().orEmpty()
-            val updated = PromptExperimentPolicy.moveElementTo(current, fromIndex, toIndex)
-            if (updated != current) {
-                promptSnippetRepository?.saveCategories(updated)
-            }
-        }
-    }
+    override fun reorderPromptSnippetCategories(fromIndex: Int, toIndex: Int) =
+        snippetCoordinator.reorderPromptSnippetCategories(fromIndex, toIndex)
 
     // =========================================================================
-    // 프롬프트 실험 (연금술) 액션 구현
+    // 프롬프트 실험 (연금술) 액션 위임
     // =========================================================================
 
-    override fun toggleExperimentMode() {
-        _uiState.update { state ->
-            val nextMode = !state.isExperimentMode
-            state.copy(isExperimentMode = nextMode)
-        }
-    }
+    override fun toggleExperimentMode() = experimentCoordinator.toggleExperimentMode()
 
-    override fun showExperimentDialog() {
-        _uiState.update { it.copy(showExperimentDialog = true) }
-    }
+    override fun showExperimentDialog() = experimentCoordinator.showExperimentDialog()
 
-    override fun dismissExperimentDialog() {
-        _uiState.update { it.copy(showExperimentDialog = false) }
-    }
+    override fun dismissExperimentDialog() = experimentCoordinator.dismissExperimentDialog()
 
-    override fun selectExperimentPreset(presetId: String) {
-        val presets = _uiState.value.experimentPresets
-        val target = presets.firstOrNull { it.id == presetId } ?: return
-        _uiState.update { state ->
-            val keepItem = target.items.any { it.id == state.selectedExperimentItemId }
-            state.copy(
-                activeExperimentPresetId = target.id,
-                selectedExperimentItemId = if (keepItem) state.selectedExperimentItemId else null
-            )
-        }
-        scope.launch {
-            withContext(dispatchers.io) {
-                promptExperimentRepository?.saveActivePresetId(target.id)
-            }
-        }
-    }
+    override fun selectExperimentPreset(presetId: String) = experimentCoordinator.selectExperimentPreset(presetId)
 
-    override fun selectExperimentItem(itemId: String?) {
-        _uiState.update { state ->
-            val nextId = if (state.selectedExperimentItemId == itemId) null else itemId
-            state.copy(selectedExperimentItemId = nextId)
-        }
-    }
+    override fun selectExperimentItem(itemId: String?) = experimentCoordinator.selectExperimentItem(itemId)
 
-    override fun insertExperimentTag() {
-        promptEditor.insertTextAtCursor(PromptExperimentPolicy.EXPERIMENT_TAG)
-    }
+    override fun insertExperimentTag() = experimentCoordinator.insertExperimentTag()
 
-    override fun addExperimentPreset(name: String) {
-        val trimmed = name.trim()
-        if (trimmed.isEmpty()) return
-        val newPreset = PromptExperimentPreset(name = trimmed)
-        val updated = _uiState.value.experimentPresets + newPreset
-        _uiState.update {
-            it.copy(
-                experimentPresets = updated,
-                activeExperimentPresetId = newPreset.id,
-                selectedExperimentItemId = null
-            )
-        }
-        persistExperimentPresets(updated, activePresetId = newPreset.id)
-    }
+    override fun addExperimentPreset(name: String) = experimentCoordinator.addExperimentPreset(name)
 
-    override fun updateExperimentPreset(presetId: String, name: String) {
-        val trimmed = name.trim()
-        if (trimmed.isEmpty()) return
-        val updated = _uiState.value.experimentPresets.map { preset ->
-            if (preset.id == presetId) preset.copy(name = trimmed) else preset
-        }
-        _uiState.update { it.copy(experimentPresets = updated) }
-        persistExperimentPresets(updated)
-    }
+    override fun updateExperimentPreset(presetId: String, name: String) =
+        experimentCoordinator.updateExperimentPreset(presetId, name)
 
-    override fun deleteExperimentPreset(presetId: String) {
-        val current = _uiState.value.experimentPresets
-        val remaining = current.filterNot { it.id == presetId }
-            .ifEmpty { listOf(PromptExperimentPolicy.defaultPreset()) }
-        val nextActiveId = if (_uiState.value.activeExperimentPresetId == presetId) {
-            remaining.first().id
-        } else {
-            _uiState.value.activeExperimentPresetId
-        }
-        val nextActivePreset = remaining.firstOrNull { it.id == nextActiveId } ?: remaining.first()
-        val keepSelected = nextActivePreset.items.any { it.id == _uiState.value.selectedExperimentItemId }
-        _uiState.update {
-            it.copy(
-                experimentPresets = remaining,
-                activeExperimentPresetId = nextActivePreset.id,
-                selectedExperimentItemId = if (keepSelected) it.selectedExperimentItemId else null
-            )
-        }
-        persistExperimentPresets(remaining, activePresetId = nextActivePreset.id)
-    }
+    override fun deleteExperimentPreset(presetId: String) = experimentCoordinator.deleteExperimentPreset(presetId)
 
-    override fun moveExperimentPreset(presetId: String, delta: Int) {
-        val current = _uiState.value.experimentPresets
-        val fromIndex = current.indexOfFirst { it.id == presetId }
-        val updated = PromptExperimentPolicy.moveElement(current, fromIndex, delta)
-        if (updated == current) return
-        _uiState.update { it.copy(experimentPresets = updated) }
-        persistExperimentPresets(updated)
-    }
+    override fun moveExperimentPreset(presetId: String, delta: Int) =
+        experimentCoordinator.moveExperimentPreset(presetId, delta)
 
-    override fun reorderExperimentPresets(fromIndex: Int, toIndex: Int) {
-        val current = _uiState.value.experimentPresets
-        val updated = PromptExperimentPolicy.moveElementTo(current, fromIndex, toIndex)
-        if (updated == current) return
-        _uiState.update { it.copy(experimentPresets = updated) }
-        persistExperimentPresets(updated)
-    }
+    override fun reorderExperimentPresets(fromIndex: Int, toIndex: Int) =
+        experimentCoordinator.reorderExperimentPresets(fromIndex, toIndex)
 
-    override fun resetExperimentPresetItems(presetId: String) {
-        val updated = _uiState.value.experimentPresets.map { preset ->
-            if (preset.id == presetId) {
-                if (preset.id == PromptExperimentPolicy.DEFAULT_PRESET_ID) {
-                    PromptExperimentPolicy.defaultPreset()
-                } else {
-                    preset.copy(items = emptyList())
-                }
-            } else preset
-        }
-        _uiState.update { state ->
-            val clearSelected = state.activeExperimentPresetId == presetId
-            state.copy(
-                experimentPresets = updated,
-                selectedExperimentItemId = if (clearSelected) null else state.selectedExperimentItemId
-            )
-        }
-        persistExperimentPresets(updated)
-    }
+    override fun resetExperimentPresetItems(presetId: String) =
+        experimentCoordinator.resetExperimentPresetItems(presetId)
 
-    override fun addExperimentItem(presetId: String, content: String) {
-        val trimmed = content.trim()
-        if (trimmed.isEmpty()) return
-        val newItem = PromptExperimentItem(content = trimmed)
-        val updated = _uiState.value.experimentPresets.map { preset ->
-            if (preset.id == presetId) {
-                preset.copy(items = preset.items + newItem)
-            } else {
-                preset
-            }
-        }
-        _uiState.update { state ->
-            val nextSelected = state.selectedExperimentItemId ?: newItem.id.takeIf { state.activeExperimentPresetId == presetId }
-            state.copy(
-                experimentPresets = updated,
-                selectedExperimentItemId = nextSelected
-            )
-        }
-        persistExperimentPresets(updated)
-    }
+    override fun addExperimentItem(presetId: String, content: String) =
+        experimentCoordinator.addExperimentItem(presetId, content)
 
-    override fun addExperimentItemsBatch(presetId: String, contents: List<String>) {
-        val validContents = contents.map { it.trim() }.filter { it.isNotEmpty() }
-        if (validContents.isEmpty()) return
-        val newItems = validContents.map { PromptExperimentItem(content = it) }
-        val updated = _uiState.value.experimentPresets.map { preset ->
-            if (preset.id == presetId) {
-                preset.copy(items = preset.items + newItems)
-            } else {
-                preset
-            }
-        }
-        _uiState.update { state ->
-            val nextSelected = state.selectedExperimentItemId ?: newItems.first().id.takeIf { state.activeExperimentPresetId == presetId }
-            state.copy(
-                experimentPresets = updated,
-                selectedExperimentItemId = nextSelected
-            )
-        }
-        persistExperimentPresets(updated)
-    }
+    override fun addExperimentItemsBatch(presetId: String, contents: List<String>) =
+        experimentCoordinator.addExperimentItemsBatch(presetId, contents)
 
-    override fun updateExperimentItem(presetId: String, itemId: String, content: String) {
-        val trimmed = content.trim()
-        if (trimmed.isEmpty()) return
-        val updated = _uiState.value.experimentPresets.map { preset ->
-            if (preset.id == presetId) {
-                preset.copy(
-                    items = preset.items.map { item ->
-                        if (item.id == itemId) item.copy(content = trimmed) else item
-                    }
-                )
-            } else {
-                preset
-            }
-        }
-        _uiState.update { it.copy(experimentPresets = updated) }
-        persistExperimentPresets(updated)
-    }
+    override fun updateExperimentItem(presetId: String, itemId: String, content: String) =
+        experimentCoordinator.updateExperimentItem(presetId, itemId, content)
 
-    override fun deleteExperimentItem(presetId: String, itemId: String) {
-        val updated = _uiState.value.experimentPresets.map { preset ->
-            if (preset.id == presetId) {
-                preset.copy(items = preset.items.filterNot { it.id == itemId })
-            } else {
-                preset
-            }
-        }
-        _uiState.update { state ->
-            state.copy(
-                experimentPresets = updated,
-                selectedExperimentItemId = if (state.selectedExperimentItemId == itemId) null else state.selectedExperimentItemId
-            )
-        }
-        persistExperimentPresets(updated)
-    }
+    override fun deleteExperimentItem(presetId: String, itemId: String) =
+        experimentCoordinator.deleteExperimentItem(presetId, itemId)
 
-    override fun moveExperimentItem(presetId: String, itemId: String, delta: Int) {
-        val updated = _uiState.value.experimentPresets.map { preset ->
-            if (preset.id == presetId) {
-                val fromIndex = preset.items.indexOfFirst { it.id == itemId }
-                val reordered = PromptExperimentPolicy.moveElement(preset.items, fromIndex, delta)
-                preset.copy(items = reordered)
-            } else {
-                preset
-            }
-        }
-        if (updated == _uiState.value.experimentPresets) return
-        _uiState.update { it.copy(experimentPresets = updated) }
-        persistExperimentPresets(updated)
-    }
+    override fun moveExperimentItem(presetId: String, itemId: String, delta: Int) =
+        experimentCoordinator.moveExperimentItem(presetId, itemId, delta)
 
-    override fun reorderExperimentItems(presetId: String, fromIndex: Int, toIndex: Int) {
-        val updated = _uiState.value.experimentPresets.map { preset ->
-            if (preset.id == presetId) {
-                val reordered = PromptExperimentPolicy.moveElementTo(preset.items, fromIndex, toIndex)
-                preset.copy(items = reordered)
-            } else {
-                preset
-            }
-        }
-        if (updated == _uiState.value.experimentPresets) return
-        _uiState.update { it.copy(experimentPresets = updated) }
-        persistExperimentPresets(updated)
-    }
-
-    private fun persistExperimentPresets(
-        presets: List<PromptExperimentPreset>,
-        activePresetId: String? = null
-    ) {
-        scope.launch {
-            withContext(dispatchers.io) {
-                promptExperimentRepository?.savePresets(presets)
-                if (activePresetId != null) {
-                    promptExperimentRepository?.saveActivePresetId(activePresetId)
-                }
-            }
-        }
-    }
+    override fun reorderExperimentItems(presetId: String, fromIndex: Int, toIndex: Int) =
+        experimentCoordinator.reorderExperimentItems(presetId, fromIndex, toIndex)
 
 
     override fun closeGeminiApp() = executeMaintenance(
@@ -1503,27 +900,34 @@ class AutomationViewModel(
         onSuccess: (() -> Unit)? = null
     ) {
         val state = _uiState.value
+        if (state.maintenanceState.isBusy || maintenanceJob?.isActive == true) return
         if (!canExecute(state)) {
             _uiState.update { it.copy(maintenanceState = MaintenanceState(isBusy = false, message = unavailableMessage(it))) }
             return
         }
 
         _uiState.update { it.copy(maintenanceState = MaintenanceState(isBusy = true, message = startingText)) }
-        scope.launch {
-            val result = try {
-                withContext(dispatchers.io) {
-                    action()
+        maintenanceJob = scope.launch {
+            try {
+                val result = try {
+                    withContext(dispatchers.io) {
+                        action()
+                    }
+                } catch (error: CancellationException) {
+                    _uiState.update { it.copy(maintenanceState = MaintenanceState(isBusy = false, message = canceledText)) }
+                    throw error
+                } catch (error: Exception) {
+                    MaintenanceResult.Failure(error.message ?: "작업 중 오류가 발생했습니다.")
                 }
-            } catch (error: CancellationException) {
-                _uiState.update { it.copy(maintenanceState = MaintenanceState(isBusy = false, message = canceledText)) }
-                throw error
-            } catch (error: Exception) {
-                MaintenanceResult.Failure(error.message ?: "작업 중 오류가 발생했습니다.")
-            }
 
-            _uiState.update { it.copy(maintenanceState = MaintenanceState(isBusy = false, message = result.displayMessage)) }
-            if (result is MaintenanceResult.Success) {
-                onSuccess?.invoke()
+                _uiState.update { it.copy(maintenanceState = MaintenanceState(isBusy = false, message = result.displayMessage)) }
+                if (result is MaintenanceResult.Success) {
+                    onSuccess?.invoke()
+                }
+            } finally {
+                if (maintenanceJob === coroutineContext[Job]) {
+                    maintenanceJob = null
+                }
             }
         }
     }
@@ -1964,10 +1368,16 @@ class AutomationViewModel(
         scheduledStartJob = null
         automationPreparationJob?.cancel()
         automationPreparationJob = null
+        maintenanceJob?.cancel()
+        maintenanceJob = null
+        // 빠른 연타 시 코루틴 시작 전에 중복 진입하지 않도록 isRetryingRemote를 즉시 반영합니다.
         handleAutomationState(
             AutomationRunState.Idle,
             additionalUpdate = {
                 it.copy(
+                    isRetryingRemote = true,
+                    remoteDisconnectMessage = "",
+                    remoteFeedbackIsError = false,
                     isMemoryCleanupScheduled = false,
                     isStartScheduled = false,
                     isPreStartCleanupInProgress = false,
@@ -1976,13 +1386,6 @@ class AutomationViewModel(
             }
         )
         scope.launch {
-            _uiState.update {
-                it.copy(
-                    isRetryingRemote = true,
-                    remoteDisconnectMessage = "",
-                    remoteFeedbackIsError = false
-                )
-            }
             val result = manageRemoteAutomation.retryConnection()
             val isError = result is RemoteActionResult.Failure
             val feedbackMessage = when (result) {
@@ -2053,7 +1456,7 @@ class AutomationViewModel(
                         activeExperimentPresetId = resolvedActivePresetId
                     ),
                     checkEnvironmentStatus.check(),
-                    loadSortedCandidatesAndSnippets()
+                    snippetCoordinator.loadSortedCandidatesAndSnippets()
                 )
             }
             val catalog = candidatesAndSnippets
@@ -2246,115 +1649,14 @@ class AutomationViewModel(
         }
     }
 
-    private fun cancelPostAutomationUsageRefresh(accountId: String?) {
-        if (accountId.isNullOrBlank()) return
-        postAutomationUsageRefreshJobs.remove(accountId)?.cancel()
-        _uiState.update { current ->
-            if (accountId in current.pendingPostRunSyncAccountIds) {
-                current.copy(pendingPostRunSyncAccountIds = current.pendingPostRunSyncAccountIds - accountId)
-            } else {
-                current
-            }
-        }
-    }
+    private fun cancelPostAutomationUsageRefresh(accountId: String?) =
+        accountUsageCoordinator.cancelPostAutomationUsageRefresh(accountId)
 
     private fun schedulePostAutomationUsageRefresh(
         accountId: String?,
         baseline: PostRunUsageSnapshot?,
         cleanupFirst: Boolean
-    ) {
-        val repo = multiGeminiUsageRepository
-        if (accountId.isNullOrBlank() || repo == null) {
-            if (cleanupFirst) {
-                scope.launch {
-                    delay(300L)
-                    executeCleanDeviceMemory()
-                }
-            }
-            return
-        }
-
-        cancelPostAutomationUsageRefresh(accountId)
-
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            val selfJob = coroutineContext[Job]
-            try {
-                if (cleanupFirst) {
-                    delay(300L)
-                    executeCleanDeviceMemory()
-                    _uiState.first { !it.maintenanceState.isBusy }
-                }
-
-                var lastSyncReferenceAt = nowProvider()
-                val delays = listOf(postAutomationUsageRefreshDelayMillis) + postAutomationFollowUpDelaysMillis
-                var previousSuccess: PostRunUsageSnapshot? = null
-
-                for ((attemptIndex, waitMs) in delays.withIndex()) {
-                    if (waitMs > 0L) {
-                        delay(waitMs)
-                    }
-                    val latestEntry = _uiState.value.multiGeminiUsageState.accounts
-                        .firstOrNull { it.profile.id == accountId }
-                        ?: return@launch
-                    if (latestEntry.profile.isSuspended) {
-                        return@launch
-                    }
-
-                    val latestSuccess = latestEntry.usageState as? GeminiUsageState.Success
-                    val now = nowProvider()
-                    val reusedManualResult = if (
-                        latestSuccess != null &&
-                        latestSuccess.updatedAt > lastSyncReferenceAt &&
-                        now >= latestSuccess.updatedAt &&
-                        now - latestSuccess.updatedAt < GeminiUsagePostRunRefreshPolicy.RECENT_MANUAL_REFRESH_REUSE_WINDOW_MS
-                    ) {
-                        latestSuccess
-                    } else {
-                        null
-                    }
-                    val result = reusedManualResult ?: repo.refreshAccount(accountId)
-                    val resultUpdatedAt = (result as? GeminiUsageState.Success)?.updatedAt ?: 0L
-                    lastSyncReferenceAt = maxOf(lastSyncReferenceAt, resultUpdatedAt, nowProvider())
-
-                    val shouldStop = GeminiUsagePostRunRefreshPolicy.shouldStopAfterAttempt(
-                        attemptIndex = attemptIndex,
-                        totalAttempts = delays.size,
-                        baseline = baseline,
-                        previousSuccess = previousSuccess,
-                        result = result
-                    )
-                    if (result is GeminiUsageState.Success) {
-                        previousSuccess = PostRunUsageSnapshot(
-                            fiveHourPercent = result.fiveHourPercent.coerceIn(0, 100),
-                            weeklyPercent = result.weeklyPercent.coerceIn(0, 100)
-                        )
-                    }
-                    if (shouldStop) {
-                        return@launch
-                    }
-                }
-            } finally {
-                if (postAutomationUsageRefreshJobs[accountId] === selfJob) {
-                    postAutomationUsageRefreshJobs.remove(accountId)
-                    _uiState.update { current ->
-                        if (accountId in current.pendingPostRunSyncAccountIds) {
-                            current.copy(
-                                pendingPostRunSyncAccountIds = current.pendingPostRunSyncAccountIds - accountId
-                            )
-                        } else {
-                            current
-                        }
-                    }
-                }
-            }
-        }
-
-        postAutomationUsageRefreshJobs[accountId] = job
-        _uiState.update { current ->
-            current.copy(pendingPostRunSyncAccountIds = current.pendingPostRunSyncAccountIds + accountId)
-        }
-        job.start()
-    }
+    ) = accountUsageCoordinator.schedulePostAutomationUsageRefresh(accountId, baseline, cleanupFirst)
 
     private fun handleVariationState(state: AutomationRunState) {
         _uiState.update { it.copy(variationAutomationState = state) }
@@ -2410,8 +1712,7 @@ class AutomationViewModel(
                 lastPersistedDraftText = latestText
             }
         }
-        postAutomationUsageRefreshJobs.values.forEach { it.cancel() }
-        postAutomationUsageRefreshJobs.clear()
+        accountUsageCoordinator.clear()
         manageRemoteAutomation.close()
         promptWorkspace?.segmentReplacer = null
         promptWorkspace?.currentPromptProvider = null

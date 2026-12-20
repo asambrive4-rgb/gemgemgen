@@ -52,6 +52,8 @@ class ExecuteAutomationLoopUseCase(
     private var cleanupJob: Job? = null
     @Volatile
     private var isPreparingRun = false
+    @Volatile
+    private var pendingPreparationCancelState: AutomationRunState? = null
     /** 준비 중이거나 실행 중일 때 목표 회차. 종료 시 null. */
     @Volatile
     private var sessionRepeatCount: Int? = null
@@ -69,30 +71,39 @@ class ExecuteAutomationLoopUseCase(
         }
 
         isPreparingRun = true
+        pendingPreparationCancelState = null
         sessionRepeatCount = RepeatCountParser.parse(request.repeatCountText)
-        val preparedRun = try {
-            runPreparer.prepare(request)
-        } catch (error: CancellationException) {
-            clearSessionRepeatCount()
-            throw error
-        } catch (error: Exception) {
-            finishWithoutRun(
-                state = AutomationRunState.Failure(
-                    "wildcard 파일을 읽지 못했습니다. ${
-                        error.message ?: "폴더를 다시 선택해주세요."
-                    }"
-                ),
+        try {
+            val preparedRun = try {
+                runPreparer.prepare(request)
+            } catch (error: CancellationException) {
+                clearSessionRepeatCount()
+                throw error
+            } catch (error: Exception) {
+                finishWithoutRun(
+                    state = AutomationRunState.Failure(
+                        "wildcard 파일을 읽지 못했습니다. ${
+                            error.message ?: "폴더를 다시 선택해주세요."
+                        }"
+                    ),
+                    onStateChange = onStateChange
+                )
+                return
+            }
+
+            pendingPreparationCancelState?.let { cancelState ->
+                finishWithoutRun(state = cancelState, onStateChange = onStateChange)
+                return
+            }
+
+            startPreparedRun(
+                preparedRun = preparedRun,
                 onStateChange = onStateChange
             )
-            return
         } finally {
             isPreparingRun = false
+            pendingPreparationCancelState = null
         }
-
-        startPreparedRun(
-            preparedRun = preparedRun,
-            onStateChange = onStateChange
-        )
     }
 
     /**
@@ -130,7 +141,7 @@ class ExecuteAutomationLoopUseCase(
         onStateChange: ((AutomationRunState) -> Unit)? = null
     ) {
         val run = currentRun
-        if (run != null) {
+        if (run != null || isPreparingRun) {
             terminateActiveRun(targetState, onStateChange)
         }
         cleanupJob?.join()
@@ -148,7 +159,14 @@ class ExecuteAutomationLoopUseCase(
         state: AutomationRunState,
         onStateChange: ((AutomationRunState) -> Unit)? = null
     ) {
-        val run = currentRun ?: return
+        val run = currentRun
+        if (run == null) {
+            if (isPreparingRun) {
+                pendingPreparationCancelState = state
+                emitState(state, onStateChange)
+            }
+            return
+        }
         run.promptGateway.cancelCurrentRun()
         finishRun(
             run = run,
@@ -189,8 +207,27 @@ class ExecuteAutomationLoopUseCase(
         var animationSession: AnimationScaleSession? = null
         var createdRun: CurrentRun? = null
         try {
+            pendingPreparationCancelState?.let { cancelState ->
+                withContext(NonCancellable + dispatchers.io) {
+                    manageImeUseCase.restore(imeSession)
+                }
+                finishWithoutRun(state = cancelState, onStateChange = onStateChange)
+                return
+            }
+
             animationSession = withContext(dispatchers.io) {
                 manageAnimationScaleUseCase?.disableAnimations()
+            }
+
+            pendingPreparationCancelState?.let { cancelState ->
+                withContext(NonCancellable + dispatchers.io) {
+                    animationSession?.let { session ->
+                        manageAnimationScaleUseCase?.restore(session)
+                    }
+                    manageImeUseCase.restore(imeSession)
+                }
+                finishWithoutRun(state = cancelState, onStateChange = onStateChange)
+                return
             }
 
             val run = CurrentRun(
@@ -206,6 +243,7 @@ class ExecuteAutomationLoopUseCase(
             ).also {
                 createdRun = it
                 currentRun = it
+                isPreparingRun = false
             }
 
             // =========================================================================================

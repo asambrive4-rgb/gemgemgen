@@ -2,6 +2,7 @@
 package com.example.gemgemgen
 
 import com.example.gemgemgen.automation.android.GeminiAccessibilityNodeFinder
+import com.example.gemgemgen.automation.android.GeminiComposeSendNodeMatcher
 import com.example.gemgemgen.automation.android.GeminiSendLookupPriority
 import com.example.gemgemgen.automation.android.GeminiSidebarNewChatFabCandidate
 import com.example.gemgemgen.automation.android.GeminiSidebarNewChatFabMatcher
@@ -9,6 +10,7 @@ import com.example.gemgemgen.automation.android.GeminiSidebarNewChatPriority
 import com.example.gemgemgen.automation.android.NodeBounds
 import com.example.gemgemgen.core.AppDefaults
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -24,6 +26,8 @@ class GeminiAccessibilityNodeFinderTest {
 
     @Test
     fun inChatNewChatCandidates_containExpectedKeywords() {
+        assertEquals("사이드바 열기", GeminiAccessibilityNodeFinder.OPEN_SIDEBAR_DESCRIPTION)
+        assertEquals("채팅 검색", GeminiAccessibilityNodeFinder.SEARCH_CHAT_DESCRIPTION)
         assertEquals("새 채팅", GeminiAccessibilityNodeFinder.NEW_CHAT_DESCRIPTION)
         assertEquals("사이드바 닫기", GeminiAccessibilityNodeFinder.CLOSE_SIDEBAR_DESCRIPTION)
         assertEquals(listOf("새 채팅", "New chat"), GeminiAccessibilityNodeFinder.TOOLBAR_NEW_CHAT_CANDIDATES)
@@ -119,5 +123,26 @@ class GeminiAccessibilityNodeFinderTest {
             containerBounds = drawerBounds
         )
         assertNull(matched)
+    }
+
+    @Test
+    fun composeSendNodeMatcher_excludesMicVoiceLiveAndStopLabels() {
+        assertTrue(GeminiComposeSendNodeMatcher.isExcluded(listOf("", "마이크")))
+        assertTrue(GeminiComposeSendNodeMatcher.isExcluded(listOf("음성 입력")))
+        assertTrue(GeminiComposeSendNodeMatcher.isExcluded(listOf("Open Gemini Live")))
+        assertTrue(GeminiComposeSendNodeMatcher.isExcluded(listOf("Microphone")))
+        assertTrue(GeminiComposeSendNodeMatcher.isExcluded(listOf("Mic")))
+        assertTrue(GeminiComposeSendNodeMatcher.isExcluded(listOf("Voice input")))
+        assertTrue(GeminiComposeSendNodeMatcher.isExcluded(listOf("응답 중지")))
+        assertTrue(GeminiComposeSendNodeMatcher.isExcluded(listOf("Stop generating")))
+    }
+
+    @Test
+    fun composeSendNodeMatcher_allowsSendAndIconOnlyLabels() {
+        assertFalse(GeminiComposeSendNodeMatcher.isExcluded(listOf("", "보내기")))
+        assertFalse(GeminiComposeSendNodeMatcher.isExcluded(listOf("전송")))
+        assertFalse(GeminiComposeSendNodeMatcher.isExcluded(listOf("Send")))
+        assertFalse(GeminiComposeSendNodeMatcher.isExcluded(listOf("Deliver")))
+        assertFalse(GeminiComposeSendNodeMatcher.isExcluded(listOf("", "")))
     }
 }

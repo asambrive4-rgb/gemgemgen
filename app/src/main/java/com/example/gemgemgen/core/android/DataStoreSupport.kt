@@ -9,6 +9,7 @@ import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
@@ -44,6 +45,11 @@ internal class DataStoreInitialLoadGate {
     val isLoadedSuccessfully: Boolean
         get() = isInitialized && !lastLoadFailed
 
+    fun markInitialized() {
+        lastLoadFailed = false
+        isInitialized = true
+    }
+
     suspend fun ensureLoaded(loadBlock: suspend () -> Unit) {
         if (isInitialized) return
         initMutex.withLock {
@@ -64,7 +70,7 @@ internal class DataStoreInitialLoadGate {
 
     fun awaitLoaded(loadBlock: suspend () -> Unit) {
         if (isInitialized) return
-        runBlocking {
+        runBlocking(Dispatchers.IO) {
             ensureLoaded(loadBlock)
         }
     }
@@ -89,7 +95,7 @@ internal class DataStoreInitialLoadGate {
         onError: (Exception) -> Unit
     ): Boolean {
         if (isInitialized) return true
-        return runBlocking {
+        return runBlocking(Dispatchers.IO) {
             ensureLoadedSafely(loadBlock, onError)
         }
     }

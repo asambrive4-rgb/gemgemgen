@@ -771,6 +771,142 @@ class AnalysisFeatureTest {
     }
 
     @Test
+    fun viewModel_applyCandidate_commitsPreviousSessionWhenSegmentChanges() {
+        val original = "red hair and blue dress"
+        var automationPrompt = original
+        val promptWorkspace = PromptWorkspace().apply {
+            currentPromptProvider = { automationPrompt }
+            segmentReplacer = { expected: String, replacement: String, _: Int ->
+                val start = automationPrompt.indexOf(expected)
+                if (start < 0) null else {
+                    automationPrompt = automationPrompt.replaceRange(start, start + expected.length, replacement)
+                    start
+                }
+            }
+        }
+        var callCount = 0
+        val aiGateway = object : AnalysisAiGateway {
+            override suspend fun analyze(
+                apiKey: String,
+                modelId: String,
+                payload: AnalysisPromptPayload,
+                provider: AnalysisProvider
+            ): String {
+                callCount++
+                return when (callCount) {
+                    1 -> analysisJson(exactText = "blue dress")
+                    2 -> """[{"text":"black coat","explanation":""}]"""
+                    3 -> analysisJson(exactText = "red hair")
+                    else -> """[{"text":"blonde hair","explanation":""}]"""
+                }
+            }
+        }
+        val viewModel = analysisViewModel(
+            aiGateway = aiGateway,
+            keyRepository = FakeGeminiApiKeyRepository(activeKey = "secret"),
+            promptWorkspace = promptWorkspace
+        )
+
+        viewModel.sourcePromptTextFieldState.setTextAndPlaceCursorAtEnd(original)
+        viewModel.onSourcePromptChange(original)
+        viewModel.onCategorySelected(AnalysisCategory.WOMEN_CLOTHING)
+        viewModel.generate()
+        viewModel.applyCandidate(0)
+        assertEquals("red hair and black coat", automationPrompt)
+
+        // 원본 복원 없이 다른 카테고리로 전환해 이어서 적용
+        viewModel.onCategorySelected(AnalysisCategory.POSE_EXPRESSION)
+        viewModel.generate()
+        viewModel.applyCandidate(0)
+
+        assertEquals("blonde hair and black coat", automationPrompt)
+        assertEquals("", viewModel.uiState.value.error)
+        assertTrue(viewModel.uiState.value.hasAppliedCandidateToAutomation)
+
+        // 복원 시 마지막 세션(머리)만 되돌리고 이전 확정분(의상)은 유지
+        viewModel.restoreOriginalPrompt()
+        assertEquals("red hair and black coat", automationPrompt)
+    }
+
+    @Test
+    fun viewModel_importSourcePromptFromAutomation_clearsPreviousHandoffSession() {
+        var automationPrompt = "red hair and blue dress"
+        val promptWorkspace = PromptWorkspace().apply {
+            currentPromptProvider = { automationPrompt }
+            segmentReplacer = { expected: String, replacement: String, _: Int ->
+                val start = automationPrompt.indexOf(expected)
+                if (start < 0) null else {
+                    automationPrompt = automationPrompt.replaceRange(start, start + expected.length, replacement)
+                    start
+                }
+            }
+        }
+        val aiGateway = FakeAnalysisAiGateway(
+            analyzeResponse = analysisJson(exactText = "blue dress"),
+            generateResponse = """[{"text":"black coat","explanation":""}]"""
+        )
+        val viewModel = analysisViewModel(
+            aiGateway = aiGateway,
+            keyRepository = FakeGeminiApiKeyRepository(activeKey = "secret"),
+            promptWorkspace = promptWorkspace
+        )
+
+        viewModel.sourcePromptTextFieldState.setTextAndPlaceCursorAtEnd(automationPrompt)
+        viewModel.onSourcePromptChange(automationPrompt)
+        viewModel.onCategorySelected(AnalysisCategory.WOMEN_CLOTHING)
+        viewModel.generate()
+        viewModel.applyCandidate(0)
+        assertTrue(viewModel.uiState.value.hasAppliedCandidateToAutomation)
+
+        automationPrompt = "short hair and blue dress"
+        viewModel.importSourcePromptFromAutomation()
+
+        assertFalse(viewModel.uiState.value.hasAppliedCandidateToAutomation)
+        assertEquals(null, viewModel.uiState.value.selectedCandidateIndex)
+        assertEquals("short hair and blue dress", viewModel.sourcePromptTextFieldState.text.toString())
+    }
+
+    @Test
+    fun viewModel_applyCandidate_discardsStaleSessionWhenAutomationPromptChangedExternally() {
+        val original = "red hair and blue dress"
+        var automationPrompt = original
+        val promptWorkspace = PromptWorkspace().apply {
+            currentPromptProvider = { automationPrompt }
+            segmentReplacer = { expected: String, replacement: String, _: Int ->
+                val start = automationPrompt.indexOf(expected)
+                if (start < 0) null else {
+                    automationPrompt = automationPrompt.replaceRange(start, start + expected.length, replacement)
+                    start
+                }
+            }
+        }
+        val aiGateway = FakeAnalysisAiGateway(
+            analyzeResponse = analysisJson(exactText = "blue dress"),
+            generateResponse = """[{"text":"black coat","explanation":""},{"text":"white shirt","explanation":""}]"""
+        )
+        val viewModel = analysisViewModel(
+            aiGateway = aiGateway,
+            keyRepository = FakeGeminiApiKeyRepository(activeKey = "secret"),
+            promptWorkspace = promptWorkspace
+        )
+
+        viewModel.sourcePromptTextFieldState.setTextAndPlaceCursorAtEnd(original)
+        viewModel.onSourcePromptChange(original)
+        viewModel.onCategorySelected(AnalysisCategory.WOMEN_CLOTHING)
+        viewModel.generate()
+        viewModel.applyCandidate(0)
+        assertEquals("red hair and black coat", automationPrompt)
+
+        // 사용자가 자동화 탭에서 직접 원문을 되돌린 경우(이전 적용 후보 "black coat"가 사라짐)
+        automationPrompt = original
+        viewModel.applyCandidate(1)
+
+        assertEquals("red hair and white shirt", automationPrompt)
+        assertEquals("", viewModel.uiState.value.error)
+        assertEquals(1, viewModel.uiState.value.selectedCandidateIndex)
+    }
+
+    @Test
     fun viewModel_copyCandidate_copiesOnlyCandidateWithoutApplyingIt() {
         val aiGateway = FakeAnalysisAiGateway(
             analyzeResponse = analysisJson(exactText = "blue dress"),

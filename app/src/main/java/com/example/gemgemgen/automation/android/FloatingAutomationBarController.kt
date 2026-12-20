@@ -239,10 +239,17 @@ private class FloatingBarLifecycleOwner : LifecycleOwner {
     }
 
     fun destroy() {
-        if (registry.currentState == Lifecycle.State.DESTROYED) return
+        val state = registry.currentState
+        if (state == Lifecycle.State.DESTROYED || state == Lifecycle.State.INITIALIZED) return
 
-        registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
-        registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
-        registry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        if (state.isAtLeast(Lifecycle.State.RESUMED)) {
+            registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        }
+        if (state.isAtLeast(Lifecycle.State.STARTED)) {
+            registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        }
+        if (state.isAtLeast(Lifecycle.State.CREATED)) {
+            registry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        }
     }
 }
