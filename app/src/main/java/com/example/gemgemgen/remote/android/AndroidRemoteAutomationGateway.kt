@@ -470,7 +470,7 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
     companion object {
         private const val RECEIVER_RETRY_TIMEOUT_MS = 3_000L
         private const val CLEAN_MEMORY_SOCKET_TIMEOUT_MS = 15_000
-        private const val SWITCH_ACCOUNT_SOCKET_TIMEOUT_MS = 35_000
+        private const val SWITCH_ACCOUNT_SOCKET_TIMEOUT_MS = 45_000
     }
 }
 

@@ -815,7 +815,7 @@ class AnalysisFeatureTest {
         assertEquals("red hair and black coat", automationPrompt)
 
         // 원본 복원 없이 다른 카테고리로 전환해 이어서 적용
-        viewModel.onCategorySelected(AnalysisCategory.POSE_EXPRESSION)
+        viewModel.onCategorySelected(AnalysisCategory.WOMEN_HAIRSTYLE)
         viewModel.generate()
         viewModel.applyCandidate(0)
 

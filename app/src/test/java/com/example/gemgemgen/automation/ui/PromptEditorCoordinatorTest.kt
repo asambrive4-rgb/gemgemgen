@@ -147,7 +147,7 @@ class PromptEditorCoordinatorTest {
     @Test
     fun currentPromptText_updatesImmediatelyOnTyping_evenWhenBlanknessUnchanged() {
         var latestSyncedPrompt = ""
-        val coordinator = createCoordinator("initial prompt") { latestSyncedPrompt = it }
+        val coordinator = createCoordinator("initial prompt", onPromptTextChanged = { latestSyncedPrompt = it })
         assertEquals("initial prompt", latestSyncedPrompt)
 
         // 에디터에서 타이핑 발생 (updateTextFieldState = false)
@@ -163,7 +163,7 @@ class PromptEditorCoordinatorTest {
     @Test
     fun cancelParagraphSelection_syncsLatestTextFieldStateToPromptWorkspace() {
         var latestSyncedPrompt = ""
-        val coordinator = createCoordinator("initial prompt") { latestSyncedPrompt = it }
+        val coordinator = createCoordinator("initial prompt", onPromptTextChanged = { latestSyncedPrompt = it })
         assertEquals("initial prompt", latestSyncedPrompt)
 
         // UI에서 debounce 전 textFieldState만 직접 변경된 상태

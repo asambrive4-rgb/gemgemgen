@@ -1,9 +1,12 @@
-// 역할: Google 앱 상세 설정 화면 강제 중지, 확인 다이얼로그 및 삼성 DeX 창 닫기 식별자·경계 매칭 로직을 검증합니다.
+// 역할: Google 앱 상세 설정 화면 강제 중지, 확인 다이얼로그, 쿨다운 기반 설정 창 닫기 정책 및 삼성 DeX 창 닫기 식별자·경계 매칭 로직을 검증합니다.
 package com.example.gemgemgen
 
+import com.example.gemgemgen.automation.android.ForceStopCloseSettingsAction
+import com.example.gemgemgen.automation.android.ForceStopCloseSettingsPolicy
 import com.example.gemgemgen.automation.android.ForceStopNodeLabels
 import com.example.gemgemgen.automation.android.WindowRect
 import com.example.gemgemgen.automation.android.isTopRightCaptionCloseBounds
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -43,5 +46,142 @@ class GoogleAppForceStopAutomationTest {
         assertTrue(isTopRightCaptionCloseBounds(settingsCaptionClose, settingsWindow))
         assertFalse(isTopRightCaptionCloseBounds(otherWindowClose, settingsWindow))
         assertFalse(isTopRightCaptionCloseBounds(settingsLeftButton, settingsWindow))
+    }
+
+    @Test
+    fun closeSettingsPolicy_returnsCompletedImmediatelyEvenDuringCooldown() {
+        val action = ForceStopCloseSettingsPolicy.decide(
+            isSettingsVisible = false,
+            isSettingsFocused = false,
+            hasWindowCloseNode = true,
+            windowCloseCount = 0,
+            backCount = 1,
+            lastCloseActionAtMillis = 1_000L,
+            unfocusedCloseStartedAtMillis = 0L,
+            nowMillis = 1_050L
+        )
+        assertEquals(ForceStopCloseSettingsAction.Completed, action)
+    }
+
+    @Test
+    fun closeSettingsPolicy_blocksRapidBackAndWindowCloseDuringCooldown() {
+        val backCooldownAction = ForceStopCloseSettingsPolicy.decide(
+            isSettingsVisible = true,
+            isSettingsFocused = true,
+            hasWindowCloseNode = false,
+            windowCloseCount = 0,
+            backCount = 1,
+            lastCloseActionAtMillis = 1_000L,
+            unfocusedCloseStartedAtMillis = 0L,
+            nowMillis = 1_000L + ForceStopCloseSettingsPolicy.CLOSE_ACTION_COOLDOWN_MS - 1L
+        )
+        val windowCloseCooldownAction = ForceStopCloseSettingsPolicy.decide(
+            isSettingsVisible = true,
+            isSettingsFocused = true,
+            hasWindowCloseNode = true,
+            windowCloseCount = 1,
+            backCount = 0,
+            lastCloseActionAtMillis = 1_000L,
+            unfocusedCloseStartedAtMillis = 0L,
+            nowMillis = 1_100L
+        )
+
+        assertEquals(ForceStopCloseSettingsAction.WaitCooldown, backCooldownAction)
+        assertEquals(ForceStopCloseSettingsAction.WaitCooldown, windowCloseCooldownAction)
+    }
+
+    @Test
+    fun closeSettingsPolicy_allowsNextBackAfterCooldownAndGivesUpAfterMaxBacks() {
+        val nextBackAction = ForceStopCloseSettingsPolicy.decide(
+            isSettingsVisible = true,
+            isSettingsFocused = true,
+            hasWindowCloseNode = false,
+            windowCloseCount = 0,
+            backCount = 1,
+            lastCloseActionAtMillis = 1_000L,
+            unfocusedCloseStartedAtMillis = 0L,
+            nowMillis = 1_000L + ForceStopCloseSettingsPolicy.CLOSE_ACTION_COOLDOWN_MS
+        )
+        val maxBackDuringCooldown = ForceStopCloseSettingsPolicy.decide(
+            isSettingsVisible = true,
+            isSettingsFocused = true,
+            hasWindowCloseNode = false,
+            windowCloseCount = 0,
+            backCount = ForceStopCloseSettingsPolicy.MAX_SETTINGS_BACKS,
+            lastCloseActionAtMillis = 1_000L,
+            unfocusedCloseStartedAtMillis = 0L,
+            nowMillis = 1_200L
+        )
+        val maxBackAfterCooldown = ForceStopCloseSettingsPolicy.decide(
+            isSettingsVisible = true,
+            isSettingsFocused = true,
+            hasWindowCloseNode = false,
+            windowCloseCount = 0,
+            backCount = ForceStopCloseSettingsPolicy.MAX_SETTINGS_BACKS,
+            lastCloseActionAtMillis = 1_000L,
+            unfocusedCloseStartedAtMillis = 0L,
+            nowMillis = 1_000L + ForceStopCloseSettingsPolicy.CLOSE_ACTION_COOLDOWN_MS
+        )
+
+        assertEquals(ForceStopCloseSettingsAction.PerformBack, nextBackAction)
+        assertEquals(ForceStopCloseSettingsAction.WaitCooldown, maxBackDuringCooldown)
+        assertEquals(ForceStopCloseSettingsAction.GiveUpAsSuccess, maxBackAfterCooldown)
+    }
+
+    @Test
+    fun closeSettingsPolicy_waitsUnfocusedDurationBeforeGivingUpAsSuccess() {
+        val initialUnfocused = ForceStopCloseSettingsPolicy.decide(
+            isSettingsVisible = true,
+            isSettingsFocused = false,
+            hasWindowCloseNode = false,
+            windowCloseCount = 0,
+            backCount = 0,
+            lastCloseActionAtMillis = 0L,
+            unfocusedCloseStartedAtMillis = 0L,
+            nowMillis = 2_000L
+        )
+        val stillWaiting = ForceStopCloseSettingsPolicy.decide(
+            isSettingsVisible = true,
+            isSettingsFocused = false,
+            hasWindowCloseNode = false,
+            windowCloseCount = 0,
+            backCount = 0,
+            lastCloseActionAtMillis = 0L,
+            unfocusedCloseStartedAtMillis = 2_000L,
+            nowMillis = 2_000L + ForceStopCloseSettingsPolicy.UNFOCUSED_CLOSE_WAIT_MS - 1L
+        )
+        val giveUp = ForceStopCloseSettingsPolicy.decide(
+            isSettingsVisible = true,
+            isSettingsFocused = false,
+            hasWindowCloseNode = false,
+            windowCloseCount = 0,
+            backCount = 0,
+            lastCloseActionAtMillis = 0L,
+            unfocusedCloseStartedAtMillis = 2_000L,
+            nowMillis = 2_000L + ForceStopCloseSettingsPolicy.UNFOCUSED_CLOSE_WAIT_MS
+        )
+
+        assertEquals(ForceStopCloseSettingsAction.WaitUnfocused, initialUnfocused)
+        assertEquals(ForceStopCloseSettingsAction.WaitUnfocused, stillWaiting)
+        assertEquals(ForceStopCloseSettingsAction.GiveUpAsSuccess, giveUp)
+    }
+
+    @Test
+    fun closeSettingsPolicy_remainingCooldownMillis_returnsRemainingOrZero() {
+        assertEquals(0L, ForceStopCloseSettingsPolicy.remainingCooldownMillis(0L, 500L))
+        assertEquals(
+            250L,
+            ForceStopCloseSettingsPolicy.remainingCooldownMillis(
+                lastCloseActionAtMillis = 1_000L,
+                nowMillis = 1_000L + ForceStopCloseSettingsPolicy.CLOSE_ACTION_COOLDOWN_MS - 250L
+            )
+        )
+        assertEquals(
+            0L,
+            ForceStopCloseSettingsPolicy.remainingCooldownMillis(
+                lastCloseActionAtMillis = 1_000L,
+                nowMillis = 1_000L + ForceStopCloseSettingsPolicy.CLOSE_ACTION_COOLDOWN_MS
+            )
+        )
     }
 }

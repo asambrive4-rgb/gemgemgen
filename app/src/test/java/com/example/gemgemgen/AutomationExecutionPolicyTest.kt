@@ -465,9 +465,9 @@ class AutomationExecutionPolicyTest {
     @Test
     fun switchAndStartAutomationUnavailableReason_validatesSenderNormalReceiverAndConstraints() {
         val pairedStatus = RemoteAutomationStatus(
-            isPaired = true,
-            peerDeviceName = "S25 FE",
-            connectionState = RemoteConnectionState.CONNECTED
+            mode = AutomationMode.SENDER,
+            discoveredDeviceName = "S25 FE",
+            isPaired = true
         )
 
         // 송신 모드 정상 조건

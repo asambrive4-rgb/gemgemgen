@@ -169,7 +169,6 @@ internal class GeminiAccessibilityNodeFinder(
         // Compose 드로어 가상 노드는 findAccessibilityNodeInfosByText(searchRoot, ...)로 누락될 수 있어
         // 역방향 지연 순회로 하단 끝의 '채팅' FAB부터 직접 탐색합니다.
         val containerBounds = searchRoot.nodeBounds()
-        val labelSet = SIDEBAR_NEW_CHAT_FAB_LABELS.map { it.trim().lowercase() }.toSet()
 
         val candidateToClickable = LinkedHashMap<GeminiSidebarNewChatFabCandidate, AccessibilityNodeInfo>()
         val candidates = mutableListOf<GeminiSidebarNewChatFabCandidate>()
@@ -177,7 +176,9 @@ internal class GeminiAccessibilityNodeFinder(
         for (node in traverseTargetPackage(searchRoot, reverse = true)) {
             val text = node.text?.toString()?.trim().orEmpty()
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
-            if (text.lowercase() !in labelSet && desc.lowercase() !in labelSet) continue
+            if (text.lowercase() !in SIDEBAR_NEW_CHAT_FAB_LABEL_SET &&
+                desc.lowercase() !in SIDEBAR_NEW_CHAT_FAB_LABEL_SET
+            ) continue
 
             val clickable = AccessibilityNodeTraversal.findClickableNodeOrParent(node, MAX_FAB_ANCESTOR_DEPTH)
             val candidate = GeminiSidebarNewChatFabCandidate(
@@ -302,6 +303,7 @@ internal class GeminiAccessibilityNodeFinder(
         val SEND_VIEW_IDS = GeminiNodeDescriptors.Send.DEFAULT_SEND_VIEW_IDS
         val COMPOSE_SEND_CONTAINER_IDS = GeminiNodeDescriptors.Send.DEFAULT_COMPOSE_SEND_CONTAINER_IDS
         val SIDEBAR_NEW_CHAT_FAB_LABELS = listOf("채팅", "Chat")
+        private val SIDEBAR_NEW_CHAT_FAB_LABEL_SET = SIDEBAR_NEW_CHAT_FAB_LABELS.map { it.trim().lowercase() }.toSet()
         val SEND_LOOKUP_PRIORITY = listOf(
             GeminiSendLookupPriority.COMPOSE_INNER_CLICKABLE,
             GeminiSendLookupPriority.LEGACY_VIEW_ID,

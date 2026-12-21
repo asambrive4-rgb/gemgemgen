@@ -1,8 +1,16 @@
-// 역할: Gemini 앱 접근성 트리에서 프로필 버튼, OneGoogle Bento 계정 메뉴·헤더·행·스크롤 영역 및 구형 사이드바 폴백 노드(추후 삭제 용이하게 격리)를 탐색합니다.
+// 역할: Gemini 앱 접근성 트리에서 단일 패스 포그라운드 프로브, 프로필 버튼, OneGoogle Bento 계정 메뉴·헤더·행·스크롤 영역 및 구형 사이드바 폴백 노드(추후 삭제 용이하게 격리)를 탐색합니다.
 package com.example.gemgemgen.automation.android
 
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.gemgemgen.automation.domain.GeminiAccountNodeCandidate
+import com.example.gemgemgen.core.AppDefaults
+
+internal data class GeminiForegroundProbe(
+    val isUiReady: Boolean,
+    val isGeminiForeground: Boolean,
+    val isTrampolinePackage: Boolean,
+    val nodeCount: Int
+)
 
 internal class GeminiAccountSwitchNodeFinder(
     private val labels: GeminiAccountSwitchNodeLabels,
@@ -10,6 +18,8 @@ internal class GeminiAccountSwitchNodeFinder(
     private val allRootsProvider: () -> List<AccessibilityNodeInfo>,
     private val currentPackageProvider: () -> String?
 ) {
+    fun currentPackageName(): String? = currentPackageProvider()
+
     fun isGeminiForeground(): Boolean {
         val pkg = currentPackageProvider() ?: return false
         return labels.geminiPackageNames.any { it.equals(pkg, ignoreCase = true) }
@@ -20,6 +30,66 @@ internal class GeminiAccountSwitchNodeFinder(
             val pkg = node.packageName?.toString()
             pkg != null && labels.geminiPackageNames.any { it.equals(pkg, ignoreCase = true) }
         }
+    }
+
+    /**
+     * 반투명 런처(BardEntryPointActivity)만 뜬 콜드 스타트 초기를 건너뛰고,
+     * 실제 조작 가능한 Gemini UI 요소가 접근성 트리에 올라왔는지 확인합니다.
+     */
+    fun isGeminiUiReady(nodes: Sequence<AccessibilityNodeInfo>): Boolean {
+        return nodes.any(::isGeminiUiReadyNode)
+    }
+
+    /**
+     * 현재 패키지명 조회와 트리 순회를 단 1회로 합쳐 UI 준비 여부·포그라운드 여부·노드 수를 산출합니다.
+     * UI 준비 노드를 발견하는 즉시 조기 종료(Early-Exit)합니다.
+     */
+    fun probeForegroundState(): GeminiForegroundProbe {
+        val currentPkg = currentPackageProvider()
+        val isForegroundPkg = isGeminiPackage(currentPkg)
+        val isTrampolinePackage = currentPkg.equals(AppDefaults.GEMINI_PACKAGE_NAME, ignoreCase = true)
+        var hasGeminiNode = false
+        var nodeCount = 0
+
+        for (node in allNodes()) {
+            nodeCount += 1
+            if (!hasGeminiNode && isGeminiPackage(node.packageName)) {
+                hasGeminiNode = true
+            }
+            if (isGeminiUiReadyNode(node)) {
+                return GeminiForegroundProbe(
+                    isUiReady = true,
+                    isGeminiForeground = true,
+                    isTrampolinePackage = isTrampolinePackage,
+                    nodeCount = nodeCount
+                )
+            }
+        }
+        return GeminiForegroundProbe(
+            isUiReady = false,
+            isGeminiForeground = isForegroundPkg || hasGeminiNode,
+            isTrampolinePackage = isTrampolinePackage,
+            nodeCount = nodeCount
+        )
+    }
+
+    private fun isGeminiUiReadyNode(node: AccessibilityNodeInfo): Boolean {
+        val viewId = node.viewIdResourceName?.trim().orEmpty()
+        if (viewId.isNotEmpty() && (
+                labels.toolbarViewIds.contains(viewId) ||
+                    labels.sidebarDrawerContainerIds.contains(viewId) ||
+                    labels.bentoMenuContainerIds.contains(viewId) ||
+                    labels.accountHeaderContainerIds.contains(viewId) ||
+                    GeminiNodeDescriptors.Input.DEFAULT_INPUT_VIEW_IDS.contains(viewId)
+                )
+        ) {
+            return true
+        }
+        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        return desc.isNotEmpty() && (
+            labels.openSidebarCandidates.any { desc.equals(it, ignoreCase = true) } ||
+                labels.closeSidebarCandidates.any { desc.equals(it, ignoreCase = true) }
+            )
     }
 
     fun allNodes(): Sequence<AccessibilityNodeInfo> {
@@ -221,6 +291,24 @@ internal class GeminiAccountSwitchNodeFinder(
         }
     }
 
+    /**
+     * 계정 목록을 펼칠 때 실제 클릭 가능한 헤더 텍스트 컨테이너(og_compact_header_text_container)를
+     * 1순위로, 기존 헤더 컨테이너를 2순위로 반환합니다.
+     */
+    fun findExpandableHeaderClickNode(nodes: Sequence<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        var headerContainerFallback: AccessibilityNodeInfo? = null
+        for (node in nodes) {
+            val viewId = node.viewIdResourceName ?: continue
+            if (labels.compactHeaderTextContainerIds.contains(viewId)) {
+                return node
+            }
+            if (headerContainerFallback == null && labels.accountHeaderContainerIds.contains(viewId)) {
+                headerContainerFallback = node
+            }
+        }
+        return headerContainerFallback
+    }
+
     fun findExpandHeaderTapPoint(
         nodes: Sequence<AccessibilityNodeInfo>,
         headerContainer: AccessibilityNodeInfo?
@@ -322,9 +410,18 @@ internal class GeminiAccountSwitchNodeFinder(
         return fallbackClose
     }
 
-    fun isRowSufficientlyVisible(rowNode: AccessibilityNodeInfo): Boolean {
+    fun isRowSufficientlyVisible(
+        rowNode: AccessibilityNodeInfo,
+        scrollContainerBounds: NodeBounds? = null
+    ): Boolean {
         val bounds = rowNode.nodeBounds() ?: return true
-        return (bounds.bottom - bounds.top) >= MIN_VISIBLE_ROW_HEIGHT_PX
+        if ((bounds.bottom - bounds.top) < MIN_VISIBLE_ROW_HEIGHT_PX) {
+            return false
+        }
+        if (scrollContainerBounds != null) {
+            return GeminiAccountRowVisibilityPolicy.isRowCenterWithinSafeViewport(bounds, scrollContainerBounds)
+        }
+        return true
     }
 
     // region [LEGACY FALLBACK: 구형 Gemini UI 사이드바 열기·하단 프로필 카드·툴바 폴백 탐색 — 추후 구형 UI 제거 시 이 region 통째로 삭제 가능]
@@ -614,7 +711,7 @@ internal class GeminiAccountSwitchNodeFinder(
         return false
     }
 
-    private fun isGeminiPackage(packageName: CharSequence?): Boolean {
+    fun isGeminiPackage(packageName: CharSequence?): Boolean {
         val pkg = packageName?.toString() ?: return false
         return labels.geminiPackageNames.any { it.equals(pkg, ignoreCase = true) }
     }
@@ -624,5 +721,29 @@ internal class GeminiAccountSwitchNodeFinder(
         const val MAX_CHAT_MODE_TOGGLE_ANCESTOR_DEPTH = 6
         const val MIN_PROFILE_BUTTON_WIDTH_PX = 40
         const val MIN_VISIBLE_ROW_HEIGHT_PX = 24
+    }
+}
+
+internal object GeminiAccountRowVisibilityPolicy {
+    private const val SAFE_TOP_MARGIN_PX = 24
+    private const val SAFE_BOTTOM_NAV_MARGIN_PX = 140
+
+    /**
+     * 하단 네비게이션 바 영역에 걸친 계정 행을 탭해 홈 화면으로 이탈하지 않도록,
+     * 스크롤 컨테이너 내부의 안전한 가시 범위 안에 중심이 들어온 행만 허용합니다.
+     */
+    fun isRowCenterWithinSafeViewport(
+        rowBounds: NodeBounds,
+        scrollContainerBounds: NodeBounds
+    ): Boolean {
+        val safeTop = scrollContainerBounds.top + SAFE_TOP_MARGIN_PX
+        val safeBottom = scrollContainerBounds.bottom - SAFE_BOTTOM_NAV_MARGIN_PX
+        if (safeBottom <= safeTop) return true
+        return rowBounds.centerY in safeTop..safeBottom
+    }
+
+    /** 이메일이 명시된 경우 오선택을 막기 위해 부분 일치 폴백을 차단합니다. */
+    fun shouldAllowPartialFallback(targetEmail: String): Boolean {
+        return targetEmail.isBlank()
     }
 }

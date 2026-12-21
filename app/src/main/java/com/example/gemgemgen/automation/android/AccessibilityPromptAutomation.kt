@@ -1,4 +1,4 @@
-// 역할: 코루틴 실행 제어, 상위 노드 클릭 위임 및 텍스트 주입·전송 검증을 공통화하여 프롬프트를 안전하게 전송/붙여넣기하는 베이스 자동화 클래스
+// 역할: 코루틴 실행 제어, 초기 앱 이탈 재실행 복구, 상위 노드 클릭 위임 및 텍스트 주입·전송 검증을 공통화하여 프롬프트를 안전하게 전송/붙여넣기하는 베이스 자동화 클래스
 package com.example.gemgemgen.automation.android
 
 import android.os.Bundle
@@ -20,6 +20,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
+internal object PromptInitialRelaunchPolicy {
+    const val RELAUNCH_COOLDOWN_MS = 1_800L
+    const val MAX_RELAUNCH_ATTEMPTS = 2
+
+    fun shouldRelaunch(
+        isTargetForeground: Boolean,
+        relaunchCount: Int,
+        elapsedSinceLastLaunchMs: Long
+    ): Boolean = !isTargetForeground &&
+        relaunchCount < MAX_RELAUNCH_ATTEMPTS &&
+        elapsedSinceLastLaunchMs >= RELAUNCH_COOLDOWN_MS
+}
+
 internal abstract class AccessibilityPromptAutomation(
     protected val coroutineScope: CoroutineScope,
     protected val dispatcher: CoroutineDispatcher = Dispatchers.Default,
@@ -27,7 +40,9 @@ internal abstract class AccessibilityPromptAutomation(
     private val targetAppName: String,
     protected val copyToClipboard: ((String) -> Unit)? = null,
     protected val waitForRetry: suspend (Long) -> Unit = { delay(it) },
-    private val onActiveStateChanged: ((Boolean) -> Unit)? = null
+    private val onActiveStateChanged: ((Boolean) -> Unit)? = null,
+    private val isTargetAppForeground: (() -> Boolean)? = null,
+    private val relaunchTargetApp: (() -> Boolean)? = null
 ) : PromptAutomationGateway {
     private var activeJob: Job? = null
 
@@ -199,9 +214,12 @@ internal abstract class AccessibilityPromptAutomation(
         actionName: String,
         failureMessage: String,
         notifyState: suspend (AutomationRunState) -> Unit,
+        allowTargetRelaunch: Boolean = false,
         action: suspend (attempt: Int) -> T?
     ): T? {
         val startedAtMillis = SystemClock.uptimeMillis()
+        var lastRelaunchAtMillis = startedAtMillis
+        var relaunchCount = 0
         var attempt = 1
         var lastNotifiedMillis = 0L
 
@@ -217,7 +235,25 @@ internal abstract class AccessibilityPromptAutomation(
                 return result
             }
 
-            val elapsedMillis = SystemClock.uptimeMillis() - startedAtMillis
+            val afterActionMillis = SystemClock.uptimeMillis()
+            if (allowTargetRelaunch &&
+                relaunchTargetApp != null &&
+                isTargetAppForeground != null &&
+                PromptInitialRelaunchPolicy.shouldRelaunch(
+                    isTargetForeground = isTargetAppForeground.invoke(),
+                    relaunchCount = relaunchCount,
+                    elapsedSinceLastLaunchMs = afterActionMillis - lastRelaunchAtMillis
+                )
+            ) {
+                relaunchTargetApp.invoke()
+                relaunchCount += 1
+                lastRelaunchAtMillis = afterActionMillis
+                delay(POST_RELAUNCH_SETTLE_MS)
+                attempt++
+                continue
+            }
+
+            val elapsedMillis = afterActionMillis - startedAtMillis
             val retryWaitMillis = AutomationRetryWaitPolicy.nextDelayMillis(elapsedMillis)
 
             if (retryWaitMillis == null) {
@@ -236,7 +272,9 @@ internal abstract class AccessibilityPromptAutomation(
         newChatMode: NewChatMode,
         notifyState: suspend (AutomationRunState) -> Unit
     ): Boolean {
-        delay(LAUNCH_SETTLE_WAIT_MS)
+        if (newChatMode == NewChatMode.Initial) {
+            delay(LAUNCH_SETTLE_WAIT_MS)
+        }
         val newChatSuccess = openNewChat(newChatMode, notifyState)
         if (!newChatSuccess) return false
 
@@ -373,6 +411,7 @@ internal abstract class AccessibilityPromptAutomation(
         const val MIN_RECOVER_ATTEMPTS = 3
         const val MAX_CLICKABLE_PARENT_DEPTH = 8
         const val LAUNCH_SETTLE_WAIT_MS = 240L
+        const val POST_RELAUNCH_SETTLE_MS = 250L
         const val STATE_NOTIFY_THROTTLE_MS = 1200L
         const val INPUT_CLICK_SETTLE_MS = 130L
         const val INPUT_FOCUS_WAIT_MAX_MS = 1000L

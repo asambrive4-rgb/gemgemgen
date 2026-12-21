@@ -1,11 +1,14 @@
-// 역할: Gemini 구글 계정 전환 접근성 노드 라벨, 신규 UI 1순위·구형 UI 2순위 시나리오별 진입 플래너, 사이드바 하단 고정 프로필 탐색 규칙, Zero State 상단 툴바 프로필 좌표 계산 및 계정 식별자 매칭 규칙을 검증합니다.
+// 역할: Gemini 구글 계정 전환 접근성 노드 라벨, 포그라운드 진입·콜드스타트 재실행 정책, 신규 UI 1순위·구형 UI 2순위 시나리오별 진입 플래너, 사이드바 하단 고정 프로필 탐색 규칙, Zero State 상단 툴바 프로필 좌표 계산 및 계정 식별자 매칭 규칙을 검증합니다.
 package com.example.gemgemgen
 
+import com.example.gemgemgen.automation.android.GeminiAccountRowVisibilityPolicy
 import com.example.gemgemgen.automation.android.GeminiAccountSwitchEntryAction
 import com.example.gemgemgen.automation.android.GeminiAccountSwitchEntryPlanner
 import com.example.gemgemgen.automation.android.GeminiAccountSwitchEntryState
 import com.example.gemgemgen.automation.android.GeminiAccountSwitchNodeLabels
 import com.example.gemgemgen.automation.android.GeminiAccountSwitchScreenSnapshot
+import com.example.gemgemgen.automation.android.GeminiForegroundWaitAction
+import com.example.gemgemgen.automation.android.GeminiForegroundWaitPolicy
 import com.example.gemgemgen.automation.android.GeminiSidebarProfileCandidate
 import com.example.gemgemgen.automation.android.GeminiSidebarProfileMatcher
 import com.example.gemgemgen.automation.android.GeminiToolbarProfileTapCalculator
@@ -663,5 +666,154 @@ class GeminiAccountSwitchAutomationTest {
         assertNotNull(tapPoint)
         assertEquals(795.0f, tapPoint!!.first, 0.01f)
         assertEquals(110.0f, tapPoint.second, 0.01f)
+    }
+
+    @Test
+    fun accountRowVisibilityPolicy_excludesBottomNavOverlapAndAllowsCenteredRow() {
+        val scrollBounds = NodeBounds(left = 0, top = 224, right = 1080, bottom = 2340)
+        val bottomNavOverlapRow = NodeBounds(left = 42, top = 2180, right = 1038, bottom = 2327)
+        val centeredRow = NodeBounds(left = 42, top = 1100, right = 1038, bottom = 1247)
+
+        assertFalse(GeminiAccountRowVisibilityPolicy.isRowCenterWithinSafeViewport(bottomNavOverlapRow, scrollBounds))
+        assertTrue(GeminiAccountRowVisibilityPolicy.isRowCenterWithinSafeViewport(centeredRow, scrollBounds))
+    }
+
+    @Test
+    fun accountRowVisibilityPolicy_disallowsPartialFallbackWhenEmailSpecified() {
+        assertFalse(GeminiAccountRowVisibilityPolicy.shouldAllowPartialFallback("asambrive25@gmail.com"))
+        assertTrue(GeminiAccountRowVisibilityPolicy.shouldAllowPartialFallback(""))
+        assertTrue(GeminiAccountRowVisibilityPolicy.shouldAllowPartialFallback("   "))
+    }
+
+    @Test
+    fun foregroundWaitPolicy_returnsReadyImmediatelyWhenUiReady() {
+        val action = GeminiForegroundWaitPolicy.decide(
+            elapsedMs = 20_000L,
+            sinceLastLaunchMs = 20_000L,
+            relaunchCount = GeminiForegroundWaitPolicy.MAX_GEMINI_RELAUNCH_ATTEMPTS,
+            isUiReady = true,
+            isGeminiForeground = false,
+            isTrampolinePackage = true,
+            foregroundElapsedMs = 0L,
+            nodeCount = 0
+        )
+        assertEquals(GeminiForegroundWaitAction.Ready, action)
+    }
+
+    @Test
+    fun foregroundWaitPolicy_relaunchesAfterCooldownUpToMaxThenTimesOut() {
+        val relaunchAction = GeminiForegroundWaitPolicy.decide(
+            elapsedMs = GeminiForegroundWaitPolicy.GEMINI_RELAUNCH_COOLDOWN_MS,
+            sinceLastLaunchMs = GeminiForegroundWaitPolicy.GEMINI_RELAUNCH_COOLDOWN_MS,
+            relaunchCount = 0,
+            isUiReady = false,
+            isGeminiForeground = false,
+            isTrampolinePackage = false,
+            foregroundElapsedMs = 0L,
+            nodeCount = 10
+        )
+        val waitWhenMaxRelaunched = GeminiForegroundWaitPolicy.decide(
+            elapsedMs = GeminiForegroundWaitPolicy.FOREGROUND_WAIT_TIMEOUT_MS - 400L,
+            sinceLastLaunchMs = 5_000L,
+            relaunchCount = GeminiForegroundWaitPolicy.MAX_GEMINI_RELAUNCH_ATTEMPTS,
+            isUiReady = false,
+            isGeminiForeground = false,
+            isTrampolinePackage = false,
+            foregroundElapsedMs = 0L,
+            nodeCount = 10
+        )
+        val timeoutAction = GeminiForegroundWaitPolicy.decide(
+            elapsedMs = GeminiForegroundWaitPolicy.FOREGROUND_WAIT_TIMEOUT_MS,
+            sinceLastLaunchMs = 5_000L,
+            relaunchCount = GeminiForegroundWaitPolicy.MAX_GEMINI_RELAUNCH_ATTEMPTS,
+            isUiReady = false,
+            isGeminiForeground = false,
+            isTrampolinePackage = false,
+            foregroundElapsedMs = 0L,
+            nodeCount = 10
+        )
+
+        assertEquals(GeminiForegroundWaitAction.Relaunch, relaunchAction)
+        assertEquals(GeminiForegroundWaitAction.Wait(400L), waitWhenMaxRelaunched)
+        assertEquals(GeminiForegroundWaitAction.Timeout, timeoutAction)
+    }
+
+    @Test
+    fun foregroundWaitPolicy_capsWaitDelayToRemainingRelaunchCooldown() {
+        val action = GeminiForegroundWaitPolicy.decide(
+            elapsedMs = 1_750L,
+            sinceLastLaunchMs = GeminiForegroundWaitPolicy.GEMINI_RELAUNCH_COOLDOWN_MS - 50L,
+            relaunchCount = 0,
+            isUiReady = false,
+            isGeminiForeground = false,
+            isTrampolinePackage = false,
+            foregroundElapsedMs = 0L,
+            nodeCount = 0
+        )
+        assertEquals(GeminiForegroundWaitAction.Wait(50L), action)
+    }
+
+    @Test
+    fun foregroundWaitPolicy_neverReturnsReadyFallbackOnTrampolinePackage() {
+        val action = GeminiForegroundWaitPolicy.decide(
+            elapsedMs = 10_000L,
+            sinceLastLaunchMs = 10_000L,
+            relaunchCount = 0,
+            isUiReady = false,
+            isGeminiForeground = true,
+            isTrampolinePackage = true,
+            foregroundElapsedMs = 10_000L,
+            nodeCount = 20
+        )
+        assertTrue(action is GeminiForegroundWaitAction.Wait)
+    }
+
+    @Test
+    fun foregroundWaitPolicy_usesLongerFallbackForSparseColdStartSplash() {
+        val sparseBeforeLimit = GeminiForegroundWaitPolicy.decide(
+            elapsedMs = GeminiForegroundWaitPolicy.COLD_START_READY_FALLBACK_MS - 1L,
+            sinceLastLaunchMs = GeminiForegroundWaitPolicy.COLD_START_READY_FALLBACK_MS - 1L,
+            relaunchCount = 0,
+            isUiReady = false,
+            isGeminiForeground = true,
+            isTrampolinePackage = false,
+            foregroundElapsedMs = GeminiForegroundWaitPolicy.COLD_START_READY_FALLBACK_MS - 1L,
+            nodeCount = GeminiForegroundWaitPolicy.MIN_CONTENT_NODE_COUNT
+        )
+        val sparseAtLimit = GeminiForegroundWaitPolicy.decide(
+            elapsedMs = GeminiForegroundWaitPolicy.COLD_START_READY_FALLBACK_MS,
+            sinceLastLaunchMs = GeminiForegroundWaitPolicy.COLD_START_READY_FALLBACK_MS,
+            relaunchCount = 0,
+            isUiReady = false,
+            isGeminiForeground = true,
+            isTrampolinePackage = false,
+            foregroundElapsedMs = GeminiForegroundWaitPolicy.COLD_START_READY_FALLBACK_MS,
+            nodeCount = GeminiForegroundWaitPolicy.MIN_CONTENT_NODE_COUNT
+        )
+        val populatedBeforeLimit = GeminiForegroundWaitPolicy.decide(
+            elapsedMs = GeminiForegroundWaitPolicy.FOREGROUND_READY_FALLBACK_MS - 1L,
+            sinceLastLaunchMs = GeminiForegroundWaitPolicy.FOREGROUND_READY_FALLBACK_MS - 1L,
+            relaunchCount = 0,
+            isUiReady = false,
+            isGeminiForeground = true,
+            isTrampolinePackage = false,
+            foregroundElapsedMs = GeminiForegroundWaitPolicy.FOREGROUND_READY_FALLBACK_MS - 1L,
+            nodeCount = GeminiForegroundWaitPolicy.MIN_CONTENT_NODE_COUNT + 1
+        )
+        val populatedAtLimit = GeminiForegroundWaitPolicy.decide(
+            elapsedMs = GeminiForegroundWaitPolicy.FOREGROUND_READY_FALLBACK_MS,
+            sinceLastLaunchMs = GeminiForegroundWaitPolicy.FOREGROUND_READY_FALLBACK_MS,
+            relaunchCount = 0,
+            isUiReady = false,
+            isGeminiForeground = true,
+            isTrampolinePackage = false,
+            foregroundElapsedMs = GeminiForegroundWaitPolicy.FOREGROUND_READY_FALLBACK_MS,
+            nodeCount = GeminiForegroundWaitPolicy.MIN_CONTENT_NODE_COUNT + 1
+        )
+
+        assertTrue(sparseBeforeLimit is GeminiForegroundWaitAction.Wait)
+        assertEquals(GeminiForegroundWaitAction.ReadyFallback, sparseAtLimit)
+        assertTrue(populatedBeforeLimit is GeminiForegroundWaitAction.Wait)
+        assertEquals(GeminiForegroundWaitAction.ReadyFallback, populatedAtLimit)
     }
 }

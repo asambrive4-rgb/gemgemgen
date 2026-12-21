@@ -1,6 +1,7 @@
 // 역할: 사이드바 열림/닫힘 상태, 신규 Hydrogen UI(우하단 '채팅' FAB·상단 '새 채팅') 1순위 및 구형 UI Fallback 경로에 따라 Gemini 앱 새 대화 전환 및 프롬프트 자동 전송을 수행합니다.
 package com.example.gemgemgen.automation.android
 
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.usecase.NewChatMode
@@ -17,7 +18,9 @@ internal class GeminiPromptAutomation(
     copyToClipboard: ((String) -> Unit)? = null,
     private val isSidebarOpenModeEnabled: suspend () -> Boolean = { false },
     waitForRetry: suspend (Long) -> Unit = { delay(it) },
-    onActiveStateChanged: ((Boolean) -> Unit)? = null
+    onActiveStateChanged: ((Boolean) -> Unit)? = null,
+    isTargetAppForeground: (() -> Boolean)? = null,
+    relaunchTargetApp: (() -> Boolean)? = null
 ) : AccessibilityPromptAutomation(
     coroutineScope = coroutineScope,
     dispatcher = dispatcher,
@@ -25,7 +28,9 @@ internal class GeminiPromptAutomation(
     targetAppName = "Gemini",
     copyToClipboard = copyToClipboard,
     waitForRetry = waitForRetry,
-    onActiveStateChanged = onActiveStateChanged
+    onActiveStateChanged = onActiveStateChanged,
+    isTargetAppForeground = isTargetAppForeground,
+    relaunchTargetApp = relaunchTargetApp
 ) {
     private val nodeFinder = GeminiAccessibilityNodeFinder(
         rootProvider = rootProvider,
@@ -46,7 +51,8 @@ internal class GeminiPromptAutomation(
             // 열려 있는 사이드바 내 신규 UI '채팅' FAB(1순위) 또는 구형 UI '새 채팅'(2순위)을 바로 클릭합니다.
             return clickSidebarNewChat(
                 notifyState = notifyState,
-                assumeSidebarOpen = true
+                assumeSidebarOpen = true,
+                allowTargetRelaunch = newChatMode == NewChatMode.Initial
             )
         }
 
@@ -120,7 +126,8 @@ internal class GeminiPromptAutomation(
         val opened = retryUntilFound(
             actionName = "사이드바 여는 중",
             failureMessage = "Gemini 사이드바 열기 못 찾음",
-            notifyState = notifyState
+            notifyState = notifyState,
+            allowTargetRelaunch = true
         ) {
             if (nodeFinder.isSidebarOpen()) {
                 return@retryUntilFound true
@@ -207,12 +214,14 @@ internal class GeminiPromptAutomation(
 
     private suspend fun clickSidebarNewChat(
         notifyState: suspend (AutomationRunState) -> Unit,
-        assumeSidebarOpen: Boolean = false
+        assumeSidebarOpen: Boolean = false,
+        allowTargetRelaunch: Boolean = false
     ): Boolean {
         return retryUntilFound(
             actionName = "사이드바 새 채팅 찾는 중",
             failureMessage = "Gemini 사이드바 새 채팅 못 찾음",
-            notifyState = notifyState
+            notifyState = notifyState,
+            allowTargetRelaunch = allowTargetRelaunch
         ) {
             val node = nodeFinder.findSidebarNewChatNode(assumeSidebarOpen = assumeSidebarOpen)
             if (node != null && clickNodeOrParent(node)) {
@@ -231,10 +240,11 @@ internal class GeminiPromptAutomation(
     }
 
     private suspend fun awaitSidebarClosed() {
-        var waitedMs = 0L
-        while (nodeFinder.isSidebarOpen() && waitedMs < SIDEBAR_CLOSE_WAIT_MAX_MS) {
-            waitForRetry(SIDEBAR_CLOSE_POLL_MS)
-            waitedMs += SIDEBAR_CLOSE_POLL_MS
+        val deadline = SystemClock.uptimeMillis() + SIDEBAR_CLOSE_WAIT_MAX_MS
+        while (nodeFinder.isSidebarOpen()) {
+            val remaining = deadline - SystemClock.uptimeMillis()
+            if (remaining <= 0L) break
+            waitForRetry(minOf(SIDEBAR_CLOSE_POLL_MS, remaining))
         }
     }
 

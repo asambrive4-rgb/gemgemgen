@@ -29,19 +29,12 @@ class AndroidGeminiAccountSwitcher(
     }
 
     private fun launchGeminiApp(activityStarterContext: Context): Boolean {
-        val packageManager = context.packageManager
-        val launchIntent = packageManager.getLaunchIntentForPackage(AppDefaults.GEMINI_PACKAGE_NAME)
-            ?: packageManager.getLaunchIntentForPackage(AppDefaults.GOOGLE_QUICK_SEARCH_BOX_PACKAGE_NAME)
-            ?: return false
-
-        return try {
-            activityStarterContext.startActivity(
-                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-            true
-        } catch (_: Exception) {
-            false
-        }
+        return launchTargetAppPackage(
+            context = context,
+            packageName = AppDefaults.GEMINI_PACKAGE_NAME,
+            fallbackPackageName = AppDefaults.GOOGLE_QUICK_SEARCH_BOX_PACKAGE_NAME,
+            activityStarterContext = activityStarterContext
+        )
     }
 
     private fun launchGemGemGenApp(activityStarterContext: Context): Boolean {

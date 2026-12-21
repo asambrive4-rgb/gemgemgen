@@ -145,9 +145,10 @@ class DataStoreModernizationTest {
             produceFile = { file }
         )
         val repo1 = com.example.gemgemgen.automation.android.DataStoreLastRunSnapshotRepository(dataStore, testScope)
-        val snapshot = com.example.gemgemgen.automation.domain.LastRunSnapshot(
+        val snapshot = com.example.gemgemgen.automation.usecase.LastRunSnapshot(
             promptTemplate = "snapshot prompt",
-            repeatCountText = "3"
+            repeatCountText = "3",
+            targetApp = com.example.gemgemgen.automation.domain.AutomationTargetApp.GEMINI
         )
 
         repo1.saveAsync(snapshot)

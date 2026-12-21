@@ -24,6 +24,7 @@ import com.example.gemgemgen.automation.usecase.MemoryCleanupResult
 import com.example.gemgemgen.automation.usecase.NewChatMode
 import com.example.gemgemgen.automation.usecase.PromptAutomationGateway
 import com.example.gemgemgen.automation.usecase.SwitchGeminiAccountResult
+import com.example.gemgemgen.core.AppDefaults
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -61,14 +62,28 @@ class GeminiAccessibilityService : AccessibilityService() {
     private var closeTaskDescription: String = GEMINI_CLOSE_DESCRIPTION
     private val settingsStore by lazy { AutomationSettingsStore(applicationContext) }
 
-    private fun findTargetAppRoot(targetPackages: Set<String>): AccessibilityNodeInfo? {
+    private fun freshActiveRoot(): AccessibilityNodeInfo? {
+        runCatching { clearCache() }
+        return runCatching { rootInActiveWindow }.getOrNull()
+    }
+
+    private fun freshAllRoots(): List<AccessibilityNodeInfo> {
         runCatching { clearCache() }
         val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
-        if (activeRoot != null && activeRoot.packageName?.toString() in targetPackages) {
-            return activeRoot
-        }
         val winRoots = runCatching { windows.mapNotNull { it.root } }.getOrNull().orEmpty()
-        return winRoots.firstOrNull { it.packageName?.toString() in targetPackages } ?: activeRoot
+        return (listOfNotNull(activeRoot) + winRoots).distinct()
+    }
+
+    private fun isAnyAutomationJobActive(): Boolean {
+        return memoryCleanupJob?.isActive == true ||
+            accountSwitchJob?.isActive == true ||
+            closeAppJob?.isActive == true ||
+            ProcessAutomationHolder.current()?.runState?.value is AutomationRunState.Running
+    }
+
+    private fun findTargetAppRoot(targetPackages: Set<String>): AccessibilityNodeInfo? {
+        val roots = freshAllRoots()
+        return roots.firstOrNull { it.packageName?.toString() in targetPackages } ?: roots.firstOrNull()
     }
 
     private val geminiAutomation by lazy {
@@ -81,20 +96,33 @@ class GeminiAccessibilityService : AccessibilityService() {
             onActiveStateChanged = { active ->
                 isPromptAutomationActive = active
                 syncWindowEventTracking()
+            },
+            isTargetAppForeground = {
+                freshAllRoots().any {
+                    it.packageName?.toString() in GeminiAccessibilityNodeFinder.GEMINI_ACCESSIBILITY_PACKAGES
+                }
+            },
+            relaunchTargetApp = {
+                launchTargetAppPackage(
+                    context = applicationContext,
+                    packageName = AppDefaults.GEMINI_PACKAGE_NAME,
+                    fallbackPackageName = AppDefaults.GOOGLE_QUICK_SEARCH_BOX_PACKAGE_NAME,
+                    activityStarterContext = this
+                )
             }
         )
     }
     private val chatGptAutomation by lazy {
         ChatGptPromptAutomation(
             coroutineScope = serviceScope,
-            rootProvider = { findTargetAppRoot(setOf(com.example.gemgemgen.core.AppDefaults.CHATGPT_PACKAGE_NAME)) },
+            rootProvider = { findTargetAppRoot(setOf(AppDefaults.CHATGPT_PACKAGE_NAME)) },
             copyToClipboard = ::copyTextToClipboard
         )
     }
     private val flowAutomation by lazy {
         FlowPromptAutomation(
             coroutineScope = serviceScope,
-            rootProvider = { findTargetAppRoot(setOf(com.example.gemgemgen.core.AppDefaults.FLOW_PACKAGE_NAME)) },
+            rootProvider = { findTargetAppRoot(setOf(AppDefaults.FLOW_PACKAGE_NAME)) },
             tapAtCoordinates = { x, y, onCompleted ->
                 tapCoordinates(x, y, onCompleted)
             }
@@ -204,12 +232,7 @@ class GeminiAccessibilityService : AccessibilityService() {
         launchDashboard: () -> Boolean
     ): MemoryCleanupResult {
         return withContext(Dispatchers.Main.immediate) {
-            if (
-                memoryCleanupJob?.isActive == true ||
-                accountSwitchJob?.isActive == true ||
-                closeAppJob?.isActive == true ||
-                ProcessAutomationHolder.current()?.runState?.value is AutomationRunState.Running
-            ) {
+            if (isAnyAutomationJobActive()) {
                 return@withContext MemoryCleanupResult.InProgress
             }
 
@@ -217,15 +240,9 @@ class GeminiAccessibilityService : AccessibilityService() {
             setWindowEventTracking(enabled = true)
             val deferred = serviceScope.async(Dispatchers.Main.immediate) {
                 GoogleAppForceStopAutomation(
-                    rootProvider = { rootInActiveWindow },
-                    allRootsProvider = {
-                        val winRoots = runCatching { windows.mapNotNull { it.root } }.getOrNull().orEmpty()
-                        val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
-                        (winRoots + listOfNotNull(activeRoot)).distinct()
-                    },
-                    currentPackageProvider = {
-                        rootInActiveWindow?.packageName?.toString()
-                    },
+                    rootProvider = ::freshActiveRoot,
+                    allRootsProvider = ::freshAllRoots,
+                    currentPackageProvider = { freshActiveRoot()?.packageName?.toString() },
                     performBack = { performGlobalAction(GLOBAL_ACTION_BACK) },
                     launchDetails = launchDashboard,
                     waitForNextCheck = ::awaitWindowChangeOrTimeout
@@ -261,12 +278,7 @@ class GeminiAccessibilityService : AccessibilityService() {
         launchHostApp: () -> Boolean
     ): SwitchGeminiAccountResult {
         return withContext(Dispatchers.Main.immediate) {
-            if (
-                accountSwitchJob?.isActive == true ||
-                memoryCleanupJob?.isActive == true ||
-                closeAppJob?.isActive == true ||
-                ProcessAutomationHolder.current()?.runState?.value is AutomationRunState.Running
-            ) {
+            if (isAnyAutomationJobActive()) {
                 return@withContext SwitchGeminiAccountResult.InProgress
             }
 
@@ -277,17 +289,14 @@ class GeminiAccessibilityService : AccessibilityService() {
                     labels = GeminiAccountSwitchNodeLabels(),
                     rootProvider = { findTargetAppRoot(GeminiAccessibilityNodeFinder.GEMINI_ACCESSIBILITY_PACKAGES) },
                     allRootsProvider = {
-                        runCatching { clearCache() }
-                        val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
-                        val winRoots = runCatching { windows.mapNotNull { it.root } }.getOrNull().orEmpty()
-                        val combined = (listOfNotNull(activeRoot) + winRoots).distinct()
+                        val combined = freshAllRoots()
                         val geminiRoots = combined.filter {
                             it.packageName?.toString() in GeminiAccessibilityNodeFinder.GEMINI_ACCESSIBILITY_PACKAGES
                         }
                         geminiRoots.ifEmpty { combined }
                     },
                     currentPackageProvider = {
-                        rootInActiveWindow?.packageName?.toString()
+                        runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
                     }
                 )
                 GeminiAccountSwitchAutomation(
@@ -526,11 +535,6 @@ class GeminiAccessibilityService : AccessibilityService() {
 
         return null
     }
-
-
-
-
-
 
     private fun copyTextToClipboard(text: String) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager

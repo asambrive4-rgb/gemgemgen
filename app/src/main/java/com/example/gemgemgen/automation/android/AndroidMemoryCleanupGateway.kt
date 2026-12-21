@@ -27,7 +27,7 @@ class AndroidMemoryCleanupGateway(
             }
 
             try {
-                context.startActivity(launchIntent)
+                service.startActivity(launchIntent)
                 true
             } catch (_: Exception) {
                 false

@@ -1,4 +1,4 @@
-// 역할: Gemini 구글 계정 전환에 필요한 접근성 노드 라벨, 화면 상태별 진입 전략 플래너, 최신 Zero State 툴바 프로필 좌표 계산기 및 구형 사이드바 프로필 매처(추후 삭제 용이하게 격리)를 제공합니다.
+// 역할: Gemini 구글 계정 전환에 필요한 접근성 노드 라벨, 포그라운드 진입·콜드스타트 재실행 정책, 화면 상태별 진입 전략 플래너, 최신 Zero State 툴바 프로필 좌표 계산기 및 구형 사이드바 프로필 매처(추후 삭제 용이하게 격리)를 제공합니다.
 package com.example.gemgemgen.automation.android
 
 import com.example.gemgemgen.core.AppDefaults
@@ -71,6 +71,66 @@ internal data class GeminiAccountSwitchNodeLabels(
     val accountPrimaryInfoIds: List<String> = GeminiNodeDescriptors.AccountSwitch.DEFAULT_ACCOUNT_PRIMARY_INFO_IDS,
     val accountSecondaryInfoIds: List<String> = GeminiNodeDescriptors.AccountSwitch.DEFAULT_ACCOUNT_SECONDARY_INFO_IDS
 )
+
+internal sealed interface GeminiForegroundWaitAction {
+    data object Ready : GeminiForegroundWaitAction
+    data object ReadyFallback : GeminiForegroundWaitAction
+    data object Relaunch : GeminiForegroundWaitAction
+    data class Wait(val delayMillis: Long) : GeminiForegroundWaitAction
+    data object Timeout : GeminiForegroundWaitAction
+}
+
+internal object GeminiForegroundWaitPolicy {
+    const val FOREGROUND_WAIT_TIMEOUT_MS = 15_000L
+    const val GEMINI_RELAUNCH_COOLDOWN_MS = 1_800L
+    const val MAX_GEMINI_RELAUNCH_ATTEMPTS = 3
+    const val FOREGROUND_READY_FALLBACK_MS = 2_500L
+    const val COLD_START_READY_FALLBACK_MS = 6_000L
+    const val MIN_CONTENT_NODE_COUNT = 4
+    private const val FAST_POLL_WINDOW_MS = 3_000L
+    private const val FAST_POLL_WAIT_MS = 200L
+    private const val SLOW_POLL_WAIT_MS = 500L
+
+    fun decide(
+        elapsedMs: Long,
+        sinceLastLaunchMs: Long,
+        relaunchCount: Int,
+        isUiReady: Boolean,
+        isGeminiForeground: Boolean,
+        isTrampolinePackage: Boolean,
+        foregroundElapsedMs: Long,
+        nodeCount: Int
+    ): GeminiForegroundWaitAction {
+        if (isUiReady) {
+            return GeminiForegroundWaitAction.Ready
+        }
+        if (isGeminiForeground && !isTrampolinePackage) {
+            val threshold = if (nodeCount > MIN_CONTENT_NODE_COUNT) {
+                FOREGROUND_READY_FALLBACK_MS
+            } else {
+                COLD_START_READY_FALLBACK_MS
+            }
+            if (foregroundElapsedMs >= threshold) {
+                return GeminiForegroundWaitAction.ReadyFallback
+            }
+        }
+        if (!isGeminiForeground &&
+            relaunchCount < MAX_GEMINI_RELAUNCH_ATTEMPTS &&
+            sinceLastLaunchMs >= GEMINI_RELAUNCH_COOLDOWN_MS
+        ) {
+            return GeminiForegroundWaitAction.Relaunch
+        }
+        if (elapsedMs >= FOREGROUND_WAIT_TIMEOUT_MS) {
+            return GeminiForegroundWaitAction.Timeout
+        }
+        val baseWait = if (elapsedMs < FAST_POLL_WINDOW_MS) FAST_POLL_WAIT_MS else SLOW_POLL_WAIT_MS
+        var waitMs = minOf(baseWait, (FOREGROUND_WAIT_TIMEOUT_MS - elapsedMs).coerceAtLeast(1L))
+        if (!isGeminiForeground && relaunchCount < MAX_GEMINI_RELAUNCH_ATTEMPTS) {
+            waitMs = minOf(waitMs, (GEMINI_RELAUNCH_COOLDOWN_MS - sinceLastLaunchMs).coerceAtLeast(1L))
+        }
+        return GeminiForegroundWaitAction.Wait(waitMs)
+    }
+}
 
 internal object GeminiToolbarProfileTapCalculator {
     fun calculateZeroStateProfileTapPoint(

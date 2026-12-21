@@ -34,17 +34,12 @@ class AndroidGeminiAppCloser(
     }
 
     private fun launchGemini(): Boolean {
-        val launchIntent = context.packageManager
-            .getLaunchIntentForPackage(AppDefaults.GEMINI_PACKAGE_NAME)
-            ?: return false
-
-        context.startActivity(
-            launchIntent
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        return launchTargetAppPackage(
+            context = context,
+            packageName = AppDefaults.GEMINI_PACKAGE_NAME,
+            fallbackPackageName = AppDefaults.GOOGLE_QUICK_SEARCH_BOX_PACKAGE_NAME,
+            extraFlags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         )
-        return true
     }
 }
 
