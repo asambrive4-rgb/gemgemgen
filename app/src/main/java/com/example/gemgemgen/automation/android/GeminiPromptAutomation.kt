@@ -264,7 +264,7 @@ internal class GeminiPromptAutomation(
 
     private companion object {
         const val INPUT_RESOURCE_ID = GeminiNodeDescriptors.Input.COLLAPSED_INPUT_HALF_SHEET
-        const val NEW_CHAT_SETTLE_MS = 300L
+        const val NEW_CHAT_SETTLE_MS = 180L
         const val SIDEBAR_CLOSE_WAIT_MAX_MS = 600L
         const val SIDEBAR_CLOSE_POLL_MS = 100L
     }

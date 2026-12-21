@@ -1,4 +1,4 @@
-// 역할: Gemini 앱 화면의 접근성 패키지 식별, 신규 Hydrogen UI 1순위·구형 UI Fallback 탐색 우선순위, 사이드바 하단 '채팅' FAB 오클릭 방지 규칙 및 초기 앱 이탈 재실행 정책을 검증합니다.
+// 역할: Gemini 앱 화면의 접근성 패키지 식별, 신규 Hydrogen UI 1순위·구형 UI Fallback 탐색 우선순위, 사이드바 하단 '채팅' FAB 오클릭 방지 규칙, 초기 앱 이탈 재실행 정책 및 전송 확인 대기 정책을 검증합니다.
 package com.example.gemgemgen
 
 import com.example.gemgemgen.automation.android.GeminiAccessibilityNodeFinder
@@ -9,6 +9,7 @@ import com.example.gemgemgen.automation.android.GeminiSidebarNewChatFabMatcher
 import com.example.gemgemgen.automation.android.GeminiSidebarNewChatPriority
 import com.example.gemgemgen.automation.android.NodeBounds
 import com.example.gemgemgen.automation.android.PromptInitialRelaunchPolicy
+import com.example.gemgemgen.automation.android.SendConfirmWaitPolicy
 import com.example.gemgemgen.core.AppDefaults
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -184,5 +185,15 @@ class GeminiAccessibilityNodeFinderTest {
                 elapsedSinceLastLaunchMs = PromptInitialRelaunchPolicy.RELAUNCH_COOLDOWN_MS + 1_000L
             )
         )
+    }
+
+    @Test
+    fun sendConfirmWaitPolicy_enforcesMinWaitAndCapsPollAtMaxWait() {
+        assertEquals(250L, SendConfirmWaitPolicy.MIN_WAIT_MS)
+        assertEquals(480L, SendConfirmWaitPolicy.MAX_WAIT_MS)
+        assertEquals(80L, SendConfirmWaitPolicy.POLL_INTERVAL_MS)
+        assertEquals(80L, SendConfirmWaitPolicy.nextPollWaitMillis(250L))
+        assertEquals(40L, SendConfirmWaitPolicy.nextPollWaitMillis(440L))
+        assertNull(SendConfirmWaitPolicy.nextPollWaitMillis(480L))
     }
 }

@@ -33,6 +33,17 @@ internal object PromptInitialRelaunchPolicy {
         elapsedSinceLastLaunchMs >= RELAUNCH_COOLDOWN_MS
 }
 
+internal object SendConfirmWaitPolicy {
+    const val MIN_WAIT_MS = 250L
+    const val MAX_WAIT_MS = 480L
+    const val POLL_INTERVAL_MS = 80L
+
+    fun nextPollWaitMillis(elapsedMs: Long): Long? {
+        if (elapsedMs >= MAX_WAIT_MS) return null
+        return minOf(POLL_INTERVAL_MS, (MAX_WAIT_MS - elapsedMs).coerceAtLeast(1L))
+    }
+}
+
 internal abstract class AccessibilityPromptAutomation(
     protected val coroutineScope: CoroutineScope,
     protected val dispatcher: CoroutineDispatcher = Dispatchers.Default,
@@ -166,6 +177,25 @@ internal abstract class AccessibilityPromptAutomation(
         inputNode: AccessibilityNodeInfo,
         prompt: String
     ): Boolean {
+        val arguments = Bundle().apply {
+            putCharSequence(
+                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                prompt
+            )
+        }
+        // 이미 편집 가능하고 포커스까지 잡혀 있으면 클릭·확장 대기·재탐색을 생략하고 바로 입력을 시도합니다.
+        if (inputNode.isEditable && inputNode.isFocused) {
+            val fastSetResult = inputNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+            if (fastSetResult && runCatching {
+                    inputNode.refresh()
+                    isNodeTextApplied(inputNode, prompt)
+                }.getOrDefault(false)
+            ) {
+                invalidateInputCache()
+                return true
+            }
+        }
+
         clickNodeOrParent(inputNode)
         delay(INPUT_CLICK_SETTLE_MS)
 
@@ -176,12 +206,6 @@ internal abstract class AccessibilityPromptAutomation(
         targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         awaitInputFocus(targetNode)
 
-        val arguments = Bundle().apply {
-            putCharSequence(
-                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                prompt
-            )
-        }
         val setTextResult = targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
 
         invalidateInputCache()
@@ -367,9 +391,7 @@ internal abstract class AccessibilityPromptAutomation(
             }
         } ?: return false
 
-        delay(SEND_CONFIRM_WAIT_MS)
-
-        if (isSendConfirmed(prompt)) {
+        if (awaitSendConfirmed(prompt)) {
             return true
         }
 
@@ -384,12 +406,25 @@ internal abstract class AccessibilityPromptAutomation(
             val node = findSendNode()
             if (node != null) {
                 performSendClick(node)
-                delay(SEND_CONFIRM_WAIT_MS)
-                if (isSendConfirmed(prompt)) return@retryUntilFound true
+                if (awaitSendConfirmed(prompt)) return@retryUntilFound true
             }
             null
         }
         return confirmed == true
+    }
+
+    private suspend fun awaitSendConfirmed(prompt: String): Boolean {
+        val startedAt = SystemClock.uptimeMillis()
+        delay(SendConfirmWaitPolicy.MIN_WAIT_MS)
+        while (true) {
+            if (isSendConfirmed(prompt)) {
+                return true
+            }
+            val waitMs = SendConfirmWaitPolicy.nextPollWaitMillis(
+                SystemClock.uptimeMillis() - startedAt
+            ) ?: return false
+            waitForRetry(waitMs)
+        }
     }
 
     private fun isNodeTextApplied(node: AccessibilityNodeInfo, prompt: String): Boolean {
@@ -413,11 +448,10 @@ internal abstract class AccessibilityPromptAutomation(
         const val LAUNCH_SETTLE_WAIT_MS = 240L
         const val POST_RELAUNCH_SETTLE_MS = 250L
         const val STATE_NOTIFY_THROTTLE_MS = 1200L
-        const val INPUT_CLICK_SETTLE_MS = 130L
+        const val INPUT_CLICK_SETTLE_MS = 100L
         const val INPUT_FOCUS_WAIT_MAX_MS = 1000L
         const val INPUT_FOCUS_POLL_MS = 50L
         const val INPUT_PASTE_SETTLE_MS = 100L
-        const val INPUT_CONFIRM_WAIT_MS = 200L
-        const val SEND_CONFIRM_WAIT_MS = 480L
+        const val INPUT_CONFIRM_WAIT_MS = 120L
     }
 }
