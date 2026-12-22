@@ -218,6 +218,10 @@ Get-ChildItem -Path $dumpDir -Filter "*.xml" | Sort-Object Name | ForEach-Object
    - 속도 개선 시에도 텍스트 반영 확인 대기(`INPUT_CONFIRM_WAIT_MS`)는 최소 안전선(예: `200ms`)을 유지해 긴 프롬프트(6,000자+) 누락을 방지합니다.
 4. **정적 XML 대조만으로 끝내지 말고 실기기 `screenrecord`로 검증**
    - 특히 속도 개선·노드 탐색 변경 후에는 반드시 **기존 대화방 + 사이드바 열림 출발 상태**에서 3회 반복 실행을 녹화해 사이드바 닫힘과 전 회차 성공을 육안 확인합니다.
+5. **범용 리소스 ID 단독 매칭 금지 & 상위 컨테이너 컨텍스트 분리 (One UI 설정·팝업 오클릭 방어)**
+   - `com.android.settings:id/button1` 같은 범용 ID는 삼성 One UI 6.1(태블릿/DeX) 앱 정보 하단 바(`bottom_bar`)에서 `'열기'` 버튼으로 쓰입니다. 이를 확인 팝업 ID로 두거나 라벨 확인 없이 ID 단독 폴백을 허용하면 Google 앱이 잘못 실행됩니다.
+   - 동일 패키지(`com.android.settings` 등)에 배경 화면과 팝업이 함께 노출될 때는 상위 컨테이너(`bottom_bar`/`button_bar` 제외, `buttonPanel`/`parentPanel` 확인)로 분리하고, 이전 단계 버튼(`button3` `'강제 중지'`)이 다음 단계(팝업 대기)에서 재선택되지 않도록 순수 매처(`*Matcher`) 단위 테스트로 고정합니다.
+   - 스마트폰과 태블릿(DeX)의 Android/One UI 버전이 다를 수 있으므로, S6 점검 시 두 기기의 설정·시스템 UI 차이를 함께 확인합니다.
 
 ---
 

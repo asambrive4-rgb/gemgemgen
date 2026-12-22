@@ -153,13 +153,26 @@ internal object GeminiNodeDescriptors {
         )
 
         const val ANDROID_BUTTON1 = "android:id/button1"
-        const val SETTINGS_BUTTON1 = "com.android.settings:id/button1"
         val DEFAULT_CONFIRM_DIALOG_BUTTON_IDS: List<String> = listOf(
-            ANDROID_BUTTON1,
-            SETTINGS_BUTTON1
+            ANDROID_BUTTON1
         )
 
         const val ANDROID_BUTTON2_CANCEL = "android:id/button2"
+
+        const val SETTINGS_BOTTOM_BAR = "com.android.settings:id/bottom_bar"
+        const val SETTINGS_BUTTON_BAR = "com.android.settings:id/button_bar"
+        const val SETTINGS_ACTION_BUTTONS = "com.android.settings:id/action_buttons"
+        val APP_INFO_ACTION_BAR_CONTAINER_IDS: List<String> = listOf(
+            SETTINGS_BOTTOM_BAR,
+            SETTINGS_BUTTON_BAR,
+            SETTINGS_ACTION_BUTTONS
+        )
+
+        val ALERT_DIALOG_CONTAINER_ID_SUFFIXES: List<String> = listOf(
+            ":id/buttonPanel",
+            ":id/buttonBarLayout",
+            ":id/parentPanel"
+        )
 
         const val SYSTEMUI_CLOSE_WINDOW = "com.android.systemui:id/close_window"
         const val SYSTEMUI_CAPTION_CLOSE_BUTTON = "com.android.systemui:id/caption_close_button"

@@ -131,12 +131,7 @@ fun MultiGeminiUsageDialog(
     }
 
     val openNewAccountStage = {
-        val currentGroupCount = multiUsageState.accountCountForGroup(selectedTab)
-        val defaultAlias = if (selectedTab == GeminiAccountGroup.MAIN) {
-            if (currentGroupCount == 0) "개인 본계정" else "작업용 $currentGroupCount"
-        } else {
-            "서브 계정 ${currentGroupCount + 1}"
-        }
+        val defaultAlias = "asam"
         val freshId = GeminiAccountProfile.generateAccountId()
         val draftProfile = GeminiAccountProfile(
             id = freshId,

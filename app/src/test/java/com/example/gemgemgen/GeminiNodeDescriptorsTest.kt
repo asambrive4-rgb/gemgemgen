@@ -5,6 +5,7 @@ import com.example.gemgemgen.automation.android.ForceStopNodeLabels
 import com.example.gemgemgen.automation.android.GeminiAccountSwitchNodeLabels
 import com.example.gemgemgen.automation.android.GeminiNodeDescriptors
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -99,9 +100,17 @@ class GeminiNodeDescriptorsTest {
 
         val confirmIds = GeminiNodeDescriptors.ForceStop.DEFAULT_CONFIRM_DIALOG_BUTTON_IDS
         assertTrue(confirmIds.contains("android:id/button1"))
-        assertTrue(confirmIds.contains("com.android.settings:id/button1"))
+        assertFalse(confirmIds.contains("com.android.settings:id/button1"))
 
         assertEquals("android:id/button2", GeminiNodeDescriptors.ForceStop.ANDROID_BUTTON2_CANCEL)
+
+        val actionBarIds = GeminiNodeDescriptors.ForceStop.APP_INFO_ACTION_BAR_CONTAINER_IDS
+        assertTrue(actionBarIds.contains("com.android.settings:id/bottom_bar"))
+        assertTrue(actionBarIds.contains("com.android.settings:id/button_bar"))
+
+        val dialogSuffixes = GeminiNodeDescriptors.ForceStop.ALERT_DIALOG_CONTAINER_ID_SUFFIXES
+        assertTrue(dialogSuffixes.contains(":id/buttonPanel"))
+        assertTrue(dialogSuffixes.contains(":id/parentPanel"))
     }
 
     @Test

@@ -1,4 +1,4 @@
-// 역할: 코루틴 기반 이벤트 반응형 대기로 Google 앱 상세 설정 화면에서 강제 중지·완료 확인을 수행하고, 쿨다운 기반 설정 창 닫기 및 정착 대기로 안전하게 메모리를 확보합니다.
+// 역할: 코루틴 기반 이벤트 반응형 대기로 Google 앱 상세 설정 화면에서 App Info 하단 바 오클릭 방지 및 다이얼로그 컨텍스트 구분을 적용해 강제 중지·완료 확인을 수행하고, 쿨다운 기반 설정 창 닫기 및 정착 대기로 안전하게 메모리를 확보합니다.
 package com.example.gemgemgen.automation.android
 
 import android.graphics.Rect
@@ -131,6 +131,93 @@ internal object ForceStopCloseSettingsPolicy {
             (CLOSE_ACTION_COOLDOWN_MS - elapsed).coerceAtLeast(1L)
         } else {
             0L
+        }
+    }
+}
+
+internal data class ForceStopCandidateNode(
+    val viewId: String?,
+    val label: String?,
+    val isButtonLike: Boolean,
+    val isEnabled: Boolean = true,
+    val isInAppInfoActionBar: Boolean = false,
+    val isInAlertDialog: Boolean = false
+)
+
+internal object ForceStopNodeMatcher {
+    private val DIALOG_BUTTON_IDS = setOf(
+        GeminiNodeDescriptors.ForceStop.ANDROID_BUTTON1,
+        GeminiNodeDescriptors.ForceStop.ANDROID_BUTTON2_CANCEL
+    )
+
+    fun selectForceStopCandidateIndex(
+        nodes: List<ForceStopCandidateNode>,
+        labels: ForceStopNodeLabels = ForceStopNodeLabels()
+    ): Int? {
+        var labelMatchIndex: Int? = null
+        var idOnlyMatchIndex: Int? = null
+        for ((index, node) in nodes.withIndex()) {
+            if (node.isInAlertDialog) continue
+            val viewId = node.viewId
+            if (viewId != null && viewId in DIALOG_BUTTON_IDS) continue
+            val idMatches = viewId != null && labels.forceStopButtonIds.contains(viewId)
+            val hasCandidateLabel = containsCandidateLabel(node.label, labels.forceStopButtonCandidates)
+            if (idMatches && hasCandidateLabel) {
+                return index
+            }
+            if (labelMatchIndex == null && hasCandidateLabel && node.isButtonLike) {
+                labelMatchIndex = index
+            }
+            if (idOnlyMatchIndex == null && idMatches && node.label.isNullOrBlank()) {
+                idOnlyMatchIndex = index
+            }
+        }
+        return labelMatchIndex ?: idOnlyMatchIndex
+    }
+
+    fun selectConfirmDialogCandidateIndex(
+        nodes: List<ForceStopCandidateNode>,
+        labels: ForceStopNodeLabels = ForceStopNodeLabels()
+    ): Int? {
+        var dialogIdMatchIndex: Int? = null
+        var dialogLabelMatchIndex: Int? = null
+        var blankIdMatchIndex: Int? = null
+        for ((index, node) in nodes.withIndex()) {
+            if (node.isInAppInfoActionBar) continue
+            val viewId = node.viewId
+            val trimmedLabel = node.label?.trim()
+            val isCancel = viewId == GeminiNodeDescriptors.ForceStop.ANDROID_BUTTON2_CANCEL ||
+                trimmedLabel.equals("취소", ignoreCase = true) ||
+                trimmedLabel.equals("Cancel", ignoreCase = true)
+            if (isCancel) continue
+
+            val idMatches = viewId != null && labels.confirmDialogButtonIds.contains(viewId)
+            val hasCandidateLabel = containsCandidateLabel(node.label, labels.confirmDialogCandidates)
+
+            // Priority 1: Standard AlertDialog positive button ID + confirmation label
+            if (idMatches && hasCandidateLabel) {
+                return index
+            }
+            // Priority 2: Standard AlertDialog positive button ID inside an AlertDialog container (any locale)
+            if (dialogIdMatchIndex == null && node.isInAlertDialog && idMatches) {
+                dialogIdMatchIndex = index
+            }
+            // Priority 3: Custom/Material/Compose AlertDialog confirm button by label inside dialog container
+            if (dialogLabelMatchIndex == null && node.isInAlertDialog && hasCandidateLabel && node.isButtonLike) {
+                dialogLabelMatchIndex = index
+            }
+            // Priority 4: Standard AlertDialog positive button ID with blank label
+            if (blankIdMatchIndex == null && idMatches && trimmedLabel.isNullOrEmpty()) {
+                blankIdMatchIndex = index
+            }
+        }
+        return dialogIdMatchIndex ?: dialogLabelMatchIndex ?: blankIdMatchIndex
+    }
+
+    internal fun containsCandidateLabel(label: String?, candidates: List<String>): Boolean {
+        if (label.isNullOrBlank()) return false
+        return candidates.any { candidate ->
+            candidate.isNotBlank() && label.contains(candidate, ignoreCase = true)
         }
     }
 }
@@ -450,52 +537,80 @@ internal class GoogleAppForceStopAutomation(
     }
 
     private fun findForceStopNode(nodes: Sequence<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
-        var labelMatch: AccessibilityNodeInfo? = null
-        var idOnlyMatch: AccessibilityNodeInfo? = null
-        for (node in nodes) {
-            val idMatches = node.viewIdResourceName != null && labels.forceStopButtonIds.contains(node.viewIdResourceName)
-            val hasCandidateLabel = hasLabel(node, labels.forceStopButtonCandidates)
-            if (idMatches && hasCandidateLabel) {
-                return node
-            }
-            if (labelMatch == null && hasCandidateLabel && isButtonLike(node)) {
-                labelMatch = node
-            }
-            if (idOnlyMatch == null && idMatches) {
-                idOnlyMatch = node
-            }
-        }
-        return labelMatch ?: idOnlyMatch
+        return findMatchingNode(
+            nodes = nodes,
+            targetIds = labels.forceStopButtonIds,
+            targetLabels = labels.forceStopButtonCandidates,
+            selector = { candidates -> ForceStopNodeMatcher.selectForceStopCandidateIndex(candidates, labels) }
+        )
     }
 
     private fun findConfirmDialogNode(nodes: Sequence<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
-        var idOnlyMatch: AccessibilityNodeInfo? = null
-        var labelMatch: AccessibilityNodeInfo? = null
-        for (node in nodes) {
-            val idMatches = node.viewIdResourceName != null && labels.confirmDialogButtonIds.contains(node.viewIdResourceName)
-            val hasCandidateLabel = hasLabel(node, labels.confirmDialogCandidates)
-            if (idMatches && hasCandidateLabel) {
-                return node
-            }
-            if (idOnlyMatch == null && idMatches) {
-                idOnlyMatch = node
-            }
-            if (labelMatch == null) {
-                val isCancel = node.viewIdResourceName == GeminiNodeDescriptors.ForceStop.ANDROID_BUTTON2_CANCEL ||
-                    nodeValue(node)?.equals("취소", ignoreCase = true) == true
-                if (!isCancel && hasCandidateLabel && isButtonLike(node)) {
-                    labelMatch = node
-                }
-            }
-        }
-        return idOnlyMatch ?: labelMatch
+        return findMatchingNode(
+            nodes = nodes,
+            targetIds = labels.confirmDialogButtonIds,
+            targetLabels = labels.confirmDialogCandidates,
+            selector = { candidates -> ForceStopNodeMatcher.selectConfirmDialogCandidateIndex(candidates, labels) }
+        )
     }
 
-    private fun hasLabel(node: AccessibilityNodeInfo, candidates: List<String>): Boolean {
-        val value = nodeValue(node) ?: return false
-        return candidates.any { candidate ->
-            candidate.isNotBlank() && value.contains(candidate, ignoreCase = true)
+    private fun findMatchingNode(
+        nodes: Sequence<AccessibilityNodeInfo>,
+        targetIds: List<String>,
+        targetLabels: List<String>,
+        selector: (List<ForceStopCandidateNode>) -> Int?
+    ): AccessibilityNodeInfo? {
+        val rawNodes = mutableListOf<AccessibilityNodeInfo>()
+        val candidates = mutableListOf<ForceStopCandidateNode>()
+        for (node in nodes) {
+            val viewId = node.viewIdResourceName
+            val label = nodeValue(node)
+            val idPotentiallyMatches = viewId != null && targetIds.contains(viewId)
+            val labelPotentiallyMatches = ForceStopNodeMatcher.containsCandidateLabel(label, targetLabels)
+            if (!idPotentiallyMatches && !labelPotentiallyMatches) {
+                continue
+            }
+            val (isInAppInfoActionBar, isInAlertDialog) = resolveAncestorContext(node)
+            rawNodes.add(node)
+            candidates.add(
+                ForceStopCandidateNode(
+                    viewId = viewId,
+                    label = label,
+                    isButtonLike = isButtonLike(node),
+                    isEnabled = node.isEnabled,
+                    isInAppInfoActionBar = isInAppInfoActionBar,
+                    isInAlertDialog = isInAlertDialog
+                )
+            )
         }
+        val selectedIndex = selector(candidates) ?: return null
+        return rawNodes.getOrNull(selectedIndex)
+    }
+
+    private fun resolveAncestorContext(node: AccessibilityNodeInfo): Pair<Boolean, Boolean> {
+        var isInAppInfoActionBar = false
+        var isInAlertDialog = false
+        var current = node.parent
+        var depth = 0
+        while (current != null && depth < MAX_ANCESTOR_SEARCH_DEPTH) {
+            val id = current.viewIdResourceName
+            if (id != null) {
+                if (!isInAppInfoActionBar &&
+                    GeminiNodeDescriptors.ForceStop.APP_INFO_ACTION_BAR_CONTAINER_IDS.any { it.equals(id, ignoreCase = true) }
+                ) {
+                    isInAppInfoActionBar = true
+                }
+                if (!isInAlertDialog &&
+                    GeminiNodeDescriptors.ForceStop.ALERT_DIALOG_CONTAINER_ID_SUFFIXES.any { id.endsWith(it, ignoreCase = true) }
+                ) {
+                    isInAlertDialog = true
+                }
+            }
+            if (isInAppInfoActionBar && isInAlertDialog) break
+            current = current.parent
+            depth += 1
+        }
+        return isInAppInfoActionBar to isInAlertDialog
     }
 
     private fun nodeValue(node: AccessibilityNodeInfo): String? {

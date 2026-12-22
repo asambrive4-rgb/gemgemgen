@@ -1,13 +1,16 @@
-// 역할: Google 앱 상세 설정 화면 강제 중지, 확인 다이얼로그, 쿨다운 기반 설정 창 닫기 정책 및 삼성 DeX 창 닫기 식별자·경계 매칭 로직을 검증합니다.
+// 역할: Google 앱 상세 설정 화면 강제 중지, App Info 하단 바 오클릭 방지 및 다이얼로그 컨텍스트 기반 노드 매칭, 쿨다운 기반 설정 창 닫기 정책 및 삼성 DeX 창 닫기 식별자·경계 매칭 로직을 검증합니다.
 package com.example.gemgemgen
 
+import com.example.gemgemgen.automation.android.ForceStopCandidateNode
 import com.example.gemgemgen.automation.android.ForceStopCloseSettingsAction
 import com.example.gemgemgen.automation.android.ForceStopCloseSettingsPolicy
 import com.example.gemgemgen.automation.android.ForceStopNodeLabels
+import com.example.gemgemgen.automation.android.ForceStopNodeMatcher
 import com.example.gemgemgen.automation.android.WindowRect
 import com.example.gemgemgen.automation.android.isTopRightCaptionCloseBounds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -25,8 +28,149 @@ class GoogleAppForceStopAutomationTest {
     @Test
     fun forceStopNodeLabels_containsExpectedConfirmDialogIdsAndCandidates() {
         assertTrue(labels.confirmDialogButtonIds.contains("android:id/button1"))
-        assertTrue(labels.confirmDialogButtonIds.contains("com.android.settings:id/button1"))
+        assertFalse(labels.confirmDialogButtonIds.contains("com.android.settings:id/button1"))
         assertTrue(labels.confirmDialogCandidates.containsAll(listOf("강제 중지", "강제 종료", "확인", "Force stop", "OK")))
+    }
+
+    @Test
+    fun forceStopNodeMatcher_oneUiAppInfoBottomBar_selectsForceStopAndNeverConfirmsOpenOrForceStop() {
+        val bottomBarNodes = listOf(
+            ForceStopCandidateNode(
+                viewId = "com.android.settings:id/button1",
+                label = "열기",
+                isButtonLike = true,
+                isInAppInfoActionBar = true
+            ),
+            ForceStopCandidateNode(
+                viewId = "com.android.settings:id/button2",
+                label = "사용 중지",
+                isButtonLike = true,
+                isInAppInfoActionBar = true
+            ),
+            ForceStopCandidateNode(
+                viewId = "com.android.settings:id/button3",
+                label = "강제 중지",
+                isButtonLike = true,
+                isInAppInfoActionBar = true
+            )
+        )
+
+        assertEquals(2, ForceStopNodeMatcher.selectForceStopCandidateIndex(bottomBarNodes, labels))
+        assertNull(ForceStopNodeMatcher.selectConfirmDialogCandidateIndex(bottomBarNodes, labels))
+    }
+
+    @Test
+    fun forceStopNodeMatcher_oneUiAppInfoAndDialogVisible_separatesForceStopAndConfirmButtons() {
+        val combinedNodes = listOf(
+            ForceStopCandidateNode(
+                viewId = "com.android.settings:id/button1",
+                label = "열기",
+                isButtonLike = true,
+                isInAppInfoActionBar = true
+            ),
+            ForceStopCandidateNode(
+                viewId = "com.android.settings:id/button2",
+                label = "사용 중지",
+                isButtonLike = true,
+                isInAppInfoActionBar = true
+            ),
+            ForceStopCandidateNode(
+                viewId = "com.android.settings:id/button3",
+                label = "강제 중지",
+                isButtonLike = true,
+                isInAppInfoActionBar = true
+            ),
+            ForceStopCandidateNode(
+                viewId = "com.android.settings:id/alertTitle",
+                label = "강제 중지",
+                isButtonLike = false,
+                isInAlertDialog = true
+            ),
+            ForceStopCandidateNode(
+                viewId = "android:id/button2",
+                label = "취소",
+                isButtonLike = true,
+                isInAlertDialog = true
+            ),
+            ForceStopCandidateNode(
+                viewId = "android:id/button1",
+                label = "확인",
+                isButtonLike = true,
+                isInAlertDialog = true
+            )
+        )
+
+        assertEquals(2, ForceStopNodeMatcher.selectForceStopCandidateIndex(combinedNodes, labels))
+        assertEquals(5, ForceStopNodeMatcher.selectConfirmDialogCandidateIndex(combinedNodes, labels))
+    }
+
+    @Test
+    fun forceStopNodeMatcher_customAlertDialogWithoutStandardId_selectsConfirmAndSkipsCancel() {
+        val customDialogNodes = listOf(
+            ForceStopCandidateNode(
+                viewId = "com.android.settings:id/custom_cancel",
+                label = "취소",
+                isButtonLike = true,
+                isInAlertDialog = true
+            ),
+            ForceStopCandidateNode(
+                viewId = "com.android.settings:id/custom_confirm",
+                label = "강제 중지",
+                isButtonLike = true,
+                isInAlertDialog = true
+            )
+        )
+
+        assertEquals(1, ForceStopNodeMatcher.selectConfirmDialogCandidateIndex(customDialogNodes, labels))
+    }
+
+    @Test
+    fun forceStopNodeMatcher_otherLocaleAlertDialog_matchesStandardPositiveIdInsideDialog() {
+        val otherLocaleDialogNodes = listOf(
+            ForceStopCandidateNode(
+                viewId = "android:id/button2",
+                label = "キャンセル",
+                isButtonLike = true,
+                isInAlertDialog = true
+            ),
+            ForceStopCandidateNode(
+                viewId = "android:id/button1",
+                label = "強制停止",
+                isButtonLike = true,
+                isInAlertDialog = true
+            )
+        )
+
+        assertEquals(1, ForceStopNodeMatcher.selectConfirmDialogCandidateIndex(otherLocaleDialogNodes, labels))
+    }
+
+    @Test
+    fun forceStopNodeMatcher_idOnlySafety_rejectsUnrelatedVisibleLabelAndAcceptsBlankOrForceStop() {
+        val unrelatedNode = listOf(
+            ForceStopCandidateNode(
+                viewId = "com.android.settings:id/right_button",
+                label = "열기",
+                isButtonLike = true
+            )
+        )
+        val blankIdNode = listOf(
+            ForceStopCandidateNode(
+                viewId = "com.android.settings:id/right_button",
+                label = "",
+                isButtonLike = true
+            )
+        )
+        val forceStopIdNode = listOf(
+            ForceStopCandidateNode(
+                viewId = "com.android.settings:id/right_button",
+                label = "강제 중지",
+                isButtonLike = true
+            )
+        )
+
+        assertNull(ForceStopNodeMatcher.selectForceStopCandidateIndex(unrelatedNode, labels))
+        assertEquals(0, ForceStopNodeMatcher.selectForceStopCandidateIndex(blankIdNode, labels))
+        assertEquals(0, ForceStopNodeMatcher.selectForceStopCandidateIndex(forceStopIdNode, labels))
     }
 
     @Test

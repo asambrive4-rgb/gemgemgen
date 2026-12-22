@@ -221,7 +221,8 @@ fun AccountIsolatedLoginContent(
         ) {
             OutlinedTextField(
                 state = aliasState,
-                label = { Text("계정 별칭 (예: 작업용 1)", fontSize = 11.sp) },
+                label = { Text("계정 별칭 (예: asam)", fontSize = 11.sp) },
+                placeholder = { Text("asam", style = MaterialTheme.typography.bodySmall) },
                 lineLimits = TextFieldLineLimits.SingleLine,
                 textStyle = MaterialTheme.typography.bodySmall,
                 colors = appTextFieldColors(),
