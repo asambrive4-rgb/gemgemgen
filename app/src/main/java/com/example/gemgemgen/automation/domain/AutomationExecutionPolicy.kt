@@ -1,17 +1,10 @@
-﻿// 역할: 자동화 실행(프롬프트 실험 모드 조건 검증 포함), 변주, 앱 제어, 메모리 정리, Gemini 계정 전환·전환 후 자동화 시작 및 송신 기기 대기·수신 기기 예약 생성 등 전반적인 실행 인가 정책을 총괄하는 도메인 정책입니다.
+﻿// 역할: 자동화 실행(프롬프트 실험 모드 조건 검증 포함), 변주, 앱 제어, 메모리 정리, Gemini 계정 전환·전환 후 자동화 시작, 일반 모드 피어 계정 전환 및 송신 기기 대기·수신 기기 예약 생성 등 전반적인 실행 인가 정책을 총괄하는 도메인 정책입니다.
 package com.example.gemgemgen.automation.domain
 
 import com.example.gemgemgen.environment.domain.EnvironmentStatus
 import com.example.gemgemgen.automation.domain.AutomationMode
 import com.example.gemgemgen.remote.domain.RemoteAutomationStatus
 import com.example.gemgemgen.usage.domain.GeminiQuotaExhaustionReason
-
-enum class GeminiAppControlBlockReason {
-    AutomationRunning,
-    AlreadyInProgress,
-    GeminiNotInstalled,
-    AccessibilityDisabled
-}
 
 enum class SelfAppControlBlockReason {
     AutomationRunning,
@@ -184,34 +177,6 @@ object AutomationExecutionPolicy {
         isMaintenanceBusy -> "유지보수 작업이 진행 중입니다."
         !environmentStatus.isGeminiInstalled -> "Gemini 앱을 먼저 설치해주세요."
         !environmentStatus.isAccessibilityServiceEnabled -> "접근성 서비스를 먼저 켜주세요."
-        else -> null
-    }
-
-    /**
-     * Gemini 앱 재시작/종료 허용 여부를 판정합니다.
-     */
-    fun canCloseGemini(
-        isGeminiInstalled: Boolean,
-        isAccessibilityServiceEnabled: Boolean,
-        isAutomationRunning: Boolean,
-        isClosingInProgress: Boolean
-    ): Boolean = geminiBlockReason(
-        isGeminiInstalled = isGeminiInstalled,
-        isAccessibilityServiceEnabled = isAccessibilityServiceEnabled,
-        isAutomationRunning = isAutomationRunning,
-        isClosingInProgress = isClosingInProgress
-    ) == null
-
-    fun geminiBlockReason(
-        isGeminiInstalled: Boolean,
-        isAccessibilityServiceEnabled: Boolean,
-        isAutomationRunning: Boolean,
-        isClosingInProgress: Boolean
-    ): GeminiAppControlBlockReason? = when {
-        isAutomationRunning -> GeminiAppControlBlockReason.AutomationRunning
-        isClosingInProgress -> GeminiAppControlBlockReason.AlreadyInProgress
-        !isGeminiInstalled -> GeminiAppControlBlockReason.GeminiNotInstalled
-        !isAccessibilityServiceEnabled -> GeminiAppControlBlockReason.AccessibilityDisabled
         else -> null
     }
 
@@ -504,5 +469,21 @@ object AutomationExecutionPolicy {
         isVariationRunning = isVariationRunning,
         isMaintenanceBusy = isMaintenanceBusy
     ) == null
+
+    /**
+     * 일반(NORMAL) 모드에서 상대 기기 원격 Gemini 계정 전환 버튼([원격]) 실행 불가 사유를 반환합니다.
+     * 소진/수동 제외/사용 금지 계정, 로컬 실행·유지보수 중 여부, 현재 미연결 여부와 무관하게 허용하며
+     * 중복 원격 전환 연타만 방지합니다.
+     */
+    fun peerAccountSwitchUnavailableReason(
+        mode: AutomationMode,
+        isPeerSwitchInProgress: Boolean
+    ): String? = when {
+        mode != AutomationMode.NORMAL ->
+            "일반 모드에서만 원격 계정 전환을 사용할 수 있습니다."
+        isPeerSwitchInProgress ->
+            "상대 기기 계정 전환이 이미 진행 중입니다."
+        else -> null
+    }
 }
 

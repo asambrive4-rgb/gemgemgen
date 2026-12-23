@@ -1,4 +1,4 @@
-// 역할: 이벤트 반응형 접근성 신호, 최근 앱 제어, 제스처 주입, 코루틴 기반 메모리 정리·계정 자동 전환 및 안정적인 싱글톤 인프라 게이트웨이를 제공하는 접근성 인프라 서비스
+// 역할: 이벤트 반응형 접근성 신호, 제스처 주입, 코루틴 기반 메모리 정리·계정 자동 전환 및 안정적인 싱글톤 인프라 게이트웨이를 제공하는 접근성 인프라 서비스
 package com.example.gemgemgen.automation.android
 
 import android.accessibilityservice.AccessibilityService
@@ -13,13 +13,11 @@ import android.content.Intent
 import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
-import android.view.WindowInsets
-import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.domain.AutomationTargetApp
-import com.example.gemgemgen.automation.usecase.CloseGeminiAppResult
+import com.example.gemgemgen.automation.usecase.GeminiCotCopyResult
 import com.example.gemgemgen.automation.usecase.MemoryCleanupResult
 import com.example.gemgemgen.automation.usecase.NewChatMode
 import com.example.gemgemgen.automation.usecase.PromptAutomationGateway
@@ -35,7 +33,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -51,15 +48,15 @@ class GeminiAccessibilityService : AccessibilityService() {
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
     @Volatile
+    private var windowEventSeq: Long = 0L
+    @Volatile
     private var isPromptAutomationActive: Boolean = false
-    private var closeAppJob: Job? = null
-    private var closeAppTearDownReason: String? = null
     private var memoryCleanupJob: Job? = null
     private var memoryCleanupTearDownReason: String? = null
     private var accountSwitchJob: Job? = null
     private var accountSwitchTearDownReason: String? = null
-    private var closeTaskTitle: String = GEMINI_TASK_TITLE
-    private var closeTaskDescription: String = GEMINI_CLOSE_DESCRIPTION
+    private var cotExtractJob: Job? = null
+    private var cotExtractTearDownReason: String? = null
     private val settingsStore by lazy { AutomationSettingsStore(applicationContext) }
 
     private fun freshActiveRoot(): AccessibilityNodeInfo? {
@@ -75,11 +72,14 @@ class GeminiAccessibilityService : AccessibilityService() {
     }
 
     private fun isAnyAutomationJobActive(): Boolean {
-        return memoryCleanupJob?.isActive == true ||
+        return isPromptAutomationActive ||
+            memoryCleanupJob?.isActive == true ||
             accountSwitchJob?.isActive == true ||
-            closeAppJob?.isActive == true ||
+            cotExtractJob?.isActive == true ||
             ProcessAutomationHolder.current()?.runState?.value is AutomationRunState.Running
     }
+
+    internal fun isBusyForPeerAccountSwitch(): Boolean = isAnyAutomationJobActive()
 
     private fun findTargetAppRoot(targetPackages: Set<String>): AccessibilityNodeInfo? {
         val roots = freshAllRoots()
@@ -156,6 +156,7 @@ class GeminiAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event != null) {
+            windowEventSeq += 1L
             windowChangeEvents.tryEmit(Unit)
         }
     }
@@ -167,10 +168,18 @@ class GeminiAccessibilityService : AccessibilityService() {
         }
     }
 
+    private suspend fun awaitWindowChangeSince(sinceSeq: Long, maxWaitMillis: Long) {
+        if (maxWaitMillis <= 0L || windowEventSeq > sinceSeq) return
+        withTimeoutOrNull(maxWaitMillis) {
+            windowChangeEvents.first()
+        }
+    }
+
     private fun syncWindowEventTracking() {
         val shouldTrack = isPromptAutomationActive ||
             memoryCleanupJob?.isActive == true ||
-            accountSwitchJob?.isActive == true
+            accountSwitchJob?.isActive == true ||
+            cotExtractJob?.isActive == true
         if (Looper.myLooper() == Looper.getMainLooper()) {
             setWindowEventTracking(enabled = shouldTrack)
         } else {
@@ -205,9 +214,9 @@ class GeminiAccessibilityService : AccessibilityService() {
         accountSwitchTearDownReason = reason
         accountSwitchJob?.cancel()
         accountSwitchJob = null
-        closeAppTearDownReason = reason
-        closeAppJob?.cancel()
-        closeAppJob = null
+        cotExtractTearDownReason = reason
+        cotExtractJob?.cancel()
+        cotExtractJob = null
         ProcessAutomationHolder.onAccessibilityLost()
         serviceScope.coroutineContext.cancelChildren()
         handler.removeCallbacksAndMessages(null)
@@ -219,13 +228,6 @@ class GeminiAccessibilityService : AccessibilityService() {
             AutomationTargetApp.CHATGPT -> chatGptAutomation
             AutomationTargetApp.FLOW -> flowAutomation
         }
-    }
-
-    internal suspend fun closeGeminiFromRecents(): CloseGeminiAppResult {
-        return closeAppFromRecents(
-            taskTitle = GEMINI_TASK_TITLE,
-            closeDescription = GEMINI_CLOSE_DESCRIPTION
-        )
     }
 
     internal suspend fun cleanDeviceMemory(
@@ -333,92 +335,48 @@ class GeminiAccessibilityService : AccessibilityService() {
         }
     }
 
-    /**
-     * 최근 앱에서 [taskTitle] 카드의 닫기 버튼을 눌러 앱을 종료한다.
-     * Gemini 종료와 같은 제스처/탐색 경로를 재사용한다.
-     */
-    internal suspend fun closeAppFromRecents(
-        taskTitle: String,
-        closeDescription: String
-    ): CloseGeminiAppResult {
+    internal suspend fun extractGeminiCot(): GeminiCotCopyResult {
         return withContext(Dispatchers.Main.immediate) {
-            if (closeAppJob?.isActive == true) {
-                return@withContext CloseGeminiAppResult.Failure("앱 종료가 이미 진행 중입니다.")
+            if (isAnyAutomationJobActive()) {
+                return@withContext GeminiCotCopyResult.InProgress
             }
 
-            closeTaskTitle = taskTitle
-            closeTaskDescription = closeDescription
-            closeAppTearDownReason = null
-
-            val deferred = serviceScope.async(Dispatchers.Default) {
-                val opened = withContext(Dispatchers.Main.immediate) {
-                    tapDexRecentsButtonAndAwait()
-                }
-                if (!opened) {
-                    return@async CloseGeminiAppResult.RecentsUnavailable
-                }
-
-                delay(RECENTS_OPEN_WAIT_MS)
-
-                var closedCount = 0
-                var clickCount = 0
-                var result: CloseGeminiAppResult? = null
-                while (result == null) {
-                    if (clickCount >= MAX_TASK_CLOSE_CLICKS) {
-                        result = if (closedCount > 0) {
-                            CloseGeminiAppResult.Success(closedCount)
-                        } else {
-                            CloseGeminiAppResult.Failure("${closeTaskTitle} 닫기 버튼을 누르지 못했습니다.")
+            cotExtractTearDownReason = null
+            setWindowEventTracking(enabled = true)
+            val deferred = serviceScope.async(Dispatchers.Main.immediate) {
+                val screenAdapter = AndroidGeminiCotScreenAdapter(
+                    allGeminiRootsProvider = {
+                        freshAllRoots().filter {
+                            it.packageName?.toString() in GeminiAccessibilityNodeFinder.GEMINI_ACCESSIBILITY_PACKAGES
                         }
-                        break
-                    }
-
-                    val closeNode = findTaskCloseNode()
-                    if (closeNode == null) {
-                        result = if (closedCount > 0) {
-                            CloseGeminiAppResult.Success(closedCount)
-                        } else {
-                            CloseGeminiAppResult.NotFound
-                        }
-                        break
-                    }
-
-                    val clicked = withContext(Dispatchers.Main.immediate) {
-                        AccessibilityNodeTraversal.clickNodeOrParent(closeNode, MAX_CLICKABLE_PARENT_DEPTH)
-                    }
-                    if (!clicked) {
-                        result = CloseGeminiAppResult.Failure("${closeTaskTitle} 닫기 버튼을 누르지 못했습니다.")
-                        break
-                    }
-
-                    closedCount += 1
-                    clickCount += 1
-                    delay(CARD_CLOSE_WAIT_MS)
-                }
-
-                withContext(Dispatchers.Main.immediate) {
-                    performGlobalAction(GLOBAL_ACTION_BACK)
-                }
-                delay(RECENTS_DISMISS_WAIT_MS)
-                result ?: CloseGeminiAppResult.NotFound
+                    },
+                    tapCoordinates = ::tapCoordinatesSuspend,
+                    swipeCoordinates = ::swipeCoordinates
+                )
+                GeminiCotExtractorAutomation(
+                    screen = screenAdapter,
+                    currentEventSeq = { windowEventSeq },
+                    waitForWindowChangeSince = ::awaitWindowChangeSince
+                ).execute()
             }
-            closeAppJob = deferred
+            cotExtractJob = deferred
 
             try {
                 deferred.await()
             } catch (e: CancellationException) {
-                val tearDownReason = closeAppTearDownReason
+                val tearDownReason = cotExtractTearDownReason
                 if (tearDownReason != null) {
-                    CloseGeminiAppResult.Failure(tearDownReason)
+                    GeminiCotCopyResult.Failure(tearDownReason)
                 } else {
                     deferred.cancel()
                     throw e
                 }
             } finally {
-                if (closeAppJob === deferred) {
-                    closeAppJob = null
-                    closeAppTearDownReason = null
+                if (cotExtractJob === deferred) {
+                    cotExtractJob = null
+                    cotExtractTearDownReason = null
                 }
+                syncWindowEventTracking()
             }
         }
     }
@@ -451,89 +409,49 @@ class GeminiAccessibilityService : AccessibilityService() {
         )
     }
 
-    private suspend fun tapDexRecentsButtonAndAwait(): Boolean = suspendCancellableCoroutine { continuation ->
-        val windowMetrics = getSystemService(WindowManager::class.java).currentWindowMetrics
-        val displayBounds = windowMetrics.bounds
-        val navigationInsets = windowMetrics.windowInsets.getInsets(WindowInsets.Type.navigationBars())
-        val navigationBarHeight = navigationInsets.bottom.takeIf { it > 0 }
-            ?: (displayBounds.height() * NAVIGATION_BAR_HEIGHT_RATIO).toInt()
-        val density = resources.displayMetrics.density
-        val tapX = RECENTS_BUTTON_X_DP * density
-        val tapY = displayBounds.bottom - (navigationBarHeight / 2f)
-        val tapPath = Path().apply {
-            moveTo(tapX, tapY)
+    private suspend fun tapCoordinatesSuspend(x: Float, y: Float): Boolean =
+        swipeCoordinates(x, y, x, y, TAP_GESTURE_DURATION_MS)
+
+    private suspend fun swipeCoordinates(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        durationMs: Long
+    ): Boolean {
+        if (!startX.isFinite() || !startY.isFinite() || !endX.isFinite() || !endY.isFinite() ||
+            startX < 0f || startY < 0f || endX < 0f || endY < 0f
+        ) {
+            return false
+        }
+        val path = Path().apply {
+            moveTo(startX, startY)
+            if (startX != endX || startY != endY) {
+                lineTo(endX, endY)
+            }
         }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(tapPath, 0L, RECENTS_BUTTON_TAP_MS))
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(1L)))
             .build()
 
-        val dispatched = dispatchGesture(
-            gesture,
-            object : AccessibilityService.GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription?) {
-                    if (continuation.isActive) continuation.resume(true)
-                }
+        return suspendCancellableCoroutine { continuation ->
+            val dispatched = dispatchGesture(
+                gesture,
+                object : AccessibilityService.GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        if (continuation.isActive) continuation.resume(true)
+                    }
 
-                override fun onCancelled(gestureDescription: GestureDescription?) {
-                    if (continuation.isActive) continuation.resume(false)
-                }
-            },
-            handler
-        )
-        if (!dispatched && continuation.isActive) {
-            continuation.resume(false)
-        }
-    }
-
-    private fun findTaskCloseNode(): AccessibilityNodeInfo? {
-        val root = rootInActiveWindow ?: return null
-
-        // 1) 네이티브 텍스트 인덱스로 닫기 버튼 1순위 탐색 (IPC 극소화)
-        val nativeClose = runCatching {
-            root.findAccessibilityNodeInfosByText(closeTaskDescription)
-        }.getOrNull().orEmpty()
-        nativeClose.firstOrNull { it.isClickable }?.let { return it }
-
-        // 2) 지연 평가 조기 종료로 닫기 설명 노드 탐색
-        AccessibilityNodeTraversal.lazyTraverse(root).firstOrNull { node ->
-            node.contentDescription?.toString() == closeTaskDescription && node.isClickable
-        }?.let { return it }
-
-        // 3) 태스크 타이틀 기반 상위 탐색
-        val titleNodes = runCatching {
-            root.findAccessibilityNodeInfosByText(closeTaskTitle)
-        }.getOrNull()?.filter { it.text?.toString() == closeTaskTitle }
-            ?: AccessibilityNodeTraversal.lazyTraverse(root).filter { it.text?.toString() == closeTaskTitle }.toList()
-
-        for (titleNode in titleNodes) {
-            var current = titleNode.parent
-            repeat(TITLE_ANCESTOR_SEARCH_DEPTH) {
-                val closeNode = current?.let(::findCloseNodeInSubtree)
-                if (closeNode != null) return closeNode
-                current = current?.parent
-            }
-        }
-
-        return null
-    }
-
-    private fun findCloseNodeInSubtree(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        if (node.isClickable && (
-                node.viewIdResourceName?.endsWith(GeminiNodeDescriptors.SystemUi.TASK_CLOSE_SUFFIX) == true ||
-                    node.contentDescription?.toString() == closeTaskDescription
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        if (continuation.isActive) continuation.resume(false)
+                    }
+                },
+                handler
             )
-        ) {
-            return node
-        }
-
-        for (index in 0 until node.childCount) {
-            val closeNode = node.getChild(index)?.let(::findCloseNodeInSubtree)
-            if (closeNode != null) {
-                return closeNode
+            if (!dispatched && continuation.isActive) {
+                continuation.resume(false)
             }
         }
-
-        return null
     }
 
     private fun copyTextToClipboard(text: String) {
@@ -565,17 +483,6 @@ class GeminiAccessibilityService : AccessibilityService() {
             activeService = null
         }
 
-        private const val GEMINI_TASK_TITLE = "Gemini"
-        private const val GEMINI_CLOSE_DESCRIPTION = "Gemini 앱 종료"
-        private const val RECENTS_OPEN_WAIT_MS = 700L
-        private const val RECENTS_DISMISS_WAIT_MS = 250L
-        private const val RECENTS_BUTTON_X_DP = 132f
-        private const val RECENTS_BUTTON_TAP_MS = 80L
-        private const val NAVIGATION_BAR_HEIGHT_RATIO = 0.06125f
-        private const val CARD_CLOSE_WAIT_MS = 450L
-        private const val MAX_TASK_CLOSE_CLICKS = 10
-        private const val MAX_CLICKABLE_PARENT_DEPTH = 8
-        private const val TITLE_ANCESTOR_SEARCH_DEPTH = 4
         private const val TAP_GESTURE_DURATION_MS = 60L
     }
 }

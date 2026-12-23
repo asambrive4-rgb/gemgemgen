@@ -109,7 +109,7 @@ class AnalysisCoreImprovementsTest {
             targetSegment = target,
             analysisReport = AnalysisReport(),
             count = 2,
-            selectedHints = emptyList()
+            selectedDirection = null
         )
 
         assertEquals(listOf("검정 크롭티 슬림핏", "아이보리 니트 탑"), result.candidates)
@@ -141,10 +141,11 @@ class AnalysisCoreImprovementsTest {
 
     @Test
     fun promptBuilder_appliesRoleTemperatureAndEliminatesRedundantRules() {
+        val detailChip = AnalysisDefaultDirections.findById(AnalysisDefaultDirectionId.DETAIL_ADD)!!
         val analysisPayload = AnalysisPromptBuilder.buildAnalysisPrompt(
             sourcePrompt = "흰 티셔츠, 청바지",
             category = AnalysisCategory.WOMEN_CLOTHING,
-            selectedHints = listOf("디테일 추가")
+            selectedDirection = detailChip
         )
         assertEquals(AnalysisPromptBuilder.ANALYSIS_TEMPERATURE, analysisPayload.temperature)
         assertFalse(analysisPayload.systemInstruction.contains("More overwhelming"))
@@ -156,11 +157,13 @@ class AnalysisCoreImprovementsTest {
             targetSegment = target,
             analysisReport = AnalysisReport(variationGoal = "디테일 강화"),
             count = 6,
-            selectedHints = listOf("디테일 추가")
+            selectedDirection = detailChip
         )
         assertEquals(AnalysisPromptBuilder.CARD_GENERATION_TEMPERATURE, cardPayload.temperature)
         assertFalse(cardPayload.userPrompt.contains("User directive:"))
         assertTrue(cardPayload.systemInstruction.contains("|, <, >"))
+        assertTrue(cardPayload.systemInstruction.contains("Category Reference (SECONDARY"))
+        assertFalse(cardPayload.systemInstruction.contains("Variation goal (from analysis):"))
 
         val bulkTxtPayload = AnalysisPromptBuilder.buildTxtPrompt(
             sourcePrompt = "흰 티셔츠, 청바지",
@@ -168,7 +171,7 @@ class AnalysisCoreImprovementsTest {
             targetSegment = target,
             analysisReport = AnalysisReport(variationGoal = "디테일 강화"),
             count = 50,
-            selectedHints = listOf("디테일 추가")
+            selectedDirection = detailChip
         )
         assertEquals(AnalysisPromptBuilder.BULK_TXT_GENERATION_TEMPERATURE, bulkTxtPayload.temperature)
         assertTrue(bulkTxtPayload.systemInstruction.contains("Spread all 50 candidates"))
@@ -179,9 +182,10 @@ class AnalysisCoreImprovementsTest {
             targetSegment = target.copy(category = AnalysisCategory.FREE_EDIT),
             analysisReport = AnalysisReport(variationGoal = "원본 보존 수정"),
             count = 6,
-            selectedHints = emptyList()
+            selectedDirection = null
         )
         assertTrue(freeEditPayload.systemInstruction.contains("More overwhelming"))
+        assertTrue(freeEditPayload.systemInstruction.contains("Default free-variation policy"))
         assertFalse(freeEditPayload.systemInstruction.contains("[0, 5)"))
     }
 }

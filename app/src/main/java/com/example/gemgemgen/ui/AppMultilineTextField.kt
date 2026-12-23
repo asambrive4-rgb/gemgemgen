@@ -7,9 +7,12 @@ import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldBuffer
@@ -17,7 +20,7 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -33,15 +36,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.gemgemgen.ui.theme.AppTheme
 import com.example.gemgemgen.ui.theme.appTextFieldColors
@@ -49,7 +61,6 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.yield
 import kotlin.math.abs
 
 data class TextHighlightRange(
@@ -164,7 +175,26 @@ fun AppMultilineTextField(
     onReplaceSelectedParagraph: (String) -> Unit = {}
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val focusRequester = remember { FocusRequester() }
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val textLayoutResultHolder = remember(state) {
+        object {
+            var value: TextLayoutResult? = null
+        }
+    }
+    val outerCoordsHolder = remember(state) {
+        object {
+            var value: LayoutCoordinates? = null
+        }
+    }
+    val innerCoordsHolder = remember(state) {
+        object {
+            var value: LayoutCoordinates? = null
+        }
+    }
+    var pendingFocusAfterParagraphTap by remember { mutableIntStateOf(0) }
 
     // Host가 매 리컴포즈마다 새 람다를 넘기더라도 debounce 구독이 재시작되지 않게 한다.
     val onValueChangeLatest by rememberUpdatedState(onValueChange)
@@ -211,8 +241,18 @@ fun AppMultilineTextField(
     var previousParagraphSelectionEnabled by remember { mutableStateOf(paragraphSelectionEnabled) }
     var pendingViewportScrollRestore by remember { mutableStateOf<Int?>(null) }
     if (previousParagraphSelectionEnabled != paragraphSelectionEnabled) {
+        val enteringParagraphMode = !previousParagraphSelectionEnabled && paragraphSelectionEnabled
         previousParagraphSelectionEnabled = paragraphSelectionEnabled
-        pendingViewportScrollRestore = lastUserViewportScroll
+        // 문단 편집 모드로 진입할 때만 현재 뷰포트를 고정한다.
+        // 종료(입력/삭제/붙여넣기 완료 포함) 시에는 방금 수정한 커서와 스크롤을 건드리지 않는다.
+        pendingViewportScrollRestore = if (enteringParagraphMode) lastUserViewportScroll else null
+    }
+
+    LaunchedEffect(pendingFocusAfterParagraphTap, highlightRange) {
+        if (pendingFocusAfterParagraphTap > 0 && paragraphSelectionEnabledLatest && highlightRange != null) {
+            pendingFocusAfterParagraphTap = 0
+            focusRequester.requestFocus()
+        }
     }
 
     LaunchedEffect(paragraphSelectionEnabled) {
@@ -360,20 +400,90 @@ fun AppMultilineTextField(
             }
         }
     }
-    val paragraphTapModifier = remember(state, coroutineScope) {
-        Modifier.observeSimpleTap {
-            if (!paragraphSelectionEnabledLatest) return@observeSimpleTap
-            coroutineScope.launch {
-                // The text field updates its cursor from the same tap. Read it after that update settles.
-                yield()
-                if (paragraphSelectionEnabledLatest) {
-                    onParagraphOffsetSelectedLatest(state.selection.end)
+    val topPaddingPx = remember(density) { with(density) { 16.dp.toPx() } }
+    val paragraphTapModifier = if (!paragraphSelectionEnabled) {
+        Modifier
+    } else {
+        Modifier.pointerInput(paragraphSelectionEnabled, scrollState, topPaddingPx) {
+            while (true) {
+                awaitPointerEventScope {
+                    val down = awaitFirstDown(
+                        requireUnconsumed = false,
+                        pass = PointerEventPass.Initial
+                    )
+                    val pointerId = down.id
+                    val startPosition = down.position
+                    val startTime = down.uptimeMillis
+                    val startScroll = scrollState.value
+                    var movedTooFar = false
+                    var upTime: Long? = null
+                    var upPosition = startPosition
+                    var upChange: PointerInputChange? = null
+
+                    while (upTime == null) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.changes.size > 1) {
+                            movedTooFar = true
+                            break
+                        }
+                        val change = event.changes.firstOrNull { it.id == pointerId }
+                        if (change == null) {
+                            movedTooFar = true
+                            break
+                        }
+                        if (abs(change.position.x - startPosition.x) > viewConfiguration.touchSlop ||
+                            abs(change.position.y - startPosition.y) > viewConfiguration.touchSlop ||
+                            scrollState.value != startScroll
+                        ) {
+                            movedTooFar = true
+                        }
+                        if (!change.pressed) {
+                            upTime = change.uptimeMillis
+                            upPosition = change.position
+                            upChange = change
+                        }
+                    }
+
+                    val finishedUpTime = upTime ?: return@awaitPointerEventScope
+                    val wasLongPress =
+                        finishedUpTime - startTime >= viewConfiguration.longPressTimeoutMillis
+                    if (!movedTooFar && !wasLongPress && paragraphSelectionEnabledLatest) {
+                        val layout = textLayoutResultHolder.value ?: return@awaitPointerEventScope
+                        val outerCoords = outerCoordsHolder.value
+                        val innerCoords = innerCoordsHolder.value
+                        val localPos = if (
+                            outerCoords != null &&
+                            innerCoords != null &&
+                            outerCoords.isAttached &&
+                            innerCoords.isAttached
+                        ) {
+                            innerCoords.localPositionOf(outerCoords, upPosition)
+                        } else {
+                            upPosition
+                        }
+                        val rawTextY = localPos.y + scrollState.value.toFloat()
+                        if (rawTextY in -topPaddingPx..layout.size.height.toFloat()) {
+                            val textPos = Offset(
+                                x = localPos.x.coerceAtLeast(0f),
+                                y = rawTextY.coerceAtLeast(0f)
+                            )
+                            val tappedOffset = layout.getOffsetForPosition(textPos)
+                            upChange?.consume()
+                            pendingFocusAfterParagraphTap += 1
+                            onParagraphOffsetSelectedLatest(tappedOffset)
+                        } else {
+                            upChange?.consume()
+                            pendingFocusAfterParagraphTap = 0
+                        }
+                    }
                 }
             }
         }
     }
 
     val fieldShape = RoundedCornerShape(16.dp)
+    val fieldColors = appTextFieldColors()
+    val hasText = state.text.isNotEmpty()
     val defaultBringIntoViewSpec = LocalBringIntoViewSpec.current
     val effectiveBringIntoViewSpec = if (paragraphSelectionEnabled) {
         ParagraphModeNoAutoBringIntoViewSpec
@@ -382,28 +492,23 @@ fun AppMultilineTextField(
     }
 
     CompositionLocalProvider(LocalBringIntoViewSpec provides effectiveBringIntoViewSpec) {
-        OutlinedTextField(
+        BasicTextField(
             state = state,
             // 메인 탭 좌우 스와이프와 분리 — 입력칸 위 제스처는 탭 전환에 쓰지 않는다.
             modifier = modifier
                 .graphicsLayer()
+                .focusRequester(focusRequester)
+                .onGloballyPositioned { outerCoordsHolder.value = it }
                 .then(paragraphTapModifier),
             enabled = enabled,
-            shape = fieldShape,
-            colors = appTextFieldColors(),
-            placeholder = {
-                if (placeholder.isNotBlank()) {
-                    Text(placeholder)
-                }
-            },
-            supportingText = if (supportingText.isNotBlank()) {
-                { Text(supportingText) }
-            } else {
-                null
-            },
+            interactionSource = interactionSource,
             inputTransformation = deleteOnlyTransformation,
             outputTransformation = textHighlightTransformation,
-            onTextLayout = { getResult -> textLayoutResult = getResult() },
+            onTextLayout = { getResult ->
+                val result = getResult()
+                textLayoutResult = result
+                textLayoutResultHolder.value = result
+            },
             lineLimits = TextFieldLineLimits.MultiLine(
                 minHeightInLines = minLines,
                 maxHeightInLines = maxLines
@@ -412,7 +517,46 @@ fun AppMultilineTextField(
             textStyle = TextStyle(
                 fontFamily = FontFamily.Monospace,
                 color = AppTheme.colors.textPrimary
-            )
+            ),
+            cursorBrush = SolidColor(AppTheme.colors.primary),
+            decorator = { innerTextField ->
+                OutlinedTextFieldDefaults.DecorationBox(
+                    value = if (hasText) " " else "",
+                    innerTextField = {
+                        Box(
+                            modifier = Modifier.onGloballyPositioned { innerCoordsHolder.value = it },
+                            propagateMinConstraints = true
+                        ) {
+                            innerTextField()
+                        }
+                    },
+                    enabled = enabled,
+                    singleLine = false,
+                    visualTransformation = VisualTransformation.None,
+                    interactionSource = interactionSource,
+                    placeholder = {
+                        if (placeholder.isNotBlank()) {
+                            Text(placeholder)
+                        }
+                    },
+                    supportingText = if (supportingText.isNotBlank()) {
+                        { Text(supportingText) }
+                    } else {
+                        null
+                    },
+                    colors = fieldColors,
+                    contentPadding = OutlinedTextFieldDefaults.contentPadding(),
+                    container = {
+                        OutlinedTextFieldDefaults.Container(
+                            enabled = enabled,
+                            isError = false,
+                            interactionSource = interactionSource,
+                            colors = fieldColors,
+                            shape = fieldShape
+                        )
+                    }
+                )
+            }
         )
     }
 }
@@ -485,44 +629,4 @@ private fun insertedTextFromChanges(
             val end = maxOf(range.start, range.end).coerceIn(start, text.length)
             text.substring(start, end)
         }
-}
-
-private fun Modifier.observeSimpleTap(onTap: () -> Unit): Modifier {
-    return pointerInput(onTap) {
-        while (true) {
-            val isSimpleTap = awaitPointerEventScope {
-                val down = awaitFirstDown(
-                    requireUnconsumed = false,
-                    pass = PointerEventPass.Initial
-                )
-                val startPosition = down.position
-                val startTime = down.uptimeMillis
-                var movedTooFar = false
-                var upTime: Long? = null
-
-                while (upTime == null) {
-                    val event = awaitPointerEvent(PointerEventPass.Final)
-                    val change = event.changes.first()
-                    if (abs(change.position.x - startPosition.x) > viewConfiguration.touchSlop ||
-                        abs(change.position.y - startPosition.y) > viewConfiguration.touchSlop
-                    ) {
-                        movedTooFar = true
-                    }
-                    if (!change.pressed) {
-                        upTime = change.uptimeMillis
-                    }
-                }
-
-                val wasLongPress =
-                    upTime!! - startTime >= viewConfiguration.longPressTimeoutMillis
-                !movedTooFar && !wasLongPress
-            }
-
-            if (isSimpleTap) {
-                // Let the text field finish moving its cursor before reading state.selection.
-                yield()
-                onTap()
-            }
-        }
-    }
 }

@@ -1,4 +1,4 @@
-// 역할: Android 14+ NsdManager ServiceInfoCallback과 Wi-Fi MulticastLock을 통해 동일 와이파이 내 원격 자동화 수신 기기(스마트폰)를 자동 탐색하고 IPv4 주소를 우선 해소하며 세대 토큰·다중 백오프 재시도로 재탐색 경합을 차단합니다.
+// 역할: Android 14+ NsdManager ServiceInfoCallback과 Wi-Fi MulticastLock을 통해 동일 와이파이 내 지정 서비스 타입 기기를 자동 탐색하고 IPv4 주소를 우선 해소하며 세대 토큰·다중 백오프 재시도로 재탐색 경합을 차단합니다.
 package com.example.gemgemgen.remote.android
 
 import android.content.Context
@@ -25,7 +25,8 @@ internal class RemoteServiceDiscovery(
     context: Context,
     private val onResolved: (RemoteEndpoint) -> Unit,
     private val onLost: (String) -> Unit,
-    private val onError: (String) -> Unit
+    private val onError: (String) -> Unit,
+    private val serviceType: String = RemoteAutomationProtocol.SERVICE_TYPE
 ) {
     private val appContext = context.applicationContext
     private val nsdManager = appContext.getSystemService(NsdManager::class.java)
@@ -113,7 +114,7 @@ internal class RemoteServiceDiscovery(
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                 if (generation.get() != myGen) return
-                if (serviceInfo.serviceType != RemoteAutomationProtocol.SERVICE_TYPE) return
+                if (serviceInfo.serviceType.trimEnd('.') != serviceType.trimEnd('.')) return
                 val serviceName = serviceInfo.serviceName
                 val infoCallback = object : NsdManager.ServiceInfoCallback {
                     override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
@@ -225,7 +226,7 @@ internal class RemoteServiceDiscovery(
         listener = created
         runCatching {
             nsdManager.discoverServices(
-                RemoteAutomationProtocol.SERVICE_TYPE,
+                serviceType,
                 NsdManager.PROTOCOL_DNS_SD,
                 created
             )

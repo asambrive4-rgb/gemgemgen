@@ -18,6 +18,8 @@ import com.example.gemgemgen.automation.domain.isTerminal
 import com.example.gemgemgen.automation.usecase.AppMaintenanceUseCase
 import com.example.gemgemgen.automation.usecase.AutomationRunRequest
 import com.example.gemgemgen.automation.usecase.AutomationSettingsRepository
+import com.example.gemgemgen.automation.usecase.CopyGeminiCotUseCase
+import com.example.gemgemgen.automation.usecase.GeminiCotCopyResult
 import com.example.gemgemgen.automation.domain.AutomationStartDecision
 import com.example.gemgemgen.automation.usecase.CoordinateAutomationExecutionUseCase
 import com.example.gemgemgen.automation.usecase.ExecuteAutomationLoopUseCase
@@ -56,6 +58,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -119,7 +122,8 @@ class AutomationViewModel(
     private val postAutomationFollowUpDelaysMillis: List<Long> = GeminiUsagePostRunRefreshPolicy.DEFAULT_FOLLOW_UP_DELAYS_MS,
     private val nowProvider: () -> Long = System::currentTimeMillis,
     private val storageSafetyNotifier: StorageSafetyNotifier? = null,
-    private val draftAutoSaveDelayMillis: Long = DEFAULT_DRAFT_AUTO_SAVE_DELAY_MS
+    private val draftAutoSaveDelayMillis: Long = DEFAULT_DRAFT_AUTO_SAVE_DELAY_MS,
+    private val copyGeminiCot: CopyGeminiCotUseCase? = null
 ) : ViewModel(), AutomationScreenActions {
     private val scope = coroutineScope ?: viewModelScope
     private var automationPreparationJob: Job? = null
@@ -206,7 +210,9 @@ class AutomationViewModel(
                 action = action,
                 onSuccess = onSuccess
             )
-        }
+        },
+        onRefreshNormalPeerDiscovery = { manageRemoteAutomation.refreshNormalPeerDiscovery() },
+        emitSnackbar = ::emitSnackbar
     )
 
     init {
@@ -214,6 +220,20 @@ class AutomationViewModel(
             scope.launch {
                 repo.observeLinkedFileNames().collect {
                     refreshAutocompleteCandidates()
+                }
+            }
+        }
+        promptSnippetRepository?.observeSnippets()?.let { snippetsFlow ->
+            scope.launch {
+                snippetsFlow.drop(1).distinctUntilChanged().collect {
+                    snippetCoordinator.refreshAutocompleteCandidates()
+                }
+            }
+        }
+        automationSettingsStore?.let { store ->
+            scope.launch {
+                store.promptInstructionConfig.drop(1).distinctUntilChanged().collect { config ->
+                    _uiState.update { it.copy(promptInstructionConfig = config) }
                 }
             }
         }
@@ -321,6 +341,41 @@ class AutomationViewModel(
     }
     override fun onRunVariation(selectedText: String?) { runVariation(selectedText) }
 
+    override fun onCopyGeminiCot() {
+        if (_uiState.value.isCopyingCot) return
+        val useCase = copyGeminiCot ?: run {
+            emitSnackbar("사고 단계 복사 기능이 준비되지 않았습니다.")
+            return
+        }
+
+        scope.launch {
+            _uiState.update { it.copy(isCopyingCot = true) }
+            val result = try {
+                useCase.execute()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                GeminiCotCopyResult.Failure(e.message ?: "알 수 없는 오류")
+            } finally {
+                _uiState.update { it.copy(isCopyingCot = false) }
+            }
+
+            val message = when (result) {
+                is GeminiCotCopyResult.Success -> if (result.stepCount > 0) {
+                    "사고 단계(${result.stepCount}단계)를 클립보드에 복사했습니다."
+                } else {
+                    "사고 단계를 클립보드에 복사했습니다."
+                }
+                GeminiCotCopyResult.AccessibilityUnavailable -> "접근성 서비스를 먼저 켜주세요."
+                GeminiCotCopyResult.GeminiWindowNotFound -> "화면에 열려 있는 Gemini 창을 찾지 못했습니다."
+                GeminiCotCopyResult.CotNotFound -> "현재 응답에서 사고 단계를 찾지 못했습니다."
+                GeminiCotCopyResult.InProgress -> "다른 접근성 작업이 진행 중입니다."
+                is GeminiCotCopyResult.Failure -> "사고 단계 복사 실패: ${result.message}"
+            }
+            emitSnackbar(message)
+        }
+    }
+
     override fun openMultiGeminiUsageDialog() = accountUsageCoordinator.openMultiGeminiUsageDialog()
 
     override fun closeMultiGeminiUsageDialog() = accountUsageCoordinator.closeMultiGeminiUsageDialog()
@@ -350,6 +405,9 @@ class AutomationViewModel(
         accountUsageCoordinator.toggleGeminiAccountSuspension(accountId, isSuspended)
 
     override fun switchGeminiAccount(accountId: String) = accountUsageCoordinator.switchGeminiAccount(accountId)
+
+    override fun switchNormalPeerGeminiAccount(accountId: String) =
+        accountUsageCoordinator.switchNormalPeerGeminiAccount(accountId)
 
     override fun reserveGeminiAccount(accountId: String) {
         promptEditor.syncPromptTemplateFromTextField()
@@ -817,15 +875,6 @@ class AutomationViewModel(
 
     override fun reorderExperimentItems(presetId: String, fromIndex: Int, toIndex: Int) =
         experimentCoordinator.reorderExperimentItems(presetId, fromIndex, toIndex)
-
-
-    override fun closeGeminiApp() = executeMaintenance(
-        canExecute = AutomationUiState::canCloseGemini,
-        unavailableMessage = AutomationUiText::geminiRestartUnavailableMessage,
-        startingText = AutomationUiText.GEMINI_RESTART_STARTING_TEXT,
-        canceledText = AutomationUiText.GEMINI_RESTART_CANCELED_TEXT,
-        action = appMaintenance::restartGemini
-    )
 
     override fun terminateSelfApp() = executeMaintenance(
         canExecute = AutomationUiState::canCloseSelfApp,

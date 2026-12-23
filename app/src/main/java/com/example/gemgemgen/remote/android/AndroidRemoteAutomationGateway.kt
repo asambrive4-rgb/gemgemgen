@@ -1,4 +1,4 @@
-// 역할: 원격 자동화 동작 모드(일반·송신·수신) 전환과 상시 관찰 기반 연결 매니저(RemoteSenderConnectionManager)를 조율해 자동화 실행(분리 실행 지원)·취소·횟수 변경·메모리 정리·계정 전환 요청을 전달합니다.
+// 역할: 원격 자동화 동작 모드(일반·송신·수신) 전환, 일반 모드 양방향 피어 계정 전환 탐색·명령 전달, 상시 관찰 기반 연결 매니저(RemoteSenderConnectionManager) 조율을 담당합니다.
 package com.example.gemgemgen.remote.android
 
 import android.content.Context
@@ -38,14 +38,21 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
         store = store,
         onAbortActiveRequest = ::abortActiveRequestForRefresh
     )
+    private val normalPeerManager = NormalPeerConnectionManager(
+        context = appContext,
+        scope = scope,
+        store = store
+    )
 
     override val status = RemoteAutomationStateHub.status
 
     init {
+        var hasAppliedInitialMode = false
         scope.launch {
             store.modeFlow.collect { savedMode ->
-                if (RemoteAutomationStateHub.status.value.mode != savedMode) {
-                    selectMode(savedMode)
+                if (!hasAppliedInitialMode || RemoteAutomationStateHub.status.value.mode != savedMode) {
+                    hasAppliedInitialMode = true
+                    applyMode(savedMode)
                 }
             }
         }
@@ -53,6 +60,10 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
 
     override fun selectMode(mode: AutomationMode) {
         store.saveMode(mode)
+        applyMode(mode)
+    }
+
+    private fun applyMode(mode: AutomationMode) {
         val wifiReady = connectionManager.isWifiConnected()
         RemoteAutomationStateHub.update {
             it.copy(
@@ -60,6 +71,8 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
                 isReceiverRunning = false,
                 discoveredDeviceName = "",
                 isPaired = false,
+                isNormalPeerConnected = false,
+                normalPeerDeviceName = "",
                 connectionMessage = when (mode) {
                     AutomationMode.NORMAL -> ""
                     AutomationMode.SENDER -> if (wifiReady) {
@@ -85,12 +98,18 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
             AutomationMode.NORMAL -> {
                 connectionManager.stop()
                 appContext.stopService(RemoteAutomationReceiverService.intent(appContext))
+                normalPeerManager.start()
+                startNormalPeerServiceSafely()
             }
             AutomationMode.SENDER -> {
+                normalPeerManager.stop()
+                appContext.stopService(NormalPeerAccountService.intent(appContext))
                 appContext.stopService(RemoteAutomationReceiverService.intent(appContext))
                 connectionManager.start()
             }
             AutomationMode.RECEIVER -> {
+                normalPeerManager.stop()
+                appContext.stopService(NormalPeerAccountService.intent(appContext))
                 connectionManager.stop()
                 ContextCompat.startForegroundService(
                     appContext,
@@ -100,9 +119,33 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
         }
     }
 
+    private fun startNormalPeerServiceSafely() {
+        runCatching {
+            ContextCompat.startForegroundService(
+                appContext,
+                NormalPeerAccountService.intent(appContext)
+            )
+        }
+    }
+
     override fun onForegroundResumed() {
         connectionManager.onForegroundResumed()
+        if (status.value.mode == AutomationMode.NORMAL) {
+            if (!NormalPeerAccountService.isRunning) {
+                startNormalPeerServiceSafely()
+            }
+            normalPeerManager.onForegroundResumed()
+        }
     }
+
+    override fun refreshNormalPeerDiscovery() {
+        normalPeerManager.refreshIfDisconnected()
+    }
+
+    override suspend fun switchNormalPeerGeminiAccount(
+        email: String,
+        alias: String
+    ): RemoteActionResult = normalPeerManager.switchPeerGeminiAccount(email = email, alias = alias)
 
     override suspend fun disconnect(): RemoteActionResult = withContext(Dispatchers.IO) {
         val currentStatus = status.value
@@ -408,6 +451,7 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
     }
 
     override fun close() {
+        normalPeerManager.close()
         connectionManager.close()
         scope.cancel()
         synchronized(activeRequestLock) {

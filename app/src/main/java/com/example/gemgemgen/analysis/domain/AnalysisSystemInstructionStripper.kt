@@ -50,10 +50,10 @@ object AnalysisSystemInstructionStripper {
 
     fun strip(
         sourcePrompt: String,
-        selectedHints: List<String> = emptyList(),
+        selectedDirection: AnalysisDirection? = null,
         customHint: String? = null
     ): StrippedSourcePrompt {
-        if (sourcePrompt.isBlank() || requestsExplicitSiEdit(selectedHints, customHint)) {
+        if (sourcePrompt.isBlank() || requestsExplicitSiEdit(selectedDirection, customHint)) {
             return unstripped(sourcePrompt)
         }
 
@@ -86,10 +86,10 @@ object AnalysisSystemInstructionStripper {
     fun stripForTarget(
         sourcePrompt: String,
         targetSegment: AnalysisTargetSegment,
-        selectedHints: List<String> = emptyList(),
+        selectedDirection: AnalysisDirection? = null,
         customHint: String? = null
     ): StrippedSourcePrompt {
-        val stripped = strip(sourcePrompt, selectedHints, customHint)
+        val stripped = strip(sourcePrompt, selectedDirection, customHint)
         if (!stripped.hasStrippedHeader) return stripped
         val offset = stripped.bodyStartOffset
         val targetInsideBody = targetSegment.startIndex >= offset &&
@@ -177,11 +177,13 @@ object AnalysisSystemInstructionStripper {
         strippedHeader = null
     )
 
-    private fun requestsExplicitSiEdit(
-        selectedHints: List<String>,
+    internal fun requestsExplicitSiEdit(
+        selectedDirection: AnalysisDirection?,
         customHint: String?
     ): Boolean {
-        val combined = (selectedHints + listOfNotNull(customHint)).joinToString(" ").lowercase()
+        val combined = listOfNotNull(selectedDirection?.title, selectedDirection?.hint, customHint)
+            .joinToString(" ")
+            .lowercase()
         if (combined.isBlank()) return false
         return explicitSiEditKeywords.any { combined.contains(it) }
     }

@@ -21,6 +21,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -58,9 +62,13 @@ internal fun Step3ResultSectionCard(
     onNavigateToAutomation: () -> Unit,
     onCopyResults: () -> Unit,
     onCopyDynamicPrompt: () -> Unit,
-    onSaveResults: () -> Unit
+    onSaveResults: () -> Unit,
+    onNavigateHistory: (Int) -> Unit
 ) {
     if (uiState.generatedCandidates.isEmpty()) return
+
+    val historyCount = uiState.resultHistory.size
+    val historyIndex = uiState.activeHistoryIndex
 
     when (uiState.resultPresentation) {
         AnalysisResultPresentation.CARDS -> {
@@ -74,6 +82,11 @@ internal fun Step3ResultSectionCard(
                 selectedIndex = uiState.selectedCandidateIndex,
                 canRestoreOriginal = uiState.hasAppliedCandidateToAutomation,
                 enabled = !uiState.isBusy,
+                historyCount = historyCount,
+                historyIndex = historyIndex,
+                canGoPrevHistory = uiState.canNavigatePreviousHistory,
+                canGoNextHistory = uiState.canNavigateNextHistory,
+                onNavigateHistory = onNavigateHistory,
                 onApplyCandidate = onApplyCandidate,
                 onCopyCandidate = onCopyCandidate,
                 onRestoreOriginalPrompt = onRestoreOriginalPrompt,
@@ -86,6 +99,11 @@ internal fun Step3ResultSectionCard(
                 candidates = uiState.generatedCandidates,
                 resultFileName = uiState.resultFileName,
                 canCopyOrSave = uiState.canCopyOrSave,
+                historyCount = historyCount,
+                historyIndex = historyIndex,
+                canGoPrevHistory = uiState.canNavigatePreviousHistory,
+                canGoNextHistory = uiState.canNavigateNextHistory,
+                onNavigateHistory = onNavigateHistory,
                 onResultFileNameChange = onResultFileNameChange,
                 onCopyResults = onCopyResults,
                 onCopyDynamicPrompt = onCopyDynamicPrompt,
@@ -104,6 +122,11 @@ private fun Step3CardsResultCard(
     selectedIndex: Int?,
     canRestoreOriginal: Boolean,
     enabled: Boolean,
+    historyCount: Int,
+    historyIndex: Int,
+    canGoPrevHistory: Boolean,
+    canGoNextHistory: Boolean,
+    onNavigateHistory: (Int) -> Unit,
     onApplyCandidate: (Int) -> Unit,
     onCopyCandidate: (Int) -> Unit,
     onRestoreOriginalPrompt: () -> Unit,
@@ -133,6 +156,16 @@ private fun Step3CardsResultCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        if (historyCount > 1) {
+                            HistoryPagerPill(
+                                currentIndex = historyIndex,
+                                totalCount = historyCount,
+                                canGoPrev = canGoPrevHistory && enabled,
+                                canGoNext = canGoNextHistory && enabled,
+                                onPrev = { onNavigateHistory(-1) },
+                                onNext = { onNavigateHistory(1) }
+                            )
+                        }
                         if (canRestoreOriginal) {
                             TossMiniBadgeButton(
                                 text = "원본 되돌리기",
@@ -297,11 +330,17 @@ internal fun buildHighlightedDiffText(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Step3TxtResultCard(
     candidates: List<String>,
     resultFileName: String,
     canCopyOrSave: Boolean,
+    historyCount: Int,
+    historyIndex: Int,
+    canGoPrevHistory: Boolean,
+    canGoNextHistory: Boolean,
+    onNavigateHistory: (Int) -> Unit,
     onResultFileNameChange: (String) -> Unit,
     onCopyResults: () -> Unit,
     onCopyDynamicPrompt: () -> Unit,
@@ -330,10 +369,20 @@ private fun Step3TxtResultCard(
                 title = "TXT 생성 결과 ${candidates.size}줄",
                 badgeColor = AppTheme.colors.accent,
                 trailingContent = {
-                    Row(
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        if (historyCount > 1) {
+                            HistoryPagerPill(
+                                currentIndex = historyIndex,
+                                totalCount = historyCount,
+                                canGoPrev = canGoPrevHistory,
+                                canGoNext = canGoNextHistory,
+                                onPrev = { onNavigateHistory(-1) },
+                                onNext = { onNavigateHistory(1) }
+                            )
+                        }
                         TossMiniBadgeButton(
                             text = "다이나믹 복사",
                             isHighlighted = false,
@@ -397,5 +446,49 @@ private fun Step3TxtResultCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HistoryPagerPill(
+    currentIndex: Int,
+    totalCount: Int,
+    canGoPrev: Boolean,
+    canGoNext: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(AppTheme.colors.insetBed)
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Default.ChevronLeft,
+            contentDescription = "이전 결과",
+            tint = if (canGoPrev) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary.copy(alpha = 0.35f),
+            modifier = Modifier
+                .size(20.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .clickable(enabled = canGoPrev, onClick = onPrev)
+        )
+        Text(
+            text = "${currentIndex + 1}/$totalCount",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = AppTheme.colors.textSecondary
+        )
+        Icon(
+            imageVector = Icons.Default.ChevronRight,
+            contentDescription = "다음 결과",
+            tint = if (canGoNext) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary.copy(alpha = 0.35f),
+            modifier = Modifier
+                .size(20.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .clickable(enabled = canGoNext, onClick = onNext)
+        )
     }
 }

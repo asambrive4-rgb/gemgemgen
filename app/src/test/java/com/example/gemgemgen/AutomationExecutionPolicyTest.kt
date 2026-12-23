@@ -190,54 +190,6 @@ class AutomationExecutionPolicyTest {
     }
 
     @Test
-    fun canCloseGemini_requiresInstalledAccessibilityAndIdleState() {
-        assertTrue(
-            AutomationExecutionPolicy.canCloseGemini(
-                isGeminiInstalled = true,
-                isAccessibilityServiceEnabled = true,
-                isAutomationRunning = false,
-                isClosingInProgress = false
-            )
-        )
-
-        assertFalse(
-            AutomationExecutionPolicy.canCloseGemini(
-                isGeminiInstalled = false,
-                isAccessibilityServiceEnabled = true,
-                isAutomationRunning = false,
-                isClosingInProgress = false
-            )
-        )
-
-        assertFalse(
-            AutomationExecutionPolicy.canCloseGemini(
-                isGeminiInstalled = true,
-                isAccessibilityServiceEnabled = false,
-                isAutomationRunning = false,
-                isClosingInProgress = false
-            )
-        )
-
-        assertFalse(
-            AutomationExecutionPolicy.canCloseGemini(
-                isGeminiInstalled = true,
-                isAccessibilityServiceEnabled = true,
-                isAutomationRunning = true,
-                isClosingInProgress = false
-            )
-        )
-
-        assertFalse(
-            AutomationExecutionPolicy.canCloseGemini(
-                isGeminiInstalled = true,
-                isAccessibilityServiceEnabled = true,
-                isAutomationRunning = false,
-                isClosingInProgress = true
-            )
-        )
-    }
-
-    @Test
     fun canCloseSelfApp_doesNotRequireGeminiInstallationOrAccessibility() {
         assertTrue(
             AutomationExecutionPolicy.canCloseSelfApp(

@@ -1,9 +1,11 @@
-// 역할: 와일드카드 세트 목록을 다단(Flow) 칩 및 접기/펼치기·검색 필터로 탐색하고 파일 관리 및 에디터 편집을 총괄하는 토스 스타일 메인 탭 화면 UI입니다.
+// 역할: 와일드카드 파일 목록을 내부 카테고리 탭·다단(Flow) 칩 및 접기/펼치기·검색 필터로 탐색하고 파일 관리 및 에디터 편집을 총괄하는 토스 스타일 메인 탭 화면 UI입니다.
 package com.example.gemgemgen.wildcard.ui
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,12 +17,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -30,6 +34,7 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.verticalScroll
 import com.example.gemgemgen.ui.rememberSyncedTextFieldState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Close
@@ -43,6 +48,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -75,7 +81,9 @@ import com.example.gemgemgen.ui.theme.NeuDropdownMenu
 import com.example.gemgemgen.ui.theme.NeuDropdownMenuDivider
 import com.example.gemgemgen.ui.theme.NeuInsetBed
 import com.example.gemgemgen.ui.theme.NeuPillButton
-import com.example.gemgemgen.ui.theme.NeuPillChip
+import com.example.gemgemgen.wildcard.domain.WildcardCategoryDefaults
+import com.example.gemgemgen.wildcard.domain.WildcardCategoryPolicy
+import com.example.gemgemgen.wildcard.domain.WildcardCategoryState
 import com.example.gemgemgen.wildcard.domain.WildcardTextFile
 
 @Composable
@@ -119,10 +127,15 @@ internal fun WildcardScreen(
                 .padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // 1구역: Top Strip (파일 탭 목록 + 새 파일/삭제/더보기 버튼)
+            // 1구역: Top Strip (카테고리 탭 + 파일 탭 목록 + 새 파일/삭제/더보기 버튼)
             FileTabsSection(
                 fileItems = fileItems,
+                categoryState = uiState.categoryState,
+                selectedCategoryFilter = uiState.selectedCategoryFilter,
+                onSelectCategoryFilter = actions::selectCategoryFilter,
                 onFileClick = actions::selectFile,
+                onFileLongClick = actions::requestAssignCategory,
+                onManageCategories = actions::requestManageCategories,
                 isFileOperationInProgress = uiState.isFileOperationInProgress,
                 canCreateFile = uiState.canCreateFile,
                 canDelete = uiState.canDelete,
@@ -329,11 +342,16 @@ internal fun WildcardScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun FileTabsSection(
     fileItems: List<WildcardFileUiItem>,
+    categoryState: WildcardCategoryState,
+    selectedCategoryFilter: String,
+    onSelectCategoryFilter: (String) -> Unit,
     onFileClick: (WildcardTextFile) -> Unit,
+    onFileLongClick: (WildcardTextFile) -> Unit,
+    onManageCategories: () -> Unit,
     isFileOperationInProgress: Boolean,
     canCreateFile: Boolean,
     canDelete: Boolean,
@@ -352,12 +370,46 @@ private fun FileTabsSection(
     val hasFolderIssue = !environmentStatus.isWildcardDirectoryAccessible || !environmentStatus.isWildcardDirectoryWritable
     val folderPathDesc = WildcardFolderPathFormatter.summaryPath(setupInfo.wildcardDirectoryPath)
 
-    val filteredItems = remember(fileItems, searchQuery) {
+    val allFiles = remember(fileItems) { fileItems.map { it.file } }
+    val uncategorizedCount = remember(allFiles, categoryState) {
+        WildcardCategoryPolicy.countFiles(
+            allFiles,
+            categoryState,
+            WildcardCategoryDefaults.FILTER_UNCATEGORIZED
+        )
+    }
+    val categoryTabs = remember(allFiles, categoryState, uncategorizedCount, selectedCategoryFilter) {
+        buildList {
+            add(WildcardCategoryDefaults.FILTER_ALL to allFiles.size)
+            categoryState.categories.forEach { category ->
+                add(category to WildcardCategoryPolicy.countFiles(allFiles, categoryState, category))
+            }
+            if (uncategorizedCount > 0 || selectedCategoryFilter == WildcardCategoryDefaults.FILTER_UNCATEGORIZED) {
+                add(WildcardCategoryDefaults.FILTER_UNCATEGORIZED to uncategorizedCount)
+            }
+        }
+    }
+
+    val filteredItems = remember(fileItems, categoryState, selectedCategoryFilter, searchQuery) {
+        val byCategory = when (selectedCategoryFilter) {
+            WildcardCategoryDefaults.FILTER_ALL -> fileItems
+            WildcardCategoryDefaults.FILTER_UNCATEGORIZED -> fileItems.filter {
+                WildcardCategoryPolicy.categoryOf(categoryState, it.file.fileName) == null
+            }
+            else -> if (selectedCategoryFilter !in categoryState.categories) {
+                fileItems
+            } else {
+                fileItems.filter {
+                    WildcardCategoryPolicy.categoryOf(categoryState, it.file.fileName) == selectedCategoryFilter
+                }
+            }
+        }
         if (searchQuery.isBlank()) {
-            fileItems
+            byCategory
         } else {
-            fileItems.filter {
-                it.file.fileName.contains(searchQuery.trim(), ignoreCase = true)
+            val query = searchQuery.trim()
+            byCategory.filter {
+                it.file.fileName.contains(query, ignoreCase = true)
             }
         }
     }
@@ -512,6 +564,28 @@ private fun FileTabsSection(
                             DropdownMenuItem(
                                 text = {
                                     Text(
+                                        text = "카테고리 관리",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = AppTheme.colors.textPrimary
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Label,
+                                        contentDescription = null,
+                                        tint = AppTheme.colors.textSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                enabled = !isFileOperationInProgress,
+                                onClick = {
+                                    isMoreMenuOpen = false
+                                    onManageCategories()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
                                         text = "새로고침",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = AppTheme.colors.textPrimary
@@ -598,6 +672,33 @@ private fun FileTabsSection(
                 }
             }
 
+            // 카테고리 탭 바: 배경 없는 언더라인 탭 + 구분선으로 파일 칩과 명확히 분리
+            if (fileItems.isNotEmpty()) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        items(
+                            items = categoryTabs,
+                            key = { it.first }
+                        ) { (name, count) ->
+                            WildcardCategoryTab(
+                                name = name,
+                                count = count,
+                                selected = selectedCategoryFilter == name,
+                                enabled = !isFileOperationInProgress,
+                                onClick = { onSelectCategoryFilter(name) }
+                            )
+                        }
+                    }
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = AppTheme.colors.textSecondary.copy(alpha = 0.14f)
+                    )
+                }
+            }
+
             // 칩 목록 영역
             if (fileItems.isEmpty()) {
                 Text(
@@ -607,14 +708,19 @@ private fun FileTabsSection(
                     modifier = Modifier.padding(vertical = 12.dp)
                 )
             } else if (filteredItems.isEmpty()) {
+                val emptyText = if (searchQuery.isNotBlank()) {
+                    "'$searchQuery' 일치하는 파일이 없습니다."
+                } else {
+                    "'$selectedCategoryFilter' 카테고리에 파일이 없습니다."
+                }
                 Text(
-                    text = "'$searchQuery' 일치하는 파일이 없습니다.",
+                    text = emptyText,
                     color = AppTheme.colors.textSecondary,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(vertical = 8.dp)
                 )
             } else if (isExpanded) {
-                // 펼침 상태: FlowRow 다단 칩 (최대 높이 160dp 내 스크롤로 20개 이상도 쾌적하게 조망)
+                // 펼침 상태: FlowRow 다단 칩 (최대 높이 160dp 내 스크롤, 길게 누르면 카테고리 지정)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -630,19 +736,19 @@ private fun FileTabsSection(
                             key(item.file.id) {
                                 val baseName = item.displayName.removeSuffix(".txt")
                                 val label = if (item.isLinkedToAutocomplete) "🔖 $baseName" else baseName
-                                NeuPillChip(
+                                WildcardFileChip(
                                     text = label,
                                     selected = item.isSelected,
-                                    onClick = { onFileClick(item.file) },
                                     enabled = !isFileOperationInProgress,
-                                    shape = RoundedCornerShape(14.dp)
+                                    onClick = { onFileClick(item.file) },
+                                    onLongClick = { onFileLongClick(item.file) }
                                 )
                             }
                         }
                     }
                 }
             } else {
-                // 접힘 상태: 가로 1줄 스크롤 (에디터 공간을 최대로 넓게 쓸 때)
+                // 접힘 상태: 가로 1줄 스크롤 (길게 누르면 카테고리 지정)
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -653,17 +759,110 @@ private fun FileTabsSection(
                     ) { item ->
                         val baseName = item.displayName.removeSuffix(".txt")
                         val label = if (item.isLinkedToAutocomplete) "🔖 $baseName" else baseName
-                        NeuPillChip(
+                        WildcardFileChip(
                             text = label,
                             selected = item.isSelected,
-                            onClick = { onFileClick(item.file) },
                             enabled = !isFileOperationInProgress,
-                            shape = RoundedCornerShape(14.dp)
+                            onClick = { onFileClick(item.file) },
+                            onLongClick = { onFileLongClick(item.file) }
                         )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun WildcardCategoryTab(
+    name: String,
+    count: Int,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val labelColor = if (selected) {
+        AppTheme.colors.primary
+    } else {
+        AppTheme.colors.textSecondary
+    }
+    val countColor = if (selected) {
+        AppTheme.colors.primary.copy(alpha = 0.78f)
+    } else {
+        AppTheme.colors.textSecondary.copy(alpha = 0.55f)
+    }
+
+    Column(
+        modifier = Modifier
+            .width(IntrinsicSize.Max)
+            .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 9.dp)
+            .padding(top = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = name,
+                color = labelColor,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1
+            )
+            Text(
+                text = "$count",
+                color = countColor,
+                fontSize = 10.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.5.dp)
+                .background(
+                    color = if (selected) AppTheme.colors.primary else Color.Transparent,
+                    shape = RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp)
+                )
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun WildcardFileChip(
+    text: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val containerColor = if (selected) AppTheme.colors.primary else AppTheme.colors.insetBed
+    val contentColor = if (selected) AppTheme.colors.onPrimary else AppTheme.colors.textSecondary
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(containerColor)
+            .combinedClickable(
+                enabled = enabled,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = contentColor,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1
+        )
     }
 }
 

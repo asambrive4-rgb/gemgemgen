@@ -14,6 +14,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
 
+    <permission
+        android:name="com.example.gemgemgen.permission.ARCHIVE_TEXT_BRIDGE"
+        android:protectionLevel="signature" />
+
     <queries>
         <package android:name="com.google.android.apps.bard" />
         <package android:name="com.openai.chatgpt" />
@@ -69,6 +73,17 @@
             android:name=".remote.android.RemoteAutomationReceiverService"
             android:exported="false"
             android:foregroundServiceType="remoteMessaging" />
+
+        <service
+            android:name=".remote.android.NormalPeerAccountService"
+            android:exported="false"
+            android:foregroundServiceType="remoteMessaging" />
+
+        <provider
+            android:name=".automation.android.ArchiveTextBridgeProvider"
+            android:authorities="com.example.gemgemgen.archivebridge"
+            android:exported="true"
+            android:permission="com.example.gemgemgen.permission.ARCHIVE_TEXT_BRIDGE" />
     </application>
 
 </manifest>

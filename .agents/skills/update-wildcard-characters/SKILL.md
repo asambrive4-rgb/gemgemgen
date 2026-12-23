@@ -1,17 +1,17 @@
 ---
 name: update-wildcard-characters
-description: ADB로 연결된 태블릿(SM-T733)의 와일드카드 인물 분류 파일(전체, 20대, 30대, 40대, JYP, SM, YG, 배우, null, 신null, 신코어null 등)을 신규.txt 기준으로 업데이트하고, 반응형 HTML 가중치 선택기를 통해 null 계열 파일의 가중치를 조절하여 태블릿에 반영하는 워크플로우 스킬.
+description: ADB로 연결된 태블릿(SM-T733)의 와일드카드 인물 분류 파일(전체, 20대, 30대, 40대, JYP, SM, YG, 배우, null, null신, null신코어 등)을 신규.txt 기준으로 업데이트하고, 반응형 HTML 가중치 선택기를 통해 null 계열 파일의 가중치를 조절하여 태블릿에 반영하는 워크플로우 스킬.
 ---
 
 # 와일드카드 인물 업데이트 스킬 (`update-wildcard-characters`)
 
 ## 개요
-ADB로 연결된 태블릿의 `/storage/emulated/0/Download/wildcard/` 폴더에 있는 인물 관련 와일드카드 `.txt` 파일들을 `신규.txt` 기준으로 분류·업데이트하고, `null.txt`·`신null.txt`·`신코어null.txt`의 가중치(반복 횟수)는 사용자가 반응형 HTML에서 직접 조절한 뒤 태블릿에 반영하는 스킬입니다.
+ADB로 연결된 태블릿의 `/storage/emulated/0/Download/wildcard/` 폴더에 있는 인물 관련 와일드카드 `.txt` 파일들을 `신규.txt` 기준으로 분류·업데이트하고, `null.txt`·`null신.txt`·`null신코어.txt`의 가중치(반복 횟수)는 사용자가 반응형 HTML에서 직접 조절한 뒤 태블릿에 반영하는 스킬입니다.
 
 ## 기본 설정
 - **기본 대상 기기**: 태블릿 (`SM-T733`) — 실행 시 `adb devices` 및 `ro.product.model`로 연결된 기기를 먼저 확인합니다.
 - **기본 와일드카드 경로**: `/storage/emulated/0/Download/wildcard/`
-- **기본 대상 파일**: `전체.txt`, `20대.txt`, `30대.txt`, `40대.txt`, `JYP.txt`, `SM.txt`, `YG.txt`, `배우.txt`, `null.txt`, `신null.txt`, `신코어null.txt`
+- **기본 대상 파일**: `전체.txt`, `20대.txt`, `30대.txt`, `40대.txt`, `JYP.txt`, `SM.txt`, `YG.txt`, `배우.txt`, `null.txt`, `null신.txt`, `null신코어.txt`
   - 실행 시 실제 폴더 내 파일 목록을 확인하고 대상 파일을 사용자에게 확인받습니다.
 - **`신규.txt` 보존**: 모든 업데이트가 끝나도 태블릿의 `신규.txt` 내용은 수정하거나 비우지 않고 그대로 유지합니다.
 
@@ -25,10 +25,10 @@ ADB로 연결된 태블릿의 `/storage/emulated/0/Download/wildcard/` 폴더에
 3. `신규.txt` 목록과 대상 파일들의 존재 여부·줄 수를 확인하고, 사용자에게 대상 파일 목록을 확인받습니다.
 
 ### 2단계: 반응형 HTML 가중치 선택기 생성 및 실행
-`null.txt`, `신null.txt`, `신코어null.txt`는 가중치(동일 인물 반복 줄 수)가 있으므로 사용자가 직접 선택·조절할 수 있도록 `scratch/null_weight_selector.html`을 생성하고 기본 브라우저로 엽니다.
+`null.txt`, `null신.txt`, `null신코어.txt`는 가중치(동일 인물 반복 줄 수)가 있으므로 사용자가 직접 선택·조절할 수 있도록 `scratch/null_weight_selector.html`을 생성하고 기본 브라우저로 엽니다.
 
 **HTML UI 필수 사양:**
-- **파일별 탭/전환**: `null.txt`, `신null.txt`, `신코어null.txt`를 각각 선택해 가중치를 조절할 수 있어야 합니다.
+- **파일별 탭/전환**: `null.txt`, `null신.txt`, `null신코어.txt`를 각각 선택해 가중치를 조절할 수 있어야 합니다.
 - **필터 및 검색**: 각 파일 내에서 `전체` / `신규` / `기존` 필터와 이름 검색창을 제공합니다.
 - **큼직한 모던 다크 UI**:
   - 카드 최소 너비 `340px`, 이름 폰트 `19px`, 눈이 편안한 다크 슬레이트 톤.
@@ -39,7 +39,7 @@ ADB로 연결된 태블릿의 `/storage/emulated/0/Download/wildcard/` 폴더에
 
 ### 3단계: 인물 분류 및 파일 업데이트
 사용자가 HTML에서 가중치 선택 결과를 붙여넣으면 Python 스크립트로 로컬 `scratch/wildcard/` 파일들을 업데이트합니다.
-1. **`null.txt` / `신null.txt` / `신코어null.txt`**: 사용자가 선택한 `이름:횟수` 그대로 반복 줄을 생성합니다.
+1. **`null.txt` / `null신.txt` / `null신코어.txt`**: 사용자가 선택한 `이름:횟수` 그대로 반복 줄을 생성합니다.
 2. **`전체.txt`**: 기존 목록에 `신규.txt` 인물을 중복 없이 추가합니다.
 3. **`20대.txt` / `30대.txt` / `40대.txt`**: `전체.txt` 전체 인물을 기준으로 현재 만 나이/연령대에 맞게 분류합니다. (`20대.txt`에는 10대~20대 포함)
 4. **`JYP.txt` / `SM.txt` / `YG.txt` / `배우.txt`**: `신규.txt` 인물 중 해당 소속사·직업군에 맞는 인물을 중복 없이 추가합니다.

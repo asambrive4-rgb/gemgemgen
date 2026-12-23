@@ -216,7 +216,7 @@ class AnalysisSessionPolicyTest {
         // 6. 방향 선택이 있는 경우
         assertTrue(
             AnalysisSessionPolicy.canResetSession(
-                AnalysisUiState(selectedDirectionIds = setOf("dir1"))
+                AnalysisUiState(selectedDirectionId = "dir1")
             )
         )
 

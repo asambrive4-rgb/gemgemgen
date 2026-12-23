@@ -26,94 +26,10 @@ import org.junit.Test
 class AppMaintenanceUseCaseTest {
 
     @Test
-    fun restartGemini_successSingle_returnsSuccessMessage() = runBlocking {
-        val closer = FakeGeminiCloser(CloseGeminiAppResult.Success(closedCount = 1))
-        val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = closer,
-            memoryCleanupGateway = FakeMemoryGateway(MemoryCleanupResult.Success)
-        )
-
-        val result = useCase.restartGemini()
-
-        assertTrue(result is MaintenanceResult.Success)
-        assertEquals("Gemini 앱을 재시작했습니다.", (result as MaintenanceResult.Success).message)
-        assertEquals(1, closer.callCount)
-    }
-
-    @Test
-    fun restartGemini_successMultiple_returnsCountInMessage() = runBlocking {
-        val closer = FakeGeminiCloser(CloseGeminiAppResult.Success(closedCount = 3))
-        val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = closer,
-            memoryCleanupGateway = FakeMemoryGateway(MemoryCleanupResult.Success)
-        )
-
-        val result = useCase.restartGemini()
-
-        assertTrue(result is MaintenanceResult.Success)
-        assertEquals("Gemini 앱 3개를 종료하고 재시작했습니다.", (result as MaintenanceResult.Success).message)
-    }
-
-    @Test
-    fun restartGemini_accessibilityUnavailable_returnsUnavailable() = runBlocking {
-        val closer = FakeGeminiCloser(CloseGeminiAppResult.AccessibilityUnavailable)
-        val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = closer,
-            memoryCleanupGateway = FakeMemoryGateway(MemoryCleanupResult.Success)
-        )
-
-        val result = useCase.restartGemini()
-
-        assertEquals(MaintenanceResult.Unavailable, result)
-    }
-
-    @Test
-    fun restartGemini_recentsUnavailable_returnsFailure() = runBlocking {
-        val closer = FakeGeminiCloser(CloseGeminiAppResult.RecentsUnavailable)
-        val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = closer,
-            memoryCleanupGateway = FakeMemoryGateway(MemoryCleanupResult.Success)
-        )
-
-        val result = useCase.restartGemini()
-
-        assertTrue(result is MaintenanceResult.Failure)
-        assertEquals("최근 앱 화면을 열지 못했습니다.", (result as MaintenanceResult.Failure).message)
-    }
-
-    @Test
-    fun restartGemini_notFound_returnsFailure() = runBlocking {
-        val closer = FakeGeminiCloser(CloseGeminiAppResult.NotFound)
-        val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = closer,
-            memoryCleanupGateway = FakeMemoryGateway(MemoryCleanupResult.Success)
-        )
-
-        val result = useCase.restartGemini()
-
-        assertTrue(result is MaintenanceResult.Failure)
-        assertEquals("최근 앱에서 Gemini를 찾지 못했습니다.", (result as MaintenanceResult.Failure).message)
-    }
-
-    @Test
-    fun restartGemini_failure_returnsFailureWithMessage() = runBlocking {
-        val closer = FakeGeminiCloser(CloseGeminiAppResult.Failure("crash"))
-        val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = closer,
-            memoryCleanupGateway = FakeMemoryGateway(MemoryCleanupResult.Success)
-        )
-
-        val result = useCase.restartGemini()
-
-        assertTrue(result is MaintenanceResult.Failure)
-        assertEquals("Gemini 재시작 실패: crash", (result as MaintenanceResult.Failure).message)
-    }
-
-    @Test
     fun terminateSelf_success_returnsSuccessMessage() = runBlocking {
         val closer = FakeGeminiCloser(CloseGeminiAppResult.Success(closedCount = 1))
         val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = closer,
+            selfAppCloser = closer,
             memoryCleanupGateway = FakeMemoryGateway(MemoryCleanupResult.Success)
         )
 
@@ -121,13 +37,14 @@ class AppMaintenanceUseCaseTest {
 
         assertTrue(result is MaintenanceResult.Success)
         assertEquals("앱을 종료했습니다.", (result as MaintenanceResult.Success).message)
+        assertEquals(1, closer.callCount)
     }
 
     @Test
     fun terminateSelf_notFound_returnsFailure() = runBlocking {
         val closer = FakeGeminiCloser(CloseGeminiAppResult.NotFound)
         val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = closer,
+            selfAppCloser = closer,
             memoryCleanupGateway = FakeMemoryGateway(MemoryCleanupResult.Success)
         )
 
@@ -141,7 +58,6 @@ class AppMaintenanceUseCaseTest {
     fun cleanMemory_success_returnsSuccessMessage() = runBlocking {
         val gateway = FakeMemoryGateway(MemoryCleanupResult.Success)
         val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = FakeGeminiCloser(CloseGeminiAppResult.NotFound),
             memoryCleanupGateway = gateway
         )
 
@@ -156,7 +72,6 @@ class AppMaintenanceUseCaseTest {
     fun cleanMemory_accessibilityUnavailable_returnsUnavailable() = runBlocking {
         val gateway = FakeMemoryGateway(MemoryCleanupResult.AccessibilityUnavailable)
         val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = FakeGeminiCloser(CloseGeminiAppResult.NotFound),
             memoryCleanupGateway = gateway
         )
 
@@ -169,7 +84,6 @@ class AppMaintenanceUseCaseTest {
     fun cleanMemory_inProgress_returnsFailure() = runBlocking {
         val gateway = FakeMemoryGateway(MemoryCleanupResult.InProgress)
         val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = FakeGeminiCloser(CloseGeminiAppResult.NotFound),
             memoryCleanupGateway = gateway
         )
 
@@ -183,7 +97,6 @@ class AppMaintenanceUseCaseTest {
     fun cleanMemory_failure_returnsFailureWithMessage() = runBlocking {
         val gateway = FakeMemoryGateway(MemoryCleanupResult.Failure("timeout"))
         val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = FakeGeminiCloser(CloseGeminiAppResult.NotFound),
             memoryCleanupGateway = gateway
         )
 
@@ -197,7 +110,6 @@ class AppMaintenanceUseCaseTest {
     fun cleanMemory_senderMode_withoutRemoteManager_returnsFailure() = runBlocking {
         val gateway = FakeMemoryGateway(MemoryCleanupResult.Success)
         val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = FakeGeminiCloser(CloseGeminiAppResult.NotFound),
             memoryCleanupGateway = gateway
         )
 
@@ -213,7 +125,6 @@ class AppMaintenanceUseCaseTest {
         val gateway = FakeMemoryGateway(MemoryCleanupResult.Success)
         val remoteGateway = FakeRemoteGateway(cleanMemoryResult = RemoteActionResult.Success, canSend = true)
         val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = FakeGeminiCloser(CloseGeminiAppResult.NotFound),
             memoryCleanupGateway = gateway,
             remoteSenderGateway = ManageRemoteAutomationUseCase(remoteGateway)
         )
@@ -227,34 +138,11 @@ class AppMaintenanceUseCaseTest {
     }
 
     @Test
-    fun customClosers_delegateToRespectiveCloser() = runBlocking {
-        val restartCloser = FakeGeminiCloser(CloseGeminiAppResult.Success(1))
-        val selfCloser = FakeGeminiCloser(CloseGeminiAppResult.Success(3))
-        val memoryGateway = FakeMemoryGateway(MemoryCleanupResult.Success)
-
-        val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = restartCloser,
-            selfAppCloser = selfCloser,
-            memoryCleanupGateway = memoryGateway
-        )
-
-        useCase.restartGemini()
-        assertEquals(1, restartCloser.callCount)
-        assertEquals(0, selfCloser.callCount)
-
-        useCase.terminateSelf()
-        assertEquals(1, restartCloser.callCount)
-        assertEquals(1, selfCloser.callCount)
-    }
-
-    @Test
     fun cleanMemory_senderMode_withManageRemoteAutomation_success() = runBlocking {
-        val closer = FakeGeminiCloser(CloseGeminiAppResult.NotFound)
         val memoryGateway = FakeMemoryGateway(MemoryCleanupResult.Success)
         val remoteGateway = FakeRemoteGateway(cleanMemoryResult = RemoteActionResult.Success, canSend = true)
         val manageRemote = ManageRemoteAutomationUseCase(remoteGateway)
         val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = closer,
             memoryCleanupGateway = memoryGateway,
             remoteSenderGateway = manageRemote
         )
@@ -269,7 +157,6 @@ class AppMaintenanceUseCaseTest {
 
     @Test
     fun cleanMemory_senderMode_withManageRemoteAutomation_failure() = runBlocking {
-        val closer = FakeGeminiCloser(CloseGeminiAppResult.NotFound)
         val memoryGateway = FakeMemoryGateway(MemoryCleanupResult.Success)
         val remoteGateway = FakeRemoteGateway(
             cleanMemoryResult = RemoteActionResult.Failure("연결 시간 초과"),
@@ -277,7 +164,6 @@ class AppMaintenanceUseCaseTest {
         )
         val manageRemote = ManageRemoteAutomationUseCase(remoteGateway)
         val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = closer,
             memoryCleanupGateway = memoryGateway,
             remoteSenderGateway = manageRemote
         )
@@ -292,10 +178,8 @@ class AppMaintenanceUseCaseTest {
 
     @Test
     fun cleanLocalMemory_invokesGatewayDirectly() = runBlocking {
-        val closer = FakeGeminiCloser(CloseGeminiAppResult.NotFound)
         val memoryGateway = FakeMemoryGateway(MemoryCleanupResult.Success)
         val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = closer,
             memoryCleanupGateway = memoryGateway
         )
 
@@ -308,12 +192,10 @@ class AppMaintenanceUseCaseTest {
 
     @Test
     fun cleanRemoteMemory_withManageRemoteAutomation_invokesRemoteDirectly() = runBlocking {
-        val closer = FakeGeminiCloser(CloseGeminiAppResult.NotFound)
         val memoryGateway = FakeMemoryGateway(MemoryCleanupResult.Success)
         val remoteGateway = FakeRemoteGateway(cleanMemoryResult = RemoteActionResult.Success, canSend = true)
         val manageRemote = ManageRemoteAutomationUseCase(remoteGateway)
         val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = closer,
             memoryCleanupGateway = memoryGateway,
             remoteSenderGateway = manageRemote
         )
@@ -327,10 +209,8 @@ class AppMaintenanceUseCaseTest {
 
     @Test
     fun cleanRemoteMemory_withoutRemoteManager_returnsFailure() = runBlocking {
-        val closer = FakeGeminiCloser(CloseGeminiAppResult.NotFound)
         val memoryGateway = FakeMemoryGateway(MemoryCleanupResult.Success)
         val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = closer,
             memoryCleanupGateway = memoryGateway
         )
 
@@ -347,7 +227,6 @@ class AppMaintenanceUseCaseTest {
         )
         val remoteGateway = FakeRemoteGateway(canSend = true)
         val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = FakeGeminiCloser(CloseGeminiAppResult.NotFound),
             memoryCleanupGateway = FakeMemoryGateway(MemoryCleanupResult.Success),
             remoteSenderGateway = ManageRemoteAutomationUseCase(remoteGateway),
             geminiAccountSwitchGateway = accountGateway
@@ -403,7 +282,6 @@ class AppMaintenanceUseCaseTest {
             canSend = true
         )
         val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = FakeGeminiCloser(CloseGeminiAppResult.NotFound),
             memoryCleanupGateway = FakeMemoryGateway(MemoryCleanupResult.Success),
             remoteSenderGateway = ManageRemoteAutomationUseCase(remoteGateway),
             geminiAccountSwitchGateway = accountGateway
@@ -436,7 +314,6 @@ class AppMaintenanceUseCaseTest {
             canSend = true
         )
         val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = FakeGeminiCloser(CloseGeminiAppResult.NotFound),
             memoryCleanupGateway = FakeMemoryGateway(MemoryCleanupResult.Success),
             remoteSenderGateway = ManageRemoteAutomationUseCase(remoteGateway),
             geminiAccountSwitchGateway = accountGateway
@@ -467,7 +344,6 @@ class AppMaintenanceUseCaseTest {
             canSend = false
         )
         val useCase = AppMaintenanceUseCase(
-            geminiRestartCloser = FakeGeminiCloser(CloseGeminiAppResult.NotFound),
             memoryCleanupGateway = FakeMemoryGateway(MemoryCleanupResult.Success),
             remoteSenderGateway = ManageRemoteAutomationUseCase(remoteGateway),
             geminiAccountSwitchGateway = accountGateway

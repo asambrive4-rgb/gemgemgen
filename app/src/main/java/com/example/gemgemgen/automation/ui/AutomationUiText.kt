@@ -2,15 +2,12 @@
 package com.example.gemgemgen.automation.ui
 
 import com.example.gemgemgen.automation.domain.AutomationRunState
-import com.example.gemgemgen.automation.domain.GeminiAppControlBlockReason
 import com.example.gemgemgen.automation.domain.PromptParagraphMessageKey
 import com.example.gemgemgen.automation.domain.SelfAppControlBlockReason
 import com.example.gemgemgen.automation.domain.AutomationMode
 
 object AutomationUiText {
-    const val GEMINI_RESTART_STARTING_TEXT: String = "Gemini 재시작 중..."
     const val SELF_APP_TERMINATE_STARTING_TEXT: String = "앱 종료 중..."
-    const val GEMINI_RESTART_CANCELED_TEXT: String = "Gemini 재시작을 취소했습니다."
     const val SELF_APP_TERMINATE_CANCELED_TEXT: String = "앱 종료를 취소했습니다."
     const val MEMORY_CLEANUP_SCHEDULED_TEXT: String = "자동화 종료 후 메모리 정리가 예약되었습니다."
     const val MEMORY_CLEANUP_SCHEDULE_CANCELED_TEXT: String = "메모리 정리 예약이 취소되었습니다."
@@ -62,10 +59,6 @@ object AutomationUiText {
         }
     }
 
-    fun geminiRestartUnavailableMessage(state: AutomationUiState): String {
-        return geminiRestartUnavailableMessage(state.geminiRestartBlockReason)
-    }
-
     fun selfAppTerminateUnavailableMessage(state: AutomationUiState): String {
         return selfAppTerminateUnavailableMessage(state.selfCloseBlockReason)
     }
@@ -77,20 +70,6 @@ object AutomationUiText {
             SelfAppControlBlockReason.AlreadyInProgress ->
                 "앱 종료가 이미 진행 중입니다."
             null -> "앱 종료를 지금 실행할 수 없습니다."
-        }
-    }
-
-    fun geminiRestartUnavailableMessage(reason: GeminiAppControlBlockReason?): String {
-        return when (reason) {
-            GeminiAppControlBlockReason.AutomationRunning ->
-                "자동화 중에는 Gemini를 재시작할 수 없습니다."
-            GeminiAppControlBlockReason.AlreadyInProgress ->
-                "Gemini 재시작이 이미 진행 중입니다."
-            GeminiAppControlBlockReason.GeminiNotInstalled ->
-                "Gemini 앱이 설치되어 있지 않습니다."
-            GeminiAppControlBlockReason.AccessibilityDisabled ->
-                "접근성 서비스를 먼저 켜주세요."
-            null -> "Gemini 재시작을 지금 실행할 수 없습니다."
         }
     }
 

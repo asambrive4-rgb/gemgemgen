@@ -18,6 +18,19 @@ import com.example.gemgemgen.core.credential.domain.MODEL_GEMINI_3_5_FLASH_LITE
 import com.example.gemgemgen.core.credential.domain.MODEL_GROK_4_5
 import com.example.gemgemgen.core.credential.domain.GeminiApiKeySummary
 
+const val MAX_ANALYSIS_RESULT_HISTORY = 5
+
+/** 인메모리 결과 히스토리 항목. 새 생성 결과가 아쉬울 때 이전 배치로 바로 되돌리기 위해 보관한다. */
+data class AnalysisResultSnapshot(
+    val candidates: List<String>,
+    val presentation: AnalysisResultPresentation,
+    val category: AnalysisCategory,
+    val targetSegment: AnalysisTargetSegment?,
+    val variationGoal: String,
+    val resultFileName: String,
+    val selectedCandidateIndex: Int? = null
+)
+
 data class AnalysisUiState(
     val sourcePrompt: String = "",
     val selectedCategory: AnalysisCategory = DEFAULT_ANALYSIS_CATEGORY,
@@ -29,7 +42,7 @@ data class AnalysisUiState(
     val message: String = "",
     val warning: String = "",
     val txtCount: Int = AnalysisTxtCountPolicy.DEFAULT_COUNT,
-    val selectedDirectionIds: Set<String> = emptySet(),
+    val selectedDirectionId: String? = null,
     val customHint: String = "",
     /** 사용자가 직접 만든 추천 방향 칩. 앱을 껐다 켜도 유지된다. */
     val userDirections: List<AnalysisDirection> = emptyList(),
@@ -43,6 +56,10 @@ data class AnalysisUiState(
     val generatedCandidates: List<String> = emptyList(),
     /** 마지막 생성 결과의 표시 방식. 후보가 비면 [AnalysisResultPresentation.NONE]. */
     val resultPresentation: AnalysisResultPresentation = AnalysisResultPresentation.NONE,
+    /** 최근 생성 결과 인메모리 히스토리 (최대 [MAX_ANALYSIS_RESULT_HISTORY]건). */
+    val resultHistory: List<AnalysisResultSnapshot> = emptyList(),
+    /** 현재 화면에 표시 중인 [resultHistory] 인덱스. 비어 있으면 -1. */
+    val activeHistoryIndex: Int = -1,
     /** 생성 성공 시마다 증가하여 결과 카드로 자동 스크롤을 트리거한다. */
     val generationSuccessEventId: Int = 0,
     /** 「생성」카드 모드에서 자동화 프롬프트에 적용한 후보 인덱스. 없으면 null. */
@@ -76,7 +93,7 @@ data class AnalysisUiState(
     /** 자동 마스킹 모델을 통한 분석이 필요한지 여부 (캐시 미스 등) */
     val needsMaskingAnalysis: Boolean = true
 ) {
-    /** 화면에 보이는 칩 전체(기본 + 사용자). 가나다순. 인스턴스당 1회만 병합·정렬합니다. */
+    /** 화면에 보이는 칩 전체(기본 6개 고정 순 + 사용자 가나다순). 인스턴스당 1회만 병합합니다. */
     val allDirections: List<AnalysisDirection> by lazy(LazyThreadSafetyMode.NONE) {
         AnalysisDirectionCatalog.merged(userDirections)
     }
@@ -121,6 +138,12 @@ data class AnalysisUiState(
             category = selectedCategory,
             canGenerate = canGenerate
         )
+
+    val canNavigatePreviousHistory: Boolean
+        get() = resultHistory.size > 1 && activeHistoryIndex > 0
+
+    val canNavigateNextHistory: Boolean
+        get() = resultHistory.size > 1 && activeHistoryIndex in 0 until resultHistory.lastIndex
 
     val canCopyOrSave: Boolean
         get() = AnalysisSessionPolicy.canCopyOrSave(
@@ -191,7 +214,7 @@ fun AnalysisSessionPolicy.canResetSession(
         selectedCategory = state.selectedCategory,
         hasTargetSegment = state.targetSegment != null,
         hasGeneratedCandidates = state.generatedCandidates.isNotEmpty(),
-        hasSelectedDirections = state.selectedDirectionIds.isNotEmpty(),
+        hasSelectedDirections = state.selectedDirectionId != null,
         customHint = state.customHint,
         txtCount = state.txtCount,
         resultFileName = state.resultFileName,

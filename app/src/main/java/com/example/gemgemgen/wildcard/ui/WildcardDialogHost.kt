@@ -1,4 +1,4 @@
-// 역할: 와일드카드 화면의 활성 다이얼로그 상태를 판별하고 파일 관리 및 AI 분류 다이얼로그를 통합 표시하는 호스트 컴포넌트입니다.
+// 역할: 와일드카드 화면의 활성 다이얼로그 상태를 판별하고 파일 관리, 카테고리 지정/관리 및 AI 분류 다이얼로그를 통합 표시하는 호스트 컴포넌트입니다.
 package com.example.gemgemgen.wildcard.ui
 
 import androidx.compose.foundation.layout.Arrangement
@@ -25,8 +25,10 @@ import com.example.gemgemgen.ui.theme.AppTheme
 import com.example.gemgemgen.ui.theme.NeuButton
 import com.example.gemgemgen.ui.theme.NeuConfigDialogContent
 import com.example.gemgemgen.ui.theme.appTextFieldColors
+import com.example.gemgemgen.wildcard.domain.WildcardCategoryPolicy
 import com.example.gemgemgen.wildcard.domain.WildcardClassifyResult
 import com.example.gemgemgen.wildcard.domain.WildcardClassifySaveEntry
+import com.example.gemgemgen.wildcard.domain.WildcardTextFile
 
 sealed interface WildcardDialogType {
     data object None : WildcardDialogType
@@ -52,6 +54,15 @@ sealed interface WildcardDialogType {
         val error: String
     ) : WildcardDialogType
     data class ClassifyOverwrite(val fileNames: List<String>) : WildcardDialogType
+    data class AssignCategory(
+        val file: WildcardTextFile,
+        val categories: List<String>,
+        val currentCategory: String?
+    ) : WildcardDialogType
+    data class ManageCategories(
+        val categories: List<String>,
+        val categoryCounts: Map<String, Int>
+    ) : WildcardDialogType
 }
 
 fun deriveActiveWildcardDialog(uiState: WildcardUiState): WildcardDialogType {
@@ -89,6 +100,22 @@ fun deriveActiveWildcardDialog(uiState: WildcardUiState): WildcardDialogType {
             WildcardDialogType.NewFile(uiState.newFileName, uiState.error)
         uiState.showDeriveFileDialog ->
             WildcardDialogType.DeriveFile(uiState.deriveFileName, uiState.selectedLineIndices.size, uiState.error)
+        uiState.showCategoryManageDialog ->
+            WildcardDialogType.ManageCategories(
+                categories = uiState.categoryState.categories,
+                categoryCounts = uiState.categoryState.categories.associateWith { category ->
+                    WildcardCategoryPolicy.countFiles(uiState.files, uiState.categoryState, category)
+                }
+            )
+        uiState.categoryAssignTarget != null ->
+            WildcardDialogType.AssignCategory(
+                file = uiState.categoryAssignTarget,
+                categories = uiState.categoryState.categories,
+                currentCategory = WildcardCategoryPolicy.categoryOf(
+                    uiState.categoryState,
+                    uiState.categoryAssignTarget.fileName
+                )
+            )
         else ->
             WildcardDialogType.None
     }
@@ -114,6 +141,8 @@ internal fun WildcardDialogHost(
             is WildcardDialogType.ClassifyCriteria -> actions.classify.dismissClassifyCriteriaDialog()
             is WildcardDialogType.ClassifyPreview -> actions.classify.dismissClassifyPreview()
             is WildcardDialogType.ClassifyOverwrite -> actions.classify.dismissClassifyOverwrite()
+            is WildcardDialogType.AssignCategory -> actions.dismissCategoryAssignDialog()
+            is WildcardDialogType.ManageCategories -> actions.dismissManageCategoriesDialog()
         }
     }
 
@@ -179,6 +208,23 @@ internal fun WildcardDialogHost(
                 dialog = targetDialog,
                 actions = actions.classify,
                 isFileOperationInProgress = isFileOperationInProgress
+            )
+            is WildcardDialogType.AssignCategory -> AssignCategoryDialogContent(
+                dialog = targetDialog,
+                onSelectCategory = actions::assignFileCategory,
+                onManageCategories = {
+                    actions.dismissCategoryAssignDialog()
+                    actions.requestManageCategories()
+                },
+                onDismiss = actions::dismissCategoryAssignDialog
+            )
+            is WildcardDialogType.ManageCategories -> ManageCategoriesDialogContent(
+                dialog = targetDialog,
+                onAddCategory = actions::addCategory,
+                onRenameCategory = actions::renameCategory,
+                onDeleteCategory = actions::deleteCategory,
+                onMoveCategory = actions::moveCategory,
+                onDismiss = actions::dismissManageCategoriesDialog
             )
         }
     }

@@ -1,4 +1,4 @@
-// 역할: 원격 기기 자동 연결, 연결 해제, 연결 새로고침(오류 상태 초기화), 자원 회수, 자동화 요청 송신, 메모리 정리, Gemini 계정 전환 및 강제 중지를 조율하며 RemoteAutomationSenderGateway를 구현합니다.
+// 역할: 원격 기기 자동 연결, 연결 해제, 연결 새로고침(오류 상태 초기화), 일반 모드 피어 탐색·계정 전환, 자원 회수, 자동화 요청 송신, 메모리 정리, Gemini 계정 전환 및 강제 중지를 조율하며 RemoteAutomationSenderGateway를 구현합니다.
 package com.example.gemgemgen.remote.usecase
 
 import com.example.gemgemgen.automation.domain.AutomationRunState
@@ -66,6 +66,17 @@ class ManageRemoteAutomationUseCase(
             return RemoteActionResult.Failure("연결된 수신 기기를 찾지 못했습니다.")
         }
         return gateway.switchGeminiAccount(email = email, alias = alias)
+    }
+
+    fun refreshNormalPeerDiscovery() {
+        gateway.refreshNormalPeerDiscovery()
+    }
+
+    override suspend fun switchNormalPeerGeminiAccount(email: String, alias: String): RemoteActionResult {
+        if (status.value.mode != AutomationMode.NORMAL) {
+            return RemoteActionResult.Failure("일반 모드에서만 원격 계정 전환을 사용할 수 있습니다.")
+        }
+        return gateway.switchNormalPeerGeminiAccount(email = email, alias = alias)
     }
 
     override suspend fun start(request: AutomationRunRequest): RemoteActionResult {

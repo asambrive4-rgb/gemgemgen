@@ -2,6 +2,7 @@
 package com.example.gemgemgen.analysis.usecase
 
 import com.example.gemgemgen.analysis.domain.AnalysisCategory
+import com.example.gemgemgen.analysis.domain.AnalysisDirection
 import com.example.gemgemgen.analysis.domain.DEFAULT_ANALYSIS_CATEGORY
 import com.example.gemgemgen.analysis.domain.AnalysisMaskingPolicy
 import com.example.gemgemgen.core.credential.domain.AnalysisProvider
@@ -26,7 +27,7 @@ data class ExecuteAnalysisGenerationRequest(
     val targetSegment: AnalysisTargetSegment?,
     val cache: AnalysisReportCache?,
     val count: Int,
-    val selectedHints: List<String> = emptyList(),
+    val selectedDirection: AnalysisDirection? = null,
     val customHint: String = "",
     val maskingProvider: AnalysisProvider,
     val hasMaskingCredential: Boolean,
@@ -68,7 +69,7 @@ class ExecuteAnalysisGenerationUseCase(
             category = request.category,
             targetSegment = request.targetSegment,
             cache = request.cache,
-            selectedHints = request.selectedHints,
+            selectedDirection = request.selectedDirection,
             customHint = request.customHint
         )
         val blockedReason = AnalysisSessionPolicy.evaluateStartBlockReason(
@@ -98,7 +99,7 @@ class ExecuteAnalysisGenerationUseCase(
                 category = category,
                 existingTarget = request.targetSegment,
                 cache = request.cache,
-                selectedHints = request.selectedHints,
+                selectedDirection = request.selectedDirection,
                 customHint = request.customHint,
                 needsAnalyze = needsMaskingAnalysis
             )
@@ -119,7 +120,7 @@ class ExecuteAnalysisGenerationUseCase(
                 targetSegment = ensured.target,
                 analysisReport = ensured.report,
                 count = request.count,
-                selectedHints = request.selectedHints,
+                selectedDirection = request.selectedDirection,
                 customHint = request.customHint
             )
             coroutineContext.ensureActive()

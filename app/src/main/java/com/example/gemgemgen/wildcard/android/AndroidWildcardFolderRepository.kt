@@ -1,4 +1,4 @@
-// 역할: Jetpack DataStore를 통해 와일드카드 폴더 URI 경로 및 상용구 연동 대상 파일 목록을 영구 저장하고 권한과 실시간 변경 Flow를 제공합니다.
+// 역할: Jetpack DataStore를 통해 와일드카드 폴더 URI 경로, 상용구 연동 파일 목록 및 카테고리 매핑을 영구 저장하고 실시간 변경 Flow를 제공합니다.
 package com.example.gemgemgen.wildcard.android
 
 import android.content.Context
@@ -12,9 +12,14 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.gemgemgen.core.android.DataStoreInitialLoadGate
 import com.example.gemgemgen.core.android.safeData
+import com.example.gemgemgen.wildcard.domain.WildcardCategoryDefaults
+import com.example.gemgemgen.wildcard.domain.WildcardCategoryState
 import com.example.gemgemgen.wildcard.usecase.FolderSelectionResult
+import com.example.gemgemgen.wildcard.usecase.WildcardCategoryRepository
 import com.example.gemgemgen.wildcard.usecase.WildcardFolderRepository
 import com.example.gemgemgen.wildcard.usecase.WildcardLinkedFilesRepository
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,11 +37,12 @@ private val Context.wildcardFolderDataStore: DataStore<Preferences> by preferenc
 class AndroidWildcardFolderRepository(
     private val context: Context,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-) : WildcardFolderRepository, WildcardLinkedFilesRepository {
+) : WildcardFolderRepository, WildcardLinkedFilesRepository, WildcardCategoryRepository {
     @Volatile
     private var cachedLinkedFiles: Set<String>? = null
     private val linkedLoadGate = DataStoreInitialLoadGate()
     private val linkedWriteMutex = Mutex()
+    private val categoryWriteMutex = Mutex()
 
     init {
         scope.launch {
@@ -91,10 +97,68 @@ class AndroidWildcardFolderRepository(
         }
     }
 
+    override fun observeCategoryState(): Flow<WildcardCategoryState> {
+        return context.applicationContext.wildcardFolderDataStore.safeData
+            .map { preferences ->
+                val raw = preferences[KEY_CATEGORY_STATE]
+                if (raw.isNullOrBlank()) {
+                    WildcardCategoryDefaults.initialState()
+                } else {
+                    decodeCategoryState(raw) ?: WildcardCategoryDefaults.initialState()
+                }
+            }
+    }
+
+    override suspend fun saveCategoryState(state: WildcardCategoryState) {
+        val encoded = encodeCategoryState(state)
+        categoryWriteMutex.withLock {
+            context.applicationContext.wildcardFolderDataStore.edit { preferences ->
+                preferences[KEY_CATEGORY_STATE] = encoded
+            }
+        }
+    }
+
+    private fun encodeCategoryState(state: WildcardCategoryState): String {
+        val root = JSONObject()
+        val categoriesArray = JSONArray()
+        state.categories.forEach { categoriesArray.put(it) }
+        val mappingsObject = JSONObject()
+        state.fileCategories.forEach { (fileName, category) ->
+            mappingsObject.put(fileName, category)
+        }
+        root.put("categories", categoriesArray)
+        root.put("fileCategories", mappingsObject)
+        return root.toString()
+    }
+
+    private fun decodeCategoryState(raw: String): WildcardCategoryState? = runCatching {
+        val root = JSONObject(raw)
+        val categoriesArray = root.optJSONArray("categories") ?: JSONArray()
+        val categories = buildList {
+            for (i in 0 until categoriesArray.length()) {
+                val name = categoriesArray.optString(i).trim()
+                if (name.isNotBlank()) add(name)
+            }
+        }
+        val mappingsObject = root.optJSONObject("fileCategories") ?: JSONObject()
+        val fileCategories = buildMap {
+            val keys = mappingsObject.keys()
+            while (keys.hasNext()) {
+                val fileName = keys.next()
+                val category = mappingsObject.optString(fileName).trim()
+                if (fileName.isNotBlank() && category.isNotBlank()) {
+                    put(fileName, category)
+                }
+            }
+        }
+        WildcardCategoryState(categories = categories, fileCategories = fileCategories)
+    }.getOrNull()
+
     companion object {
         const val DATASTORE_NAME = "wildcard_preferences"
         val KEY_FOLDER_URI = stringPreferencesKey("folder_uri")
         val KEY_LINKED_FILES = stringSetPreferencesKey("linked_autocomplete_files")
+        val KEY_CATEGORY_STATE = stringPreferencesKey("wildcard_category_state")
 
         @Volatile
         private var cachedFolderUri: Uri? = null

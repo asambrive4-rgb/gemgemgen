@@ -100,31 +100,7 @@ class AutomationUiStateTest {
     }
 
     @Test
-    fun canCloseGemini_requiresGeminiAccessibilityAndIdleState() {
-        assertTrue(
-            AutomationUiState(environmentStatus = readyEnvironment()).canCloseGemini
-        )
-
-        assertFalse(
-            AutomationUiState(
-                environmentStatus = readyEnvironment().copy(isAccessibilityServiceEnabled = false)
-            ).canCloseGemini
-        )
-
-        assertFalse(
-            AutomationUiState(
-                environmentStatus = readyEnvironment(),
-                automationState = AutomationRunState.Running("실행 중")
-            ).canCloseGemini
-        )
-
-        assertFalse(
-            AutomationUiState(
-                environmentStatus = readyEnvironment(),
-                maintenanceState = MaintenanceState(isBusy = true)
-            ).canCloseGemini
-        )
-
+    fun canCloseSelfApp_blockedWhileMaintenanceBusy() {
         assertFalse(
             AutomationUiState(
                 environmentStatus = readyEnvironment(),

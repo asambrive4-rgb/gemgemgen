@@ -1,4 +1,4 @@
-// 역할: 다중 계정 모달의 수직 목록에 표시되는 컴팩트 구글 계정 사용량 카드(토스 침전 바닥형 부유 카드, 대표 계정 6dp 풀높이 플러시 액센트 바, 테마별 원형 체크마크 인디케이터, 8dp 게이지 바, 우측 상단 계정 전환(롱프레스 시 전환 후 자동화 시작)·수신 기기 선행 예약 생성 버튼 유지, 자동화 후 반영 확인 중 및 날짜 포함 갱신 시각 표시, 표준 회색 알약 버튼 기반 확인 UI, 소진 Dim UI)를 제공합니다.
+// 역할: 다중 계정 모달의 수직 목록에 표시되는 컴팩트 구글 계정 사용량 카드(토스 침전 바닥형 부유 카드, 대표 계정 6dp 풀높이 플러시 액센트 바, 테마별 원형 체크마크 인디케이터, 8dp 게이지 바, 우측 상단 계정 전환(롱프레스 시 전환 후 자동화 시작)·수신 기기 선행 예약 생성·일반 모드 상대 기기 원격 전환 버튼 유지, 자동화 후 반영 확인 중 표시, 표준 회색 알약 버튼 기반 확인 UI, 소진 Dim UI)를 제공합니다.
 package com.example.gemgemgen.usage.ui
 
 import androidx.compose.animation.AnimatedVisibility
@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -80,10 +81,6 @@ import com.example.gemgemgen.usage.domain.GeminiQuotaExhaustionReason
 import com.example.gemgemgen.usage.domain.GeminiUsageParser
 import com.example.gemgemgen.usage.domain.GeminiUsageState
 import com.example.gemgemgen.usage.domain.GeminiUsageWarningLevel
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 
 /**
  * 다중 계정 수직 목록 모달의 개별 계정 카드 컴포넌트.
@@ -104,6 +101,7 @@ private fun AccountActionPillButton(
     contentColor: Color,
     contentDesc: String,
     stateDesc: String? = null,
+    isLoading: Boolean = false,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     onLongClickLabel: String? = null
@@ -132,12 +130,20 @@ private fun AccountActionPillButton(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = contentColor,
-                modifier = Modifier.size(13.dp)
-            )
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(13.dp),
+                    strokeWidth = 1.8.dp,
+                    color = contentColor
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelSmall,
@@ -163,6 +169,9 @@ fun GeminiAccountRowCard(
     onSwitchAccount: (() -> Unit)? = null,
     onSwitchAndStartAccount: (() -> Unit)? = null,
     onReserveAccount: (() -> Unit)? = null,
+    onSwitchNormalPeerAccount: (() -> Unit)? = null,
+    isNormalPeerConnected: Boolean = false,
+    isSwitchingNormalPeer: Boolean = false,
     isReserveEnabled: Boolean = true,
     onMoveAccountGroup: ((GeminiAccountGroup) -> Unit)? = null,
     onToggleManualExhaustion: ((Boolean) -> Unit)? = null,
@@ -288,15 +297,6 @@ fun GeminiAccountRowCard(
                             fontSize = 11.sp,
                             maxLines = 1
                         )
-                    } else if (displayedSuccess != null && displayedSuccess.updatedAt > 0L) {
-                        Text(
-                            text = "· ${formatAccountUpdatedAtTime(displayedSuccess.updatedAt, nowMillis)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = AppTheme.colors.textSecondary,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 11.5.sp,
-                            maxLines = 1
-                        )
                     }
                 }
 
@@ -341,6 +341,35 @@ fun GeminiAccountRowCard(
                             contentDesc = "${entry.profile.displayAlias} 수신 기기 예약 생성",
                             stateDesc = if (isReserveEnabled) "사용 가능" else "사용 불가",
                             onClick = onReserveAccount
+                        )
+                    }
+
+                    if (onSwitchNormalPeerAccount != null) {
+                        val isActivePeerColor = isNormalPeerConnected || isSwitchingNormalPeer
+                        val peerBg = if (isActivePeerColor) {
+                            AppTheme.colors.accent.copy(alpha = 0.14f)
+                        } else {
+                            AppTheme.colors.insetBed
+                        }
+                        val peerFg = if (isActivePeerColor) {
+                            AppTheme.colors.accent
+                        } else {
+                            AppTheme.colors.textSecondary.copy(alpha = 0.48f)
+                        }
+                        val peerStateDesc = when {
+                            isSwitchingNormalPeer -> "전환 중"
+                            isNormalPeerConnected -> "상대 기기 연결됨"
+                            else -> "상대 기기 미연결"
+                        }
+                        AccountActionPillButton(
+                            text = "원격",
+                            icon = Icons.Default.Devices,
+                            containerColor = peerBg,
+                            contentColor = peerFg,
+                            contentDesc = "${entry.profile.displayAlias} 상대 기기 계정 전환",
+                            stateDesc = peerStateDesc,
+                            isLoading = isSwitchingNormalPeer,
+                            onClick = onSwitchNormalPeerAccount
                         )
                     }
 
@@ -950,29 +979,6 @@ private fun AccountLoadingRow() {
             fontSize = 11.sp
         )
     }
-}
-
-private val accountUpdatedAtSameDayFormatter = ThreadLocal.withInitial {
-    SimpleDateFormat("HH:mm 갱신", Locale.KOREA)
-}
-
-private val accountUpdatedAtWithDateFormatter = ThreadLocal.withInitial {
-    SimpleDateFormat("M/d HH:mm 갱신", Locale.KOREA)
-}
-
-private fun formatAccountUpdatedAtTime(updatedAt: Long, nowMillis: Long): String {
-    return runCatching {
-        val updatedCal = Calendar.getInstance().apply { timeInMillis = updatedAt }
-        val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
-        val isSameDay = updatedCal.get(Calendar.YEAR) == nowCal.get(Calendar.YEAR) &&
-            updatedCal.get(Calendar.DAY_OF_YEAR) == nowCal.get(Calendar.DAY_OF_YEAR)
-        val formatter = if (isSameDay) {
-            accountUpdatedAtSameDayFormatter.get() ?: SimpleDateFormat("HH:mm 갱신", Locale.KOREA)
-        } else {
-            accountUpdatedAtWithDateFormatter.get() ?: SimpleDateFormat("M/d HH:mm 갱신", Locale.KOREA)
-        }
-        formatter.format(Date(updatedAt))
-    }.getOrDefault("")
 }
 
 /**

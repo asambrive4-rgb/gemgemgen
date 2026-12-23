@@ -2,14 +2,12 @@
 package com.example.gemgemgen.automation.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import com.example.gemgemgen.core.brand.GeminiGradientLogo
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -36,7 +34,9 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.VerticalAlignBottom
 import androidx.compose.material.icons.filled.VerticalAlignTop
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -70,7 +70,6 @@ internal fun PromptActionRow(
     promptTemplateState: TextFieldState,
     isParagraphSelectionMode: Boolean = false,
     onToggleParagraphSelectionMode: () -> Unit = {},
-    canCloseGemini: Boolean,
     canCloseSelfApp: Boolean,
     canCleanMemory: Boolean,
     isMemoryCleanupScheduled: Boolean = false,
@@ -81,7 +80,6 @@ internal fun PromptActionRow(
     historyDotCount: Int,
     activeHistoryDotIndex: Int,
     canCopyPrompt: Boolean,
-    onCloseGeminiApp: () -> Unit,
     onCleanDeviceMemory: () -> Unit,
     onTerminateSelfApp: () -> Unit,
     onNavigateHistoryBack: () -> Unit,
@@ -91,6 +89,10 @@ internal fun PromptActionRow(
     onOpenInstructionConfigDialog: (InstructionTab) -> Unit,
     onImportFromClipboard: () -> Unit,
     onCopyPromptToClipboard: () -> Unit,
+    showCotCopyButton: Boolean = true,
+    isCotCopyButtonEnabled: Boolean = true,
+    isCopyingCot: Boolean = false,
+    onCopyGeminiCot: () -> Unit = {},
     showVariationButton: Boolean = true,
     isVariationButtonEnabled: Boolean = true,
     variationAutomationState: AutomationRunState = AutomationRunState.Idle,
@@ -102,19 +104,21 @@ internal fun PromptActionRow(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        // 1행: 시스템 & 디바이스 관리 바 (앱 종료, 리셋, 메모리 정리 ── 변주, 문단 편집)
+        // 1행: 시스템 & 디바이스 관리 바 (앱 종료, 메모리 정리 ── CoT, 변주, 문단 편집)
         PromptSystemDeviceBar(
             promptTemplateState = promptTemplateState,
             canCloseSelfApp = canCloseSelfApp,
-            canCloseGemini = canCloseGemini,
             canCleanMemory = canCleanMemory,
             isMemoryCleanupScheduled = isMemoryCleanupScheduled,
             isMaintenanceBusy = isMaintenanceBusy,
             isParagraphSelectionMode = isParagraphSelectionMode,
             onTerminateSelfApp = onTerminateSelfApp,
-            onCloseGeminiApp = onCloseGeminiApp,
             onCleanDeviceMemory = onCleanDeviceMemory,
             onToggleParagraphSelectionMode = onToggleParagraphSelectionMode,
+            showCotCopyButton = showCotCopyButton,
+            isCotCopyButtonEnabled = isCotCopyButtonEnabled,
+            isCopyingCot = isCopyingCot,
+            onCopyGeminiCot = onCopyGeminiCot,
             showVariationButton = showVariationButton,
             isVariationButtonEnabled = isVariationButtonEnabled,
             variationAutomationState = variationAutomationState,
@@ -154,15 +158,17 @@ internal fun PromptActionRow(
 internal fun PromptSystemDeviceBar(
     promptTemplateState: TextFieldState,
     canCloseSelfApp: Boolean,
-    canCloseGemini: Boolean,
     canCleanMemory: Boolean,
     isMemoryCleanupScheduled: Boolean,
     isMaintenanceBusy: Boolean,
     isParagraphSelectionMode: Boolean,
     onTerminateSelfApp: () -> Unit,
-    onCloseGeminiApp: () -> Unit,
     onCleanDeviceMemory: () -> Unit,
     onToggleParagraphSelectionMode: () -> Unit,
+    showCotCopyButton: Boolean = true,
+    isCotCopyButtonEnabled: Boolean = true,
+    isCopyingCot: Boolean = false,
+    onCopyGeminiCot: () -> Unit = {},
     showVariationButton: Boolean = true,
     isVariationButtonEnabled: Boolean = true,
     variationAutomationState: AutomationRunState = AutomationRunState.Idle,
@@ -202,29 +208,6 @@ internal fun PromptSystemDeviceBar(
             }
 
             PebbleButton(
-                onClick = onCloseGeminiApp,
-                enabled = canCloseGemini && !isMaintenanceBusy,
-                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 2.dp),
-                modifier = Modifier.semantics { contentDescription = "Gemini 앱 리셋" }
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Image(
-                        imageVector = GeminiGradientLogo,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "리셋",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            PebbleButton(
                 onClick = onCleanDeviceMemory,
                 enabled = canCleanMemory && !isMaintenanceBusy,
                 isHighlighted = isMemoryCleanupScheduled,
@@ -242,11 +225,19 @@ internal fun PromptSystemDeviceBar(
             }
         }
 
-        // 우측: [변주] (일반 버튼 처리) + [문단 편집]
+        // 우측: [CoT] + [변주] (일반 버튼 처리) + [문단 편집]
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (showCotCopyButton) {
+                CotCopyButton(
+                    isCopyingCot = isCopyingCot,
+                    enabled = isCotCopyButtonEnabled,
+                    onClick = onCopyGeminiCot
+                )
+            }
+
             if (showVariationButton) {
                 PebbleButton(
                     onClick = {
@@ -531,6 +522,45 @@ internal fun PebbleButton(
             horizontalArrangement = Arrangement.Center,
             content = content
         )
+    }
+}
+
+@Composable
+internal fun CotCopyButton(
+    isCopyingCot: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    PebbleButton(
+        onClick = onClick,
+        enabled = enabled,
+        isHighlighted = isCopyingCot,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+        modifier = modifier.semantics {
+            role = Role.Button
+            contentDescription = "Gemini 사고 단계 복사"
+        }
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            val baseContentColor = LocalContentColor.current
+            Icon(
+                imageVector = Icons.Outlined.Psychology,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = baseContentColor.copy(alpha = baseContentColor.alpha * 0.6f)
+            )
+            Text(
+                text = if (isCopyingCot) "CoT 중" else "CoT",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
     }
 }
 

@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.gemgemgen.automation.domain.PromptSnippet
+import com.example.gemgemgen.automation.domain.replaceContent
 import com.example.gemgemgen.automation.usecase.PromptSnippetRepository
 import com.example.gemgemgen.core.StorageSafetyNotifier
 import com.example.gemgemgen.core.StorageSafetySeverity
@@ -22,6 +23,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -59,6 +62,7 @@ class PromptSnippetStore(
     private var isWriteProtected: Boolean = false
 
     private val loadGate = DataStoreInitialLoadGate()
+    private val externalMutationMutex = Mutex()
     private val writer = SerialDataStoreWriter(
         scope = scope,
         onWriteError = {
@@ -167,9 +171,44 @@ class PromptSnippetStore(
             }
         )
 
+    override fun observeSnippets(): Flow<List<PromptSnippet>> = snippets
+
     override fun load(): List<PromptSnippet> {
         ensureLoadedSync()
         return cachedSnippets ?: emptyList()
+    }
+
+    suspend fun loadAsyncOrThrow(): List<PromptSnippet> {
+        if (!ensureLoadedSafelyAsync() || isWriteProtected) {
+            throw IllegalStateException("상용구 저장소가 보호 상태이거나 읽기에 실패했습니다.")
+        }
+        return cachedSnippets.orEmpty()
+    }
+
+    suspend fun replaceContentAtomically(
+        searchText: String,
+        replacementText: String,
+        ignoreCase: Boolean = false
+    ): Int = externalMutationMutex.withLock {
+        val current = loadAsyncOrThrow()
+        val (updated, changedCount) = current.replaceContent(
+            searchText = searchText,
+            replacementText = replacementText,
+            ignoreCase = ignoreCase
+        )
+        if (changedCount > 0) {
+            val previous = cachedSnippets
+            cachedSnippets = updated.toList()
+            try {
+                writer.writeNow {
+                    persistLatestState()
+                }
+            } catch (error: Throwable) {
+                cachedSnippets = previous
+                throw error
+            }
+        }
+        changedCount
     }
 
     override fun save(snippets: List<PromptSnippet>) {

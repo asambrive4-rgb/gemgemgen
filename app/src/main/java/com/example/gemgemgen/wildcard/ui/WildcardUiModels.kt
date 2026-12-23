@@ -1,6 +1,8 @@
 // 역할: 와일드카드 관리 화면 표시용 UI 상태와 다이얼로그 모델을 정의합니다.
 package com.example.gemgemgen.wildcard.ui
 
+import com.example.gemgemgen.wildcard.domain.WildcardCategoryDefaults
+import com.example.gemgemgen.wildcard.domain.WildcardCategoryState
 import com.example.gemgemgen.wildcard.domain.WildcardEditorSession
 import com.example.gemgemgen.wildcard.domain.WildcardTextFile
 
@@ -35,7 +37,14 @@ data class WildcardUiState(
     val selectedLineIndices: Set<Int> = emptySet(),
     val classify: WildcardClassifyUiState = WildcardClassifyUiState(),
     /** 상용구 자동완성 칩 연동 대상 와일드카드 파일명 집합 */
-    val linkedFileNames: Set<String> = emptySet()
+    val linkedFileNames: Set<String> = emptySet(),
+    /** 내부 탭 카테고리 목록 및 파일별 카테고리 매핑 */
+    val categoryState: WildcardCategoryState = WildcardCategoryState(),
+    /** 현재 선택된 카테고리 필터 ('전체', '미분류' 또는 사용자 카테고리명) */
+    val selectedCategoryFilter: String = WildcardCategoryDefaults.FILTER_ALL,
+    /** 카테고리 지정 다이얼로그 대상 파일 (null이면 닫힘) */
+    val categoryAssignTarget: WildcardTextFile? = null,
+    val showCategoryManageDialog: Boolean = false
 ) {
     val selectableLines: List<String>
         get() = editor.selectableLines

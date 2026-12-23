@@ -25,6 +25,8 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircleOutline
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.RestartAlt
@@ -61,8 +63,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.gemgemgen.analysis.domain.AnalysisCategory
 import com.example.gemgemgen.analysis.domain.AnalysisGenerationCountPolicy
+import com.example.gemgemgen.analysis.domain.AnalysisStartBlockReason
 import com.example.gemgemgen.analysis.domain.AnalysisStatus
 import com.example.gemgemgen.analysis.domain.AnalysisTxtCountPolicy
+import com.example.gemgemgen.core.credential.domain.AnalysisProvider
 import com.example.gemgemgen.ui.theme.AppTheme
 import com.example.gemgemgen.ui.theme.NeuButton
 import com.example.gemgemgen.ui.theme.NeuCard
@@ -78,14 +82,22 @@ internal fun FloatingBottomActionDock(
     onGenerate: () -> Unit,
     onGenerateTxt: () -> Unit,
     onCancelWork: () -> Unit,
-    onRequestResetSession: () -> Unit
+    onRequestResetSession: () -> Unit,
+    onShowKeyDialog: () -> Unit,
+    onStartGrokLogin: () -> Unit,
+    onDismissBanner: () -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (!isKeyboardVisible && !uiState.isBusy) {
-            StickyStatusBanner(uiState = uiState)
+            StickyStatusBanner(
+                uiState = uiState,
+                onShowKeyDialog = onShowKeyDialog,
+                onStartGrokLogin = onStartGrokLogin,
+                onDismissBanner = onDismissBanner
+            )
         }
 
         NeuCard(
@@ -340,6 +352,9 @@ private fun TossSplitTxtGenerateButton(
 @Composable
 private fun StickyStatusBanner(
     uiState: AnalysisUiState,
+    onShowKeyDialog: () -> Unit,
+    onStartGrokLogin: () -> Unit,
+    onDismissBanner: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val bannerData = when {
@@ -348,7 +363,9 @@ private fun StickyStatusBanner(
                 text = uiState.error,
                 icon = Icons.Default.ErrorOutline,
                 bgColor = AppTheme.colors.errorContainer,
-                textColor = AppTheme.colors.onErrorContainer
+                textColor = AppTheme.colors.onErrorContainer,
+                onClick = onDismissBanner,
+                isDismissible = true
             )
         }
         uiState.warning.isNotBlank() -> {
@@ -356,15 +373,29 @@ private fun StickyStatusBanner(
                 text = uiState.warning,
                 icon = Icons.Default.WarningAmber,
                 bgColor = AppTheme.colors.warningContainer,
-                textColor = AppTheme.colors.onWarningContainer
+                textColor = AppTheme.colors.onWarningContainer,
+                onClick = onDismissBanner,
+                isDismissible = true
             )
         }
         uiState.preconditionHintMessage != null -> {
+            val missingProvider = when (val reason = uiState.startBlockedReason) {
+                is AnalysisStartBlockReason.MissingMaskingCredential -> reason.provider
+                is AnalysisStartBlockReason.MissingGenerationCredential -> reason.provider
+                else -> null
+            }
+            val (actionLabel, actionClick) = when (missingProvider) {
+                AnalysisProvider.GEMINI -> "키 등록" to onShowKeyDialog
+                AnalysisProvider.GROK -> "로그인" to onStartGrokLogin
+                else -> null to null
+            }
             BannerData(
                 text = uiState.preconditionHintMessage!!,
                 icon = Icons.Default.Info,
                 bgColor = AppTheme.colors.card,
-                textColor = AppTheme.colors.textSecondary
+                textColor = AppTheme.colors.textSecondary,
+                actionLabel = actionLabel,
+                onClick = actionClick
             )
         }
         uiState.message.isNotBlank() -> {
@@ -372,7 +403,9 @@ private fun StickyStatusBanner(
                 text = uiState.message,
                 icon = Icons.Default.CheckCircleOutline,
                 bgColor = AppTheme.colors.card,
-                textColor = AppTheme.colors.primary
+                textColor = AppTheme.colors.primary,
+                onClick = onDismissBanner,
+                isDismissible = true
             )
         }
         else -> null
@@ -382,7 +415,15 @@ private fun StickyStatusBanner(
         shape = RoundedCornerShape(14.dp),
         color = bannerData.bgColor,
         shadowElevation = 2.dp,
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (bannerData.onClick != null) {
+                    Modifier.clickable(onClick = bannerData.onClick)
+                } else {
+                    Modifier
+                }
+            )
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -404,6 +445,32 @@ private fun StickyStatusBanner(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            if (bannerData.actionLabel != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    Text(
+                        text = bannerData.actionLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = AppTheme.colors.primary
+                    )
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = AppTheme.colors.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            } else if (bannerData.isDismissible) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "배너 닫기",
+                    tint = bannerData.textColor.copy(alpha = 0.7f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
     }
 }
@@ -412,5 +479,8 @@ private data class BannerData(
     val text: String,
     val icon: ImageVector,
     val bgColor: Color,
-    val textColor: Color
+    val textColor: Color,
+    val actionLabel: String? = null,
+    val onClick: (() -> Unit)? = null,
+    val isDismissible: Boolean = false
 )

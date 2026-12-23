@@ -89,18 +89,19 @@ internal object RemoteSocketTransport {
         return RemoteAutomationProtocol.decode(line) as? RemoteProtocolMessage.PingResult
     }
 
-    /** 지정 포트로 먼저 핑을 시도하고 실패 시 고정 기본 포트(DEFAULT_RECEIVER_PORT)로 1회 폴백 프로브합니다. */
+    /** 지정 포트로 먼저 핑을 시도하고 실패 시 지정한 기본 포트(defaultPort)로 1회 폴백 프로브합니다. */
     fun pingOrDefaultPort(
         host: InetAddress,
         port: Int,
         senderId: String,
         reconnect: Boolean,
-        timeoutMillis: Int = RemoteAutomationProtocol.FAST_PROBE_TIMEOUT_MS
+        timeoutMillis: Int = RemoteAutomationProtocol.FAST_PROBE_TIMEOUT_MS,
+        defaultPort: Int = SharedDefaults.DEFAULT_RECEIVER_PORT
     ): Pair<Int, RemoteProtocolMessage.PingResult>? {
         ping(host, port, senderId, reconnect, timeoutMillis)?.let { return port to it }
-        if (port != SharedDefaults.DEFAULT_RECEIVER_PORT) {
-            ping(host, SharedDefaults.DEFAULT_RECEIVER_PORT, senderId, reconnect, timeoutMillis)?.let {
-                return SharedDefaults.DEFAULT_RECEIVER_PORT to it
+        if (port != defaultPort) {
+            ping(host, defaultPort, senderId, reconnect, timeoutMillis)?.let {
+                return defaultPort to it
             }
         }
         return null

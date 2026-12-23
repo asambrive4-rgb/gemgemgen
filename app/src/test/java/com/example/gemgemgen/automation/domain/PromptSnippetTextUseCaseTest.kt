@@ -1,4 +1,4 @@
-// 역할: 프롬프트 상용구 본문 검색 및 일괄 치환 순수 확장 함수의 동작을 검증합니다.
+// 역할: 프롬프트 상용구 본문 검색 및 일괄 치환 순수 확장 함수(대소문자 무시/구분 포함)의 동작을 검증합니다.
 package com.example.gemgemgen.automation.domain
 
 import org.junit.Assert.assertEquals
@@ -146,5 +146,37 @@ class PromptSnippetTextUseCaseTest {
 
         assertEquals(1, changedCount)
         assertEquals("start - finish", updated[0].content)
+    }
+
+    @Test
+    fun `findMatches respects ignoreCase false`() {
+        val snippets = listOf(
+            PromptSnippet(id = "1", shortcut = "s1", content = "Masterpiece, masterpiece, MASTERPIECE"),
+            PromptSnippet(id = "2", shortcut = "s2", content = "MASTERPIECE only")
+        )
+
+        val results = snippets.findMatches("Masterpiece", ignoreCase = false)
+
+        assertEquals(1, results.size)
+        assertEquals("1", results[0].snippet.id)
+        assertEquals(1, results[0].occurrenceCount)
+    }
+
+    @Test
+    fun `replaceContent respects ignoreCase false`() {
+        val snippets = listOf(
+            PromptSnippet(id = "1", shortcut = "s1", content = "Masterpiece, masterpiece, MASTERPIECE"),
+            PromptSnippet(id = "2", shortcut = "s2", content = "masterpiece only")
+        )
+
+        val (updated, changedCount) = snippets.replaceContent(
+            searchText = "Masterpiece",
+            replacementText = "Best",
+            ignoreCase = false
+        )
+
+        assertEquals(1, changedCount)
+        assertEquals("Best, masterpiece, MASTERPIECE", updated[0].content)
+        assertEquals("masterpiece only", updated[1].content)
     }
 }

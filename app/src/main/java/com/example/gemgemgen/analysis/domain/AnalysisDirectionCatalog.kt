@@ -1,4 +1,4 @@
-// 역할: 기본 추천 방향 칩과 사용자가 만든 칩을 합쳐 가나다순으로 정렬하고, 새 사용자 칩의 입력값을 검증합니다.
+// 역할: 기본 추천 방향 칩을 고정 순서로 앞쪽에 배치하고 사용자 칩을 뒤에 가나다순으로 합치며, 새 사용자 칩의 입력값을 검증합니다.
 package com.example.gemgemgen.analysis.domain
 
 object AnalysisDirectionCatalog {
@@ -7,9 +7,9 @@ object AnalysisDirectionCatalog {
     const val MAX_TITLE_LENGTH = 12
     const val MAX_INSTRUCTION_LENGTH = 100
 
-    /** 기본 칩과 사용자 칩을 제목 가나다순으로 정렬해 돌려줍니다. */
+    /** 기본 칩은 고정 순서로 앞쪽에 두고, 사용자 칩만 제목 가나다순으로 뒤에 붙입니다. */
     fun merged(userDirections: List<AnalysisDirection>): List<AnalysisDirection> {
-        return (AnalysisDefaultDirections.values + userDirections).sortedBy { it.title }
+        return AnalysisDefaultDirections.values + userDirections.sortedBy { it.title }
     }
 
     fun isUserDirection(id: String): Boolean = id.startsWith(USER_ID_PREFIX)

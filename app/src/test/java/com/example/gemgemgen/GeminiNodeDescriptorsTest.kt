@@ -114,11 +114,6 @@ class GeminiNodeDescriptorsTest {
     }
 
     @Test
-    fun systemUiDescriptors_containsTaskCloseSuffix() {
-        assertEquals(":id/task_close", GeminiNodeDescriptors.SystemUi.TASK_CLOSE_SUFFIX)
-    }
-
-    @Test
     fun nodeLabels_defaultValuesDelegateToGeminiNodeDescriptors() {
         val accountLabels = GeminiAccountSwitchNodeLabels()
         assertEquals(GeminiNodeDescriptors.AccountSwitch.DEFAULT_TOOLBAR_IDS, accountLabels.toolbarViewIds)

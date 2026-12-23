@@ -328,10 +328,15 @@ class PromptEditorCoordinator(
 
     override fun deleteSelectedPromptParagraph() {
         syncEditorTextFromCurrent()
+        val targetRange = promptEditorSession.selectedParagraphRange
         when (val result = promptEditorSession.prepareDeleteSelected()) {
             PromptParagraphActionResult.NoOp -> Unit
             is PromptParagraphActionResult.SessionOnly -> publishEditorSession(result.session)
-            is PromptParagraphActionResult.Mutated -> applyTextMutation(result.mutation)
+            is PromptParagraphActionResult.Mutated -> applyTextMutation(
+                mutation = result.mutation,
+                targetRange = targetRange,
+                replacementText = ""
+            )
         }
     }
 
@@ -342,6 +347,9 @@ class PromptEditorCoordinator(
 
     override fun importPromptFromClipboard() {
         syncPromptTemplateFromTextField()
+        val wasParagraphMode = _editorUiState.value.isParagraphSelectionMode
+        val targetRange = promptEditorSession.selectedParagraphRange
+        val textAtClick = promptEditorSession.text
         scope.launch {
             val text = withContext(dispatchers.io) {
                 clipboardGateway.readText()
@@ -350,8 +358,15 @@ class PromptEditorCoordinator(
                 onEmptyClipboardImport?.invoke()
                 return@launch
             }
-            val state = _editorUiState.value
-            if (!state.isParagraphSelectionMode) {
+            syncEditorTextFromCurrent()
+            if (
+                _editorUiState.value.isParagraphSelectionMode != wasParagraphMode ||
+                promptEditorSession.selectedParagraphRange != targetRange ||
+                promptEditorSession.text != textAtClick
+            ) {
+                return@launch
+            }
+            if (!wasParagraphMode) {
                 replaceWholePromptTemplate(text)
                 return@launch
             }
@@ -477,10 +492,15 @@ class PromptEditorCoordinator(
 
     override fun replaceSelectedPromptParagraph(replacement: String) {
         syncEditorTextFromCurrent()
+        val targetRange = promptEditorSession.selectedParagraphRange
         when (val result = promptEditorSession.prepareReplaceSelected(replacement)) {
             PromptParagraphActionResult.NoOp -> Unit
             is PromptParagraphActionResult.SessionOnly -> publishEditorSession(result.session)
-            is PromptParagraphActionResult.Mutated -> applyTextMutation(result.mutation)
+            is PromptParagraphActionResult.Mutated -> applyTextMutation(
+                mutation = result.mutation,
+                targetRange = targetRange,
+                replacementText = replacement
+            )
         }
     }
 
@@ -496,13 +516,28 @@ class PromptEditorCoordinator(
         restorePrompt(replacement)
     }
 
-    private fun applyTextMutation(mutation: PromptTextMutation) {
+    private fun applyTextMutation(
+        mutation: PromptTextMutation,
+        targetRange: PromptParagraphRange? = null,
+        replacementText: String? = null
+    ) {
         val newText = mutation.session.text
         val start = mutation.selectionStart.coerceIn(0, newText.length)
         val end = mutation.selectionEnd.coerceIn(start, newText.length)
+        val currentLength = textFieldState.text.length
+        val replaceStart = targetRange?.start?.coerceIn(0, currentLength) ?: 0
+        val replaceEnd = targetRange?.endExclusive?.coerceIn(replaceStart, currentLength) ?: currentLength
+        val effectiveReplacement = if (targetRange != null && replacementText != null) {
+            replacementText
+        } else {
+            newText
+        }
         commitProgrammaticEdit(
             session = mutation.session,
-            selection = TextRange(start, end)
+            selection = TextRange(start, end),
+            replaceStart = replaceStart,
+            replaceEnd = replaceEnd,
+            replacementText = effectiveReplacement
         )
     }
 

@@ -12,6 +12,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.gemgemgen.automation.domain.PromptInstructionConfig
 import com.example.gemgemgen.automation.domain.SystemInstructionPrompt
 import com.example.gemgemgen.automation.domain.VariationPromptConfig
+import com.example.gemgemgen.automation.domain.replaceContent
 import com.example.gemgemgen.automation.usecase.AutomationSettingsRepository
 import com.example.gemgemgen.core.AppDefaults
 import com.example.gemgemgen.core.android.defaultPreferencesCorruptionHandler
@@ -20,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -129,6 +131,43 @@ class AutomationSettingsStore(
                 preferences.remove(KEY_BOTTOM_INSTRUCTION)
             }
         }
+    }
+
+    suspend fun readPromptInstructionConfigOrThrow(): PromptInstructionConfig {
+        val preferences = dataStore.data.first()
+        return PromptInstructionConfig(
+            topInstruction = preferences[KEY_TOP_INSTRUCTION] ?: SystemInstructionPrompt.text,
+            bottomInstruction = preferences[KEY_BOTTOM_INSTRUCTION]
+        )
+    }
+
+    suspend fun replaceInstructionText(
+        searchText: String,
+        replacementText: String,
+        ignoreCase: Boolean = false
+    ): Int {
+        var changedCount = 0
+        dataStore.edit { preferences ->
+            val current = PromptInstructionConfig(
+                topInstruction = preferences[KEY_TOP_INSTRUCTION] ?: SystemInstructionPrompt.text,
+                bottomInstruction = preferences[KEY_BOTTOM_INSTRUCTION]
+            )
+            val (updated, count) = current.replaceContent(
+                searchText = searchText,
+                replacementText = replacementText,
+                ignoreCase = ignoreCase
+            )
+            changedCount = count
+            if (count > 0) {
+                preferences[KEY_TOP_INSTRUCTION] = updated.topInstruction
+                if (updated.bottomInstruction != null) {
+                    preferences[KEY_BOTTOM_INSTRUCTION] = updated.bottomInstruction
+                } else {
+                    preferences.remove(KEY_BOTTOM_INSTRUCTION)
+                }
+            }
+        }
+        return changedCount
     }
 
     override val variationPromptConfig: Flow<VariationPromptConfig> = dataStore.safeData

@@ -138,6 +138,23 @@ internal object GeminiNodeDescriptors {
     }
 
     /**
+     * Gemini '사고 단계'(CoT) 탐색 및 바텀시트 제어 관련 리소스 ID
+     */
+    object ThinkingSteps {
+        const val CHAT_HISTORY_LIST = "com.google.android.googlequicksearchbox:id/assistant_robin_chat_history_list"
+        const val SCROLL_TO_BOTTOM_BUTTON = "com.google.android.googlequicksearchbox:id/assistant_robin_scroll_to_bottom_button"
+        const val MESSAGE_ACTIONS_SECTION = "com.google.android.googlequicksearchbox:id/assistant_robin_message_content_actions_section"
+        const val MESSAGE_ACTIONS_ROW = "com.google.android.googlequicksearchbox:id/assistant_robin_message_content_actions"
+        const val MESSAGE_ACTIONS_OPTIONS_BUTTON = "com.google.android.googlequicksearchbox:id/assistant_robin_message_content_actions_options_button"
+        const val IMAGE_OVERFLOW_OVERLAY_BUTTON = "com.google.android.googlequicksearchbox:id/assistant_robin_response_image_overflow_overlay_button"
+        const val THINKING_STEPS_COMPOSE_VIEW = "com.google.android.googlequicksearchbox:id/assistant_robin_thinking_steps_compose_view"
+        const val THINKING_STEPS_HEADER_VIEW = "com.google.android.googlequicksearchbox:id/assistant_robin_sources_tab_header_compose_view"
+        const val BOTTOM_SHEET_CONTAINER = "com.google.android.googlequicksearchbox:id/design_bottom_sheet"
+        const val BOTTOM_SHEET_TOUCH_OUTSIDE = "com.google.android.googlequicksearchbox:id/touch_outside"
+        const val BOTTOM_SHEET_DRAG_HANDLE = "com.google.android.googlequicksearchbox:id/assistant_robin_sources_item_source_drag_handle"
+    }
+
+    /**
      * Android 설정 앱 강제 중지(Force Stop) 관련 리소스 ID
      */
     object ForceStop {
@@ -184,12 +201,5 @@ internal object GeminiNodeDescriptors {
             SYSTEMUI_FREEFORM_CLOSE_BUTTON,
             ANDROID_CLOSE_WINDOW
         )
-    }
-
-    /**
-     * Android 시스템 UI (최근 앱 화면 등) 관련 리소스 ID
-     */
-    object SystemUi {
-        const val TASK_CLOSE_SUFFIX = ":id/task_close"
     }
 }

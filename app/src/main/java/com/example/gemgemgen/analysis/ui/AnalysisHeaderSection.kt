@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -69,68 +70,113 @@ internal fun UnifiedEnginePillHeader(
     onRequestLogoutGrok: () -> Unit
 ) {
     var activePickerRole by remember { mutableStateOf<AnalysisModelRole?>(null) }
+    val credentialsReady = uiState.hasMaskingCredential && uiState.hasGenerationCredential
+    var isExpanded by remember { mutableStateOf(false) }
+    val showExpanded = !credentialsReady || isExpanded
 
     NeuCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         elevation = 2.dp
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 11.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                EngineRoleTile(
-                    roleTitle = "자동 마스킹",
-                    provider = uiState.maskingProvider,
-                    modelLabel = formatCompactModelName(uiState.maskingProvider, uiState.maskingModel),
-                    isActive = activePickerRole == AnalysisModelRole.MASKING,
-                    onClick = { activePickerRole = AnalysisModelRole.MASKING },
-                    modifier = Modifier.weight(1f)
+        AnimatedContent(
+            targetState = showExpanded,
+            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+            label = "engine_header_mode"
+        ) { expanded ->
+            if (!expanded) {
+                CompactEngineSummaryBar(
+                    uiState = uiState,
+                    onClick = { isExpanded = true }
                 )
-                EngineRoleTile(
-                    roleTitle = "변주 생성",
-                    provider = uiState.generationProvider,
-                    modelLabel = formatCompactModelName(uiState.generationProvider, uiState.generationModel),
-                    isActive = activePickerRole == AnalysisModelRole.GENERATION,
-                    onClick = { activePickerRole = AnalysisModelRole.GENERATION },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            if (uiState.usesGemini || uiState.usesGrok) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (uiState.usesGemini) {
-                        val hasActiveKey = uiState.geminiKeyPreview.isNotBlank()
-                        EngineCredentialStatusPill(
-                            text = if (hasActiveKey) "Gemini 키 활성" else "Gemini 키 등록 필요",
-                            isReady = hasActiveKey,
-                            onClick = onShowKeyDialog
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        EngineRoleTile(
+                            roleTitle = "자동 마스킹",
+                            provider = uiState.maskingProvider,
+                            modelLabel = formatCompactModelName(uiState.maskingProvider, uiState.maskingModel),
+                            isActive = activePickerRole == AnalysisModelRole.MASKING,
+                            onClick = { activePickerRole = AnalysisModelRole.MASKING },
+                            modifier = Modifier.weight(1f)
+                        )
+                        EngineRoleTile(
+                            roleTitle = "변주 생성",
+                            provider = uiState.generationProvider,
+                            modelLabel = formatCompactModelName(uiState.generationProvider, uiState.generationModel),
+                            isActive = activePickerRole == AnalysisModelRole.GENERATION,
+                            onClick = { activePickerRole = AnalysisModelRole.GENERATION },
+                            modifier = Modifier.weight(1f)
                         )
                     }
-                    if (uiState.usesGrok) {
-                        if (uiState.isGrokLoggedIn) {
-                            val grokLabel = uiState.grokRemainingPercent?.let { "Grok 잔여 ${it}%" } ?: "Grok 연동됨"
-                            EngineCredentialStatusPill(
-                                text = grokLabel,
-                                isReady = true,
-                                onClick = onRequestLogoutGrok
-                            )
-                        } else {
-                            EngineCredentialStatusPill(
-                                text = "Grok 로그인 필요",
-                                isReady = false,
-                                onClick = onStartGrokLogin
-                            )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (uiState.usesGemini || uiState.usesGrok) {
+                            FlowRow(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (uiState.usesGemini) {
+                                    val hasActiveKey = uiState.geminiKeyPreview.isNotBlank()
+                                    EngineCredentialStatusPill(
+                                        text = if (hasActiveKey) "Gemini 키 활성" else "Gemini 키 등록 필요",
+                                        isReady = hasActiveKey,
+                                        onClick = onShowKeyDialog
+                                    )
+                                }
+                                if (uiState.usesGrok) {
+                                    if (uiState.isGrokLoggedIn) {
+                                        val grokLabel = uiState.grokRemainingPercent?.let { "Grok 잔여 ${it}%" } ?: "Grok 연동됨"
+                                        EngineCredentialStatusPill(
+                                            text = grokLabel,
+                                            isReady = true,
+                                            onClick = onRequestLogoutGrok
+                                        )
+                                    } else {
+                                        EngineCredentialStatusPill(
+                                            text = "Grok 로그인 필요",
+                                            isReady = false,
+                                            onClick = onStartGrokLogin
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (credentialsReady) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { isExpanded = false }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "접기",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AppTheme.colors.textSecondary
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowUp,
+                                    contentDescription = "엔진 설정 접기",
+                                    tint = AppTheme.colors.textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -167,6 +213,73 @@ internal fun UnifiedEnginePillHeader(
             },
             onDismiss = { activePickerRole = null }
         )
+    }
+}
+
+@Composable
+private fun CompactEngineSummaryBar(
+    uiState: AnalysisUiState,
+    onClick: () -> Unit
+) {
+    val maskingLabel = formatCompactModelName(uiState.maskingProvider, uiState.maskingModel)
+    val generationLabel = formatCompactModelName(uiState.generationProvider, uiState.generationModel)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 44.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(AppTheme.colors.primary)
+            )
+            Text(
+                text = "$maskingLabel → $generationLabel",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = AppTheme.colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (uiState.usesGrok && uiState.isGrokLoggedIn && uiState.grokRemainingPercent != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(AppTheme.colors.insetBed)
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "${uiState.grokRemainingPercent}%",
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AppTheme.colors.textSecondary,
+                        maxLines = 1
+                    )
+                }
+            }
+            Icon(
+                imageVector = Icons.Default.KeyboardArrowDown,
+                contentDescription = "엔진 설정 펼치기",
+                tint = AppTheme.colors.textSecondary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }
 

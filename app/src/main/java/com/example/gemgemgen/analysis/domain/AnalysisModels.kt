@@ -1,4 +1,4 @@
-// 역할: AI 분석 요청 상태, 결과 데이터, 세그먼트 모델, 4가지 기본 변주 방향 지시문(동시 선택 불가 묶음 포함) 및 생성 개수/쿼터 정책을 정의합니다.
+// 역할: AI 분석 요청 상태, 결과 데이터, 세그먼트 모델, 6가지 기본 변주 방향 칩 및 생성 개수/쿼터 정책을 정의합니다.
 package com.example.gemgemgen.analysis.domain
 
 enum class AnalysisStatus {
@@ -83,44 +83,44 @@ data class AnalysisDirection(
     val hint: String
 )
 
-/** 모든 카테고리 공통으로 제공하는 기본 추천 방향 칩. */
+/** 모든 카테고리 공통으로 제공하는 6가지 기본 추천 방향 칩 (고정 노출 순서). */
 object AnalysisDefaultDirections {
-    /** 칩 예시가 의상 기준이라, 다른 카테고리에서는 그 카테고리의 요소에 같은 규칙을 적용하도록 안내한다. */
-    private const val EXAMPLE_NOTE =
-        " (The example is for clothing; for other categories, apply the same rule to that category's own elements, e.g. camera, texture, location, pose, expression.)"
-
-    /** 동시에 고를 수 없는(서로 모순되는) 기본 칩 묶음. 하나를 고르면 같은 묶음의 다른 칩은 해제된다. */
-    val exclusiveGroups: List<Set<String>> = listOf(
-        setOf("length-only", "detail-add"),
-        setOf("same-lineage-other-kind", "other-lineage")
-    )
-
-    /** [id]를 새로 선택할 때 함께 해제해야 하는 칩 id 목록. */
-    fun conflictingIds(id: String): Set<String> =
-        exclusiveGroups.firstOrNull { id in it }.orEmpty() - id
-
-    val values = listOf(
+    val values: List<AnalysisDirection> = listOf(
         AnalysisDirection(
-            id = "length-only",
-            title = "분량 추가",
-            hint = "Do NOT invent new items, ornaments, or extra details; keep the exact same subject, items, and meaning as the original segment, and rewrite it into a noticeably longer, fuller phrasing by expanding the wording of those same elements (e.g. '흰 크롭티, 청바지' -> '깔끔한 흰색 톤의 짧은 크롭 티셔츠 상의와 기본 푸른 데님 소재의 청바지를 매치한 착장')." + EXAMPLE_NOTE
-        ),
-        AnalysisDirection(
-            id = "detail-add",
-            title = "디테일 추가",
-            hint = "Keep the exact original items/nouns as the base, and enrich each element by attaching specific visual details such as prints/graphics, accessories, ornaments, fit, cut, or material modifiers (e.g. '흰 크롭티, 청바지' -> '커다란 해바라기가 전면에 프린팅된 흰 크롭티, 얇은 가죽 벨트 로우라이즈 청바지'). Allow the length to expand naturally to include the added details." + EXAMPLE_NOTE
-        ),
-        AnalysisDirection(
-            id = "same-lineage-other-kind",
+            id = AnalysisDefaultDirectionId.SAME_LINEAGE_OTHER_KIND,
             title = "같은계열 다른 종류",
-            hint = "Stay within the same style family, mood, and vibe as the original segment, but swap each item or element 1:1 to a different kind/sub-type and adjacent color or material within that same family while keeping a similar concise structure (e.g. '흰 크롭티, 청바지' -> '베이지 크롭 나시, 데님 미니스커트')." + EXAMPLE_NOTE
+            hint = "같은 스타일 계열과 분위기를 유지한 채 각 핵심 요소를 같은 계열 내 다른 종류로 교체"
         ),
         AnalysisDirection(
-            id = "other-lineage",
+            id = AnalysisDefaultDirectionId.OTHER_LINEAGE,
             title = "다른계열",
-            hint = "Shift the style family to a distinctly different realistic lineage (e.g. casual to formal/office, sporty, or chic) while keeping the corresponding pairing structure and concise length of the original segment, without jumping to unrelated fantasy genres (e.g. '흰 크롭티, 청바지' -> '흰 셔츠, 슬랙스')." + EXAMPLE_NOTE
+            hint = "원문과 뚜렷하게 다른 여러 현실적 스타일 계열로 후보마다 분산 전환"
+        ),
+        AnalysisDirection(
+            id = AnalysisDefaultDirectionId.COLOR_MATERIAL_ONLY,
+            title = "색상·소재만 변경",
+            hint = "원본 종류·구조는 유지하고 색상·톤·패턴·소재·질감만 변경"
+        ),
+        AnalysisDirection(
+            id = AnalysisDefaultDirectionId.DETAIL_ADD,
+            title = "디테일 추가",
+            hint = "원본 요소를 베이스로 유지하고 프린트·핏·절개·표면 등 시각적 디테일을 구체화"
+        ),
+        AnalysisDirection(
+            id = AnalysisDefaultDirectionId.ACCENT_PROP_ADD,
+            title = "포인트·소품 추가",
+            hint = "원본 베이스를 유지한 채 어울리는 포인트 아이템·악세서리·소품 1~2개 추가"
+        ),
+        AnalysisDirection(
+            id = AnalysisDefaultDirectionId.LENGTH_ONLY,
+            title = "분량 추가",
+            hint = "새 요소나 장식을 추가하지 않고 원본 요소와 의미를 그대로 더 길고 풍성한 표현으로 확장"
         )
     )
+
+    private val byId: Map<String, AnalysisDirection> = values.associateBy { it.id }
+
+    fun findById(id: String?): AnalysisDirection? = id?.let(byId::get)
 }
 
 object AnalysisGenerationCountPolicy {

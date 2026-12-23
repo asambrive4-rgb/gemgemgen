@@ -1,4 +1,4 @@
-// 역할: 다중 제미나이 계정의 메인/서브 탭 분리 목록(토스 침전 바닥형 3단계 표면 위계), 메인/서브 탭별 전용 사용 토글(메인만 사용·서브만 사용), 수동 소진/복구 및 당분간 사용 금지 토글, 송신(SENDER) 모드 수신 기기 선행 예약 생성 버튼 및 모달 내부 스낵바, 선택 탭 우선 강제/스마트 새로고침, 자동화 직후 반영 확인 상태, 실시간 초기화 만료 반영 및 목록↔로그인 화면을 한 모달 안에서 전환하는 계정 사용량 다이얼로그 호스트(Single Dialog Host)를 제공합니다. (로그인 WebView 자체는 GeminiAccountLoginView가 담당)
+// 역할: 다중 제미나이 계정의 메인/서브 탭 분리 목록(토스 침전 바닥형 3단계 표면 위계), 메인/서브 탭별 전용 사용 토글(메인만 사용·서브만 사용), 수동 소진/복구 및 당분간 사용 금지 토글, 송신(SENDER) 모드 수신 기기 선행 예약 생성 버튼·일반(NORMAL) 모드 상대 기기 원격 전환 버튼 및 모달 내부 스낵바, 선택 탭 우선 강제/스마트 새로고침, 자동화 직후 반영 확인 상태, 실시간 초기화 만료 반영 및 목록↔로그인 화면을 한 모달 안에서 전환하는 계정 사용량 다이얼로그 호스트(Single Dialog Host)를 제공합니다. (로그인 WebView 자체는 GeminiAccountLoginView가 담당)
 package com.example.gemgemgen.usage.ui
 
 import androidx.compose.animation.AnimatedContent
@@ -108,6 +108,9 @@ fun MultiGeminiUsageDialog(
     onSwitchAccount: ((accountId: String) -> Unit)? = null,
     onSwitchAndStartAccount: ((accountId: String) -> Unit)? = null,
     onReserveAccount: ((accountId: String) -> Unit)? = null,
+    onSwitchNormalPeerAccount: ((accountId: String) -> Unit)? = null,
+    isNormalPeerConnected: Boolean = false,
+    normalPeerSwitchingAccountId: String? = null,
     reserveAccountBlockReason: ((entry: GeminiAccountUsageEntry, nowMillis: Long) -> String?)? = null,
     onMoveAccountGroup: ((accountId: String, targetGroup: GeminiAccountGroup) -> Unit)? = null,
     onToggleManualExhaustion: ((accountId: String, isExhausted: Boolean) -> Unit)? = null,
@@ -199,6 +202,9 @@ fun MultiGeminiUsageDialog(
                         onSwitchAccount = onSwitchAccount,
                         onSwitchAndStartAccount = onSwitchAndStartAccount,
                         onReserveAccount = onReserveAccount,
+                        onSwitchNormalPeerAccount = onSwitchNormalPeerAccount,
+                        isNormalPeerConnected = isNormalPeerConnected,
+                        normalPeerSwitchingAccountId = normalPeerSwitchingAccountId,
                         reserveAccountBlockReason = reserveAccountBlockReason,
                         onMoveAccountGroup = onMoveAccountGroup,
                         onToggleManualExhaustion = onToggleManualExhaustion,
@@ -250,6 +256,9 @@ private fun MultiAccountListContent(
     onSwitchAccount: ((String) -> Unit)? = null,
     onSwitchAndStartAccount: ((String) -> Unit)? = null,
     onReserveAccount: ((String) -> Unit)? = null,
+    onSwitchNormalPeerAccount: ((String) -> Unit)? = null,
+    isNormalPeerConnected: Boolean = false,
+    normalPeerSwitchingAccountId: String? = null,
     reserveAccountBlockReason: ((GeminiAccountUsageEntry, Long) -> String?)? = null,
     onMoveAccountGroup: ((String, GeminiAccountGroup) -> Unit)? = null,
     onToggleManualExhaustion: ((accountId: String, isExhausted: Boolean) -> Unit)? = null,
@@ -314,7 +323,7 @@ private fun MultiAccountListContent(
                         text = if (multiUsageState.isEmpty) {
                             "5개 이상의 계정을 독립 세션으로 등록해 잔여 한도를 감시하세요"
                         } else {
-                            "등록된 계정 ${multiUsageState.accountCount}개 · 메인 ${multiUsageState.mainAccountCount}개 / 서브 ${multiUsageState.subAccountCount}개"
+                            "등록된 계정 ${multiUsageState.activeAccountCount}개 · 메인 ${multiUsageState.activeMainAccountCount}개 / 서브 ${multiUsageState.activeSubAccountCount}개"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = AppTheme.colors.textSecondary,
@@ -471,6 +480,9 @@ private fun MultiAccountListContent(
             val exhaustedAccounts = remember(multiUsageState, selectedTab, nowMillis) {
                 multiUsageState.exhaustedAccountsSorted(group = selectedTab, nowMillis = nowMillis)
             }
+            val suspendedAccounts = remember(multiUsageState, selectedTab) {
+                multiUsageState.suspendedAccountsSorted(group = selectedTab)
+            }
 
             NeuInsetBed(
                 modifier = Modifier
@@ -509,6 +521,9 @@ private fun MultiAccountListContent(
                             onSwitchAccount = onSwitchAccount,
                             onSwitchAndStartAccount = onSwitchAndStartAccount,
                             onReserveAccount = onReserveAccount,
+                            onSwitchNormalPeerAccount = onSwitchNormalPeerAccount,
+                            isNormalPeerConnected = isNormalPeerConnected,
+                            isSwitchingNormalPeer = normalPeerSwitchingAccountId == accountEntry.profile.id,
                             isReserveEnabled = reserveAccountBlockReason?.invoke(accountEntry, nowMillis) == null,
                             onMoveAccountGroup = onMoveAccountGroup,
                             onToggleManualExhaustion = onToggleManualExhaustion,
@@ -522,15 +537,17 @@ private fun MultiAccountListContent(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 4.dp),
+                                .padding(top = if (usableOrPendingAccounts.isNotEmpty()) 4.dp else 0.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(1.dp)
-                                    .background(AppTheme.colors.cardBorder.copy(alpha = 0.5f))
-                            )
+                            if (usableOrPendingAccounts.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(1.dp)
+                                        .background(AppTheme.colors.cardBorder.copy(alpha = 0.5f))
+                                )
+                            }
                             AccountSectionHeader(
                                 title = "사용 불가 ${exhaustedAccounts.size}개",
                                 hint = "해제 임박 순 · 탭하여 선택 가능",
@@ -555,6 +572,61 @@ private fun MultiAccountListContent(
                             onSwitchAccount = onSwitchAccount,
                             onSwitchAndStartAccount = onSwitchAndStartAccount,
                             onReserveAccount = onReserveAccount,
+                            onSwitchNormalPeerAccount = onSwitchNormalPeerAccount,
+                            isNormalPeerConnected = isNormalPeerConnected,
+                            isSwitchingNormalPeer = normalPeerSwitchingAccountId == accountEntry.profile.id,
+                            isReserveEnabled = reserveAccountBlockReason?.invoke(accountEntry, nowMillis) == null,
+                            onMoveAccountGroup = onMoveAccountGroup,
+                            onToggleManualExhaustion = onToggleManualExhaustion,
+                            onToggleAccountSuspension = onToggleAccountSuspension
+                        )
+                    }
+                }
+
+                if (suspendedAccounts.isNotEmpty()) {
+                    val hasPrecedingSection = usableOrPendingAccounts.isNotEmpty() || exhaustedAccounts.isNotEmpty()
+                    item(key = "header_suspended_${selectedTab.name}") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = if (hasPrecedingSection) 4.dp else 0.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (hasPrecedingSection) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(1.dp)
+                                        .background(AppTheme.colors.cardBorder.copy(alpha = 0.5f))
+                                )
+                            }
+                            AccountSectionHeader(
+                                title = "사용 금지 ${suspendedAccounts.size}개",
+                                hint = "수동 해제 전까지 제외",
+                                indicatorColor = AppTheme.colors.textSecondary
+                            )
+                        }
+                    }
+                    items(
+                        items = suspendedAccounts,
+                        key = { it.profile.id }
+                    ) { accountEntry ->
+                        UsageAccountRowCardItem(
+                            accountEntry = accountEntry,
+                            representativeId = representativeId,
+                            nowMillis = nowMillis,
+                            isPendingUsageSync = accountEntry.profile.id in pendingSyncAccountIds,
+                            onSelectRepresentativeAccount = onSelectRepresentativeAccount,
+                            onRefreshAccount = onRefreshAccount,
+                            onOpenAccountLogin = onOpenAccountLogin,
+                            onEditAccount = onEditAccount,
+                            onRemoveAccount = onRemoveAccount,
+                            onSwitchAccount = onSwitchAccount,
+                            onSwitchAndStartAccount = onSwitchAndStartAccount,
+                            onReserveAccount = onReserveAccount,
+                            onSwitchNormalPeerAccount = onSwitchNormalPeerAccount,
+                            isNormalPeerConnected = isNormalPeerConnected,
+                            isSwitchingNormalPeer = normalPeerSwitchingAccountId == accountEntry.profile.id,
                             isReserveEnabled = reserveAccountBlockReason?.invoke(accountEntry, nowMillis) == null,
                             onMoveAccountGroup = onMoveAccountGroup,
                             onToggleManualExhaustion = onToggleManualExhaustion,
@@ -590,6 +662,9 @@ private fun UsageAccountRowCardItem(
     onSwitchAccount: ((String) -> Unit)?,
     onSwitchAndStartAccount: ((String) -> Unit)?,
     onReserveAccount: ((String) -> Unit)?,
+    onSwitchNormalPeerAccount: ((String) -> Unit)?,
+    isNormalPeerConnected: Boolean,
+    isSwitchingNormalPeer: Boolean,
     isReserveEnabled: Boolean,
     onMoveAccountGroup: ((String, GeminiAccountGroup) -> Unit)?,
     onToggleManualExhaustion: ((accountId: String, isExhausted: Boolean) -> Unit)?,
@@ -622,6 +697,11 @@ private fun UsageAccountRowCardItem(
         onReserveAccount = onReserveAccount?.let { reserveFn ->
             { reserveFn(accountEntry.profile.id) }
         },
+        onSwitchNormalPeerAccount = onSwitchNormalPeerAccount?.let { peerSwitchFn ->
+            { peerSwitchFn(accountEntry.profile.id) }
+        },
+        isNormalPeerConnected = isNormalPeerConnected,
+        isSwitchingNormalPeer = isSwitchingNormalPeer,
         isReserveEnabled = isReserveEnabled,
         onMoveAccountGroup = onMoveAccountGroup?.let { moveFn ->
             { targetGroup -> moveFn(accountEntry.profile.id, targetGroup) }
@@ -660,14 +740,14 @@ private fun MultiAccountGroupTabBar(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             AccountTabSegmentItem(
-                title = "메인 (${multiUsageState.mainAccountCount})",
+                title = "메인 (${multiUsageState.activeMainAccountCount})",
                 isSelected = selectedGroup == GeminiAccountGroup.MAIN,
                 onClick = { onGroupSelected(GeminiAccountGroup.MAIN) },
                 modifier = Modifier.weight(1f)
             )
 
             AccountTabSegmentItem(
-                title = "서브 (${multiUsageState.subAccountCount})",
+                title = "서브 (${multiUsageState.activeSubAccountCount})",
                 isSelected = selectedGroup == GeminiAccountGroup.SUB,
                 onClick = { onGroupSelected(GeminiAccountGroup.SUB) },
                 modifier = Modifier.weight(1f)

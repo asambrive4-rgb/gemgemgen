@@ -6,7 +6,6 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.gemgemgen.analysis.domain.AnalysisCategory
-import com.example.gemgemgen.analysis.domain.AnalysisDefaultDirections
 import com.example.gemgemgen.analysis.domain.AnalysisDirection
 import com.example.gemgemgen.analysis.domain.AnalysisDirectionInput
 import com.example.gemgemgen.analysis.domain.AnalysisDirectionCatalog
@@ -282,17 +281,13 @@ class AnalysisViewModel(
         resetClarification()
         val source = currentSourcePrompt()
         _uiState.update { state ->
-            val nextIds = if (id in state.selectedDirectionIds) {
-                state.selectedDirectionIds - id
-            } else {
-                state.selectedDirectionIds - AnalysisDefaultDirections.conflictingIds(id) + id
-            }
+            val nextId = if (state.selectedDirectionId == id) null else id
             state.copy(
                 sourcePrompt = source,
-                selectedDirectionIds = nextIds,
+                selectedDirectionId = nextId,
                 needsMaskingAnalysis = computeNeedsMaskingAnalysis(
                     source = source,
-                    selectedDirectionIds = nextIds,
+                    selectedDirectionId = nextId,
                     state = state
                 )
             )
@@ -355,7 +350,7 @@ class AnalysisViewModel(
         _uiState.update { state ->
             val nextState = state.copy(
                 userDirections = next,
-                selectedDirectionIds = state.selectedDirectionIds - target.id,
+                selectedDirectionId = state.selectedDirectionId.takeUnless { it == target.id },
                 pendingDeleteDirection = null,
                 message = "'${target.title}' 칩을 삭제했습니다."
             )
@@ -510,7 +505,7 @@ class AnalysisViewModel(
             targetSegment = snapshot.targetSegment,
             cache = analysisCache,
             count = count,
-            selectedHints = directionInput.selectedHints,
+            selectedDirection = directionInput.selectedDirection,
             customHint = (listOf(directionInput.customHint) + clarificationNotes)
                 .filter { it.isNotBlank() }
                 .joinToString(separator = "\n"),
@@ -589,33 +584,54 @@ class AnalysisViewModel(
     ) {
         analysisCache = result.cache
         val category = snapshot.selectedCategory
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            val nextPresentation = if (result.candidates.isEmpty()) {
+                AnalysisResultPresentation.NONE
+            } else {
+                presentation
+            }
+            val nextSelectedIndex = candidateHandoff.currentSession
+                ?.appliedCandidate
+                ?.let(result.candidates::indexOf)
+                ?.takeIf { idx -> idx >= 0 }
+            val nextFileName = if (updateResultFileName) {
+                category.defaultWildcardSaveFileName()
+            } else {
+                state.resultFileName
+            }
+            val nextVariationGoal = result.variationGoal.ifBlank { state.variationGoal }
+            val nextHistory = if (result.candidates.isNotEmpty()) {
+                val entry = AnalysisResultSnapshot(
+                    candidates = result.candidates,
+                    presentation = nextPresentation,
+                    category = category,
+                    targetSegment = result.targetSegment,
+                    variationGoal = nextVariationGoal,
+                    resultFileName = nextFileName,
+                    selectedCandidateIndex = nextSelectedIndex
+                )
+                (state.resultHistory + entry).takeLast(MAX_ANALYSIS_RESULT_HISTORY)
+            } else {
+                state.resultHistory
+            }
+            val nextHistoryIndex = if (nextHistory.isEmpty()) -1 else nextHistory.lastIndex
+            state.copy(
                 sourcePrompt = source,
                 targetSegment = result.targetSegment,
-                variationGoal = result.variationGoal.ifBlank { it.variationGoal },
+                variationGoal = nextVariationGoal,
                 needsMaskingAnalysis = false,
                 generatedCandidates = result.candidates,
-                resultPresentation = if (result.candidates.isEmpty()) {
-                    AnalysisResultPresentation.NONE
-                } else {
-                    presentation
-                },
+                resultPresentation = nextPresentation,
+                resultHistory = nextHistory,
+                activeHistoryIndex = nextHistoryIndex,
                 generationSuccessEventId = if (result.candidates.isNotEmpty()) {
-                    it.generationSuccessEventId + 1
+                    state.generationSuccessEventId + 1
                 } else {
-                    it.generationSuccessEventId
+                    state.generationSuccessEventId
                 },
-                selectedCandidateIndex = candidateHandoff.currentSession
-                    ?.appliedCandidate
-                    ?.let(result.candidates::indexOf)
-                    ?.takeIf { idx -> idx >= 0 },
+                selectedCandidateIndex = nextSelectedIndex,
                 // TXT 생성 완료 시 카테고리명(공백 제거)으로 저장 파일명 기본값 지정.
-                resultFileName = if (updateResultFileName) {
-                    category.defaultWildcardSaveFileName()
-                } else {
-                    it.resultFileName
-                },
+                resultFileName = nextFileName,
                 status = AnalysisStatus.SUCCESS,
                 message = "${result.candidates.size}개 후보를 생성했습니다.",
                 warning = result.warning,
@@ -636,6 +652,42 @@ class AnalysisViewModel(
             it.copy(
                 status = AnalysisStatus.IDLE,
                 message = "작업을 중지했습니다."
+            )
+        }
+    }
+
+    override fun navigateResultHistory(delta: Int) {
+        _uiState.update { state ->
+            if (state.resultHistory.isEmpty()) return@update state
+            val nextIndex = (state.activeHistoryIndex + delta).coerceIn(0, state.resultHistory.lastIndex)
+            if (nextIndex == state.activeHistoryIndex) return@update state
+            val entry = state.resultHistory[nextIndex]
+            state.copy(
+                generatedCandidates = entry.candidates,
+                resultPresentation = entry.presentation,
+                targetSegment = entry.targetSegment ?: state.targetSegment,
+                variationGoal = entry.variationGoal,
+                resultFileName = entry.resultFileName,
+                selectedCandidateIndex = candidateHandoff.currentSession
+                    ?.appliedCandidate
+                    ?.let(entry.candidates::indexOf)
+                    ?.takeIf { idx -> idx >= 0 }
+                    ?: entry.selectedCandidateIndex,
+                activeHistoryIndex = nextIndex,
+                message = "",
+                warning = "",
+                error = ""
+            )
+        }
+    }
+
+    override fun dismissStatusBanner() {
+        _uiState.update { state ->
+            state.copy(
+                error = "",
+                warning = "",
+                message = "",
+                status = if (state.status == AnalysisStatus.ERROR) AnalysisStatus.IDLE else state.status
             )
         }
     }
@@ -1189,10 +1241,12 @@ class AnalysisViewModel(
                 message = "",
                 warning = "",
                 txtCount = AnalysisTxtCountPolicy.DEFAULT_COUNT,
-                selectedDirectionIds = emptySet(),
+                selectedDirectionId = null,
                 customHint = "",
                 clarificationQuestion = null,
                 hasAppliedCandidateToAutomation = false,
+                resultHistory = emptyList(),
+                activeHistoryIndex = -1,
                 resultFileName = DEFAULT_ANALYSIS_RESULT_FILE_NAME,
                 pendingOverwriteFileName = null,
                 showResetConfirmation = false,
@@ -1211,15 +1265,15 @@ class AnalysisViewModel(
         targetSegment: AnalysisTargetSegment? = _uiState.value.targetSegment,
         cache: AnalysisReportCache? = analysisCache,
         state: AnalysisUiState = _uiState.value,
-        selectedDirectionIds: Set<String> = state.selectedDirectionIds,
+        selectedDirectionId: String? = state.selectedDirectionId,
         customHint: String = state.customHint
-    ): Boolean = AnalysisMaskingPolicy.shouldAnalyzeMaskingFromHints(
+    ): Boolean = AnalysisMaskingPolicy.shouldAnalyzeMaskingFromSelection(
         source = source,
         category = category,
         targetSegment = targetSegment,
         cache = cache,
         directions = state.allDirections,
-        selectedDirectionIds = selectedDirectionIds,
+        selectedDirectionId = selectedDirectionId,
         customHint = customHint
     )
 
@@ -1227,7 +1281,7 @@ class AnalysisViewModel(
         state: AnalysisUiState = _uiState.value
     ): AnalysisDirectionInput = AnalysisMaskingPolicy.extractDirectionInput(
         directions = state.allDirections,
-        selectedDirectionIds = state.selectedDirectionIds,
+        selectedDirectionId = state.selectedDirectionId,
         customHint = state.customHint
     )
 

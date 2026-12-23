@@ -114,7 +114,7 @@ internal fun AnalysisScreen(
 
             Step2DirectionsAndHintCard(
                 directions = uiState.allDirections,
-                selectedIds = uiState.selectedDirectionIds,
+                selectedId = uiState.selectedDirectionId,
                 hasUserDirections = uiState.userDirections.isNotEmpty(),
                 onToggleDirection = { actions.toggleDirection(it) },
                 onAddDirection = { actions.showAddDirectionDialog() },
@@ -139,7 +139,8 @@ internal fun AnalysisScreen(
                     onNavigateToAutomation = { actions.onNavigateToAutomation() },
                     onCopyResults = { actions.copyGeneratedResults() },
                     onCopyDynamicPrompt = { actions.copyDynamicPrompt() },
-                    onSaveResults = { actions.onSaveResults() }
+                    onSaveResults = { actions.onSaveResults() },
+                    onNavigateHistory = { actions.navigateResultHistory(it) }
                 )
             }
 
@@ -159,7 +160,10 @@ internal fun AnalysisScreen(
                 onGenerate = { actions.generate() },
                 onGenerateTxt = { actions.generateTxt() },
                 onCancelWork = { actions.cancelActiveWork() },
-                onRequestResetSession = { actions.requestResetSession() }
+                onRequestResetSession = { actions.requestResetSession() },
+                onShowKeyDialog = { actions.showKeyDialog() },
+                onStartGrokLogin = { actions.startGrokLogin() },
+                onDismissBanner = { actions.dismissStatusBanner() }
             )
         }
     }
@@ -407,7 +411,7 @@ private fun InlineMaskingTargetBanner(
 @Composable
 private fun Step2DirectionsAndHintCard(
     directions: List<AnalysisDirection>,
-    selectedIds: Set<String>,
+    selectedId: String?,
     hasUserDirections: Boolean,
     onToggleDirection: (String) -> Unit,
     onAddDirection: () -> Unit,
@@ -419,6 +423,7 @@ private fun Step2DirectionsAndHintCard(
         value = customHint,
         onValueChange = onCustomHintChange
     )
+    val selectedTitle = directions.firstOrNull { it.id == selectedId }?.title
 
     NeuCard(
         modifier = Modifier.fillMaxWidth(),
@@ -436,10 +441,10 @@ private fun Step2DirectionsAndHintCard(
                 title = "변주 방향 & 요청사항",
                 trailingContent = {
                     Text(
-                        text = if (selectedIds.isEmpty()) "선택 안 함" else "${selectedIds.size}개 선택됨",
+                        text = selectedTitle ?: "선택 안 함",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (selectedIds.isEmpty()) AppTheme.colors.textSecondary else AppTheme.colors.primary
+                        color = if (selectedTitle == null) AppTheme.colors.textSecondary else AppTheme.colors.primary
                     )
                 }
             )
@@ -450,7 +455,7 @@ private fun Step2DirectionsAndHintCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 directions.forEach { direction ->
-                    val isSelected = direction.id in selectedIds
+                    val isSelected = direction.id == selectedId
                     val isUserChip = AnalysisDirectionCatalog.isUserDirection(direction.id)
                     TossDirectionChip(
                         text = direction.title,

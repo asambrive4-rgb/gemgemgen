@@ -1,4 +1,4 @@
-// 역할: 와일드카드 관리 화면에서 발생하는 사용자 입력 인터랙션 및 분류(Classify) 액션 그룹을 제공하는 인터페이스입니다.
+// 역할: 와일드카드 관리 화면에서 발생하는 사용자 입력 인터랙션, 카테고리 관리 및 분류(Classify) 액션 그룹을 제공하는 인터페이스입니다.
 package com.example.gemgemgen.wildcard.ui
 
 import com.example.gemgemgen.wildcard.domain.WildcardTextFile
@@ -11,6 +11,16 @@ interface WildcardScreenActions {
     fun onSelectFolder() {}
     fun selectFile(file: WildcardTextFile) {}
     fun toggleAutocompleteLink(file: WildcardTextFile) {}
+    fun selectCategoryFilter(filter: String) {}
+    fun requestAssignCategory(file: WildcardTextFile) {}
+    fun assignFileCategory(fileName: String, category: String?) {}
+    fun dismissCategoryAssignDialog() {}
+    fun requestManageCategories() {}
+    fun dismissManageCategoriesDialog() {}
+    fun addCategory(name: String) {}
+    fun renameCategory(oldName: String, newName: String) {}
+    fun deleteCategory(name: String) {}
+    fun moveCategory(name: String, delta: Int) {}
     fun requestNewFile() {}
     fun onNewFileNameChange(name: String) {}
     fun createNewFile() {}

@@ -1,6 +1,7 @@
-// 역할: 제미나이 다중 계정 관리, 사용량 새로고침, 단독·송신 지연 계정 전환 및 자동화 완료 후 사용량 추적 동기화를 전담하는 코디네이터입니다.
+// 역할: 제미나이 다중 계정 관리, 사용량 새로고침, 단독·송신 지연·일반 모드 피어 원격 계정 전환 및 자동화 완료 후 사용량 추적 동기화를 전담하는 코디네이터입니다.
 package com.example.gemgemgen.automation.ui
 
+import com.example.gemgemgen.automation.domain.AutomationExecutionPolicy
 import com.example.gemgemgen.automation.domain.AutomationMode
 import com.example.gemgemgen.automation.usecase.AppMaintenanceUseCase
 import com.example.gemgemgen.automation.usecase.MaintenanceResult
@@ -39,13 +40,21 @@ internal class GeminiAccountUsageCoordinator(
         canceledText: String,
         action: suspend () -> MaintenanceResult,
         onSuccess: (() -> Unit)?
-    ) -> Unit
+    ) -> Unit,
+    private val onRefreshNormalPeerDiscovery: () -> Unit = {},
+    private val emitSnackbar: (String) -> Unit = { message ->
+        uiState.update { it.copy(snackbarMessage = createSnackbarMessage(message)) }
+    }
 ) {
     private val postAutomationUsageRefreshJobs = mutableMapOf<String, Job>()
 
     fun openMultiGeminiUsageDialog() {
+        val currentState = uiState.value
         uiState.update { it.copy(showMultiGeminiUsageDialog = true) }
-        val multiState = uiState.value.multiGeminiUsageState
+        if (currentState.automationMode == AutomationMode.NORMAL && !currentState.isNormalPeerConnected) {
+            onRefreshNormalPeerDiscovery()
+        }
+        val multiState = currentState.multiGeminiUsageState
         if (multiState.accounts.isNotEmpty()) {
             val initialTab = multiState.exclusiveAccountGroup
                 ?: multiState.representativeAccount?.profile?.group
@@ -168,6 +177,65 @@ internal class GeminiAccountUsageCoordinator(
                 null
             }
         )
+    }
+
+    fun switchNormalPeerGeminiAccount(accountId: String) {
+        val currentState = uiState.value
+        val targetEntry = currentState.multiGeminiUsageState.accounts
+            .firstOrNull { it.profile.id == accountId }
+        if (targetEntry == null) {
+            emitSnackbar("전환할 계정을 찾지 못했습니다.")
+            return
+        }
+
+        val blockReason = AutomationExecutionPolicy.peerAccountSwitchUnavailableReason(
+            mode = currentState.automationMode,
+            isPeerSwitchInProgress = currentState.isNormalPeerAccountSwitching
+        )
+        if (blockReason != null) {
+            emitSnackbar(blockReason)
+            return
+        }
+
+        val profile = targetEntry.profile
+        val startingMessage = if (currentState.isNormalPeerConnected) {
+            "상대 기기 계정을 '${profile.displayAlias}'(으)로 전환하는 중..."
+        } else {
+            "상대 기기를 찾는 중..."
+        }
+        uiState.update {
+            it.copy(
+                isNormalPeerAccountSwitching = true,
+                normalPeerSwitchingAccountId = accountId,
+                snackbarMessage = createSnackbarMessage(startingMessage)
+            )
+        }
+        scope.launch {
+            try {
+                val result = try {
+                    withContext(dispatchers.io) {
+                        appMaintenance.switchNormalPeerGeminiAccount(
+                            email = profile.email,
+                            alias = profile.displayAlias
+                        )
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    MaintenanceResult.Failure(
+                        error.message ?: "상대 기기 계정 전환 중 오류가 발생했습니다."
+                    )
+                }
+                emitSnackbar(result.displayMessage)
+            } finally {
+                uiState.update {
+                    it.copy(
+                        isNormalPeerAccountSwitching = false,
+                        normalPeerSwitchingAccountId = null
+                    )
+                }
+            }
+        }
     }
 
     fun switchSenderToPendingAccount() {

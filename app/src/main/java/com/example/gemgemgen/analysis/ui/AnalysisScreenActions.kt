@@ -39,6 +39,8 @@ interface AnalysisScreenActions {
     fun onSaveResults() {}
     fun onConfirmOverwrite() {}
     fun dismissOverwrite() {}
+    fun navigateResultHistory(delta: Int) {}
+    fun dismissStatusBanner() {}
     fun onRoleEngineSelected(role: AnalysisModelRole, provider: AnalysisProvider, modelId: String) {}
     fun startGrokLogin() {}
     fun cancelGrokLogin() {}

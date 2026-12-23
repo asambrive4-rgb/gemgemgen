@@ -1,10 +1,13 @@
-// 역할: 와일드카드 세트·단어 편집, 폴더 관리, 상용구 자동완성 칩 연동 토글 및 자동완성 후보 기반 파일 즉시 열기, AI 분류 조율 및 화면 액션 처리를 총괄하는 뷰모델입니다.
+// 역할: 와일드카드 세트·단어 편집, 폴더 관리, 카테고리 필터/편집, 상용구 자동완성 칩 연동 토글 및 자동완성 후보 기반 파일 즉시 열기, AI 분류 조율 및 화면 액션 처리를 총괄하는 뷰모델입니다.
 package com.example.gemgemgen.wildcard.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.gemgemgen.core.credential.usecase.ManageGeminiApiKeysUseCase
 import com.example.gemgemgen.core.ClipboardGateway
+import com.example.gemgemgen.wildcard.domain.WildcardCategoryDefaults
+import com.example.gemgemgen.wildcard.domain.WildcardCategoryPolicy
+import com.example.gemgemgen.wildcard.domain.WildcardCategoryState
 import com.example.gemgemgen.wildcard.domain.WildcardDynamicPromptComposer
 import com.example.gemgemgen.wildcard.domain.WildcardEditorSession
 import com.example.gemgemgen.wildcard.domain.WildcardTextEditPolicy
@@ -14,6 +17,7 @@ import com.example.gemgemgen.wildcard.usecase.ClassifyWildcardLinesUseCase
 import com.example.gemgemgen.wildcard.usecase.FolderSelectionResult
 import com.example.gemgemgen.wildcard.usecase.ManageWildcardFilesUseCase
 import com.example.gemgemgen.wildcard.usecase.SaveWildcardClassifyResultUseCase
+import com.example.gemgemgen.wildcard.usecase.WildcardCategoryRepository
 import com.example.gemgemgen.wildcard.usecase.WildcardFolderRepository
 import com.example.gemgemgen.wildcard.usecase.WildcardLinkedFilesRepository
 import kotlinx.coroutines.CancellationException
@@ -32,7 +36,8 @@ class WildcardViewModel(
     analysisKeyManager: ManageGeminiApiKeysUseCase,
     coroutineScope: CoroutineScope? = null,
     private val saveWildcardFolder: WildcardFolderRepository,
-    private val linkedFilesRepository: WildcardLinkedFilesRepository? = null
+    private val linkedFilesRepository: WildcardLinkedFilesRepository? = null,
+    private val categoryRepository: WildcardCategoryRepository? = null
 ) : ViewModel(), WildcardScreenActions {
     private val scope = coroutineScope ?: viewModelScope
     private val _uiState = MutableStateFlow(WildcardUiState())
@@ -64,6 +69,7 @@ class WildcardViewModel(
     init {
         refreshFiles(openFirstFile = true)
         observeLinkedFiles()
+        observeCategoryState()
     }
 
     private fun observeLinkedFiles() {
@@ -72,6 +78,56 @@ class WildcardViewModel(
                 repo.observeLinkedFileNames().collect { linked ->
                     _uiState.update { it.copy(linkedFileNames = linked) }
                 }
+            }
+        }
+    }
+
+    private fun observeCategoryState() {
+        categoryRepository?.let { repo ->
+            scope.launch {
+                repo.observeCategoryState().collect { categoryState ->
+                    _uiState.update { state ->
+                        val nextFilter = if (
+                            state.selectedCategoryFilter == WildcardCategoryDefaults.FILTER_ALL ||
+                            state.selectedCategoryFilter == WildcardCategoryDefaults.FILTER_UNCATEGORIZED ||
+                            state.selectedCategoryFilter in categoryState.categories
+                        ) {
+                            state.selectedCategoryFilter
+                        } else {
+                            WildcardCategoryDefaults.FILTER_ALL
+                        }
+                        state.copy(
+                            categoryState = categoryState,
+                            selectedCategoryFilter = nextFilter
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun updateCategoryState(transform: (WildcardCategoryState) -> WildcardCategoryState) {
+        val current = _uiState.value.categoryState
+        val next = transform(current)
+        if (next == current) return
+        _uiState.update { state ->
+            val nextFilter = if (
+                state.selectedCategoryFilter == WildcardCategoryDefaults.FILTER_ALL ||
+                state.selectedCategoryFilter == WildcardCategoryDefaults.FILTER_UNCATEGORIZED ||
+                state.selectedCategoryFilter in next.categories
+            ) {
+                state.selectedCategoryFilter
+            } else {
+                WildcardCategoryDefaults.FILTER_ALL
+            }
+            state.copy(
+                categoryState = next,
+                selectedCategoryFilter = nextFilter
+            )
+        }
+        categoryRepository?.let { repo ->
+            scope.launch {
+                runCatching { repo.saveCategoryState(next) }
             }
         }
     }
@@ -411,6 +467,13 @@ class WildcardViewModel(
         launchFileOperation(errorMessage = "새 파일을 만들지 못했습니다.") {
             val workspace = manageWildcardFiles.createFile(input)
             val createdFile = checkNotNull(workspace.selectedFile)
+            val activeFilter = _uiState.value.selectedCategoryFilter
+            if (activeFilter != WildcardCategoryDefaults.FILTER_ALL &&
+                activeFilter != WildcardCategoryDefaults.FILTER_UNCATEGORIZED &&
+                activeFilter in _uiState.value.categoryState.categories
+            ) {
+                updateCategoryState { WildcardCategoryPolicy.assignFileCategory(it, createdFile.fileName, activeFilter) }
+            }
             _uiState.update {
                 it.copy(
                     files = workspace.files,
@@ -459,6 +522,64 @@ class WildcardViewModel(
         }
     }
 
+    override fun selectCategoryFilter(filter: String) {
+        _uiState.update { state ->
+            val valid = filter == WildcardCategoryDefaults.FILTER_ALL ||
+                filter == WildcardCategoryDefaults.FILTER_UNCATEGORIZED ||
+                filter in state.categoryState.categories
+            if (!valid) state else state.copy(selectedCategoryFilter = filter)
+        }
+    }
+
+    override fun requestAssignCategory(file: WildcardTextFile) {
+        _uiState.update { it.copy(categoryAssignTarget = file, message = "", error = "") }
+    }
+
+    override fun assignFileCategory(fileName: String, category: String?) {
+        updateCategoryState { WildcardCategoryPolicy.assignFileCategory(it, fileName, category) }
+        val label = category?.takeIf { it.isNotBlank() } ?: WildcardCategoryDefaults.FILTER_UNCATEGORIZED
+        _uiState.update {
+            it.copy(
+                categoryAssignTarget = null,
+                message = "$fileName → '$label' 분류 완료",
+                error = ""
+            )
+        }
+    }
+
+    override fun dismissCategoryAssignDialog() {
+        _uiState.update { it.copy(categoryAssignTarget = null) }
+    }
+
+    override fun requestManageCategories() {
+        _uiState.update { it.copy(showCategoryManageDialog = true, message = "", error = "") }
+    }
+
+    override fun dismissManageCategoriesDialog() {
+        _uiState.update { it.copy(showCategoryManageDialog = false) }
+    }
+
+    override fun addCategory(name: String) {
+        updateCategoryState { WildcardCategoryPolicy.addCategory(it, name) }
+    }
+
+    override fun renameCategory(oldName: String, newName: String) {
+        val selectedBefore = _uiState.value.selectedCategoryFilter
+        updateCategoryState { WildcardCategoryPolicy.renameCategory(it, oldName, newName) }
+        val trimmed = newName.trim()
+        if (selectedBefore == oldName && trimmed in _uiState.value.categoryState.categories) {
+            _uiState.update { it.copy(selectedCategoryFilter = trimmed) }
+        }
+    }
+
+    override fun deleteCategory(name: String) {
+        updateCategoryState { WildcardCategoryPolicy.deleteCategory(it, name) }
+    }
+
+    override fun moveCategory(name: String, delta: Int) {
+        updateCategoryState { WildcardCategoryPolicy.moveCategory(it, name, delta) }
+    }
+
     override fun renameSelectedFile() {
         val file = uiState.value.editor.selectedFile ?: return showError("수정할 파일을 선택해주세요.")
         val newName = uiState.value.renameFileName
@@ -477,6 +598,7 @@ class WildcardViewModel(
                     runCatching { repo.saveLinkedFileNames(nextLinked) }
                 }
             }
+            updateCategoryState { WildcardCategoryPolicy.renameFile(it, file.fileName, updatedFile.fileName) }
             _uiState.update {
                 it.copy(
                     files = workspace.files,
@@ -526,6 +648,7 @@ class WildcardViewModel(
                     runCatching { repo.saveLinkedFileNames(nextLinked) }
                 }
             }
+            updateCategoryState { WildcardCategoryPolicy.removeFile(it, file.fileName) }
             _uiState.update {
                 it.copy(
                     files = workspace.files,

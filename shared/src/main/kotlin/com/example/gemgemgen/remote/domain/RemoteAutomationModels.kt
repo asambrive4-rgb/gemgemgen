@@ -1,4 +1,4 @@
-// 역할: 원격 제어 요청 데이터, 연결 상태 모델, 수신 기기 이름 표시 규칙 및 수신 기기 실행 인가 정책(기기 이름 일반화 포함)을 정의합니다.
+// 역할: 원격 제어 요청 데이터, 연결 상태 모델(일반 모드 피어 연결 상태 포함), 수신 기기 이름 표시 규칙 및 수신 기기 실행 인가 정책(기기 이름 일반화 포함)을 정의합니다.
 package com.example.gemgemgen.remote.domain
 
 import com.example.gemgemgen.automation.domain.AutomationMode
@@ -24,12 +24,17 @@ data class RemoteAutomationStatus(
     val connectionMessage: String = "",
     val message: String = "",
     val automationState: AutomationRunState = AutomationRunState.Idle,
-    val receiverEndpointAddress: String = ""
+    val receiverEndpointAddress: String = "",
+    val isNormalPeerConnected: Boolean = false,
+    val normalPeerDeviceName: String = ""
 ) {
     val canSend: Boolean
         get() = mode == AutomationMode.SENDER &&
             discoveredDeviceName.isNotBlank() &&
             isPaired
+
+    val canSwitchNormalPeerAccount: Boolean
+        get() = mode == AutomationMode.NORMAL && isNormalPeerConnected
 }
 
 /** 상태 업데이트에 실려 가는 종료 사유 표식(선점/취소). */

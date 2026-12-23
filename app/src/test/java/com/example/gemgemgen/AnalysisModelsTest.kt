@@ -1,9 +1,13 @@
-// 역할: 분석 모델의 기본 상수 설정, 4가지 변주 방향 지시문(모순 칩 해제·카테고리 공통 안내 포함) 및 완화된 카테고리 규칙을 검증합니다.
+// 역할: 분석 모델의 기본 상수 설정, 6가지 기본 변주 방향 칩 순서·카테고리별 구조화 프롬프트 정책 및 완화된 카테고리 규칙을 검증합니다.
 package com.example.gemgemgen
 
 import com.example.gemgemgen.analysis.domain.AnalysisCategory
 import com.example.gemgemgen.analysis.domain.AnalysisCategoryRules
+import com.example.gemgemgen.analysis.domain.AnalysisDefaultDirectionId
 import com.example.gemgemgen.analysis.domain.AnalysisDefaultDirections
+import com.example.gemgemgen.analysis.domain.AnalysisDirection
+import com.example.gemgemgen.analysis.domain.AnalysisDirectionCatalog
+import com.example.gemgemgen.analysis.domain.AnalysisDirectionPromptPolicy
 import com.example.gemgemgen.core.credential.domain.DEFAULT_ANALYSIS_MODEL
 import com.example.gemgemgen.core.credential.domain.MODEL_GEMINI_3_1_FLASH_LITE
 import com.example.gemgemgen.core.credential.domain.MODEL_GEMINI_3_8_FLASH
@@ -14,6 +18,7 @@ import com.example.gemgemgen.core.credential.domain.normalizeLegacyModelId
 import com.example.gemgemgen.core.credential.domain.supportsSamplingTemperature
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -38,39 +43,84 @@ class AnalysisModelsTest {
     }
 
     @Test
-    fun `4가지 기본 변주 방향 지시문이 의상 예시와 의도에 맞게 정의되어 있다`() {
-        val byId = AnalysisDefaultDirections.values.associateBy { it.id }
-
-        val lengthOnly = byId.getValue("length-only")
-        assertEquals("분량 추가", lengthOnly.title)
-        assertTrue(lengthOnly.hint.contains("Do NOT invent new items"))
-        assertTrue(lengthOnly.hint.contains("흰 크롭티, 청바지"))
-
-        val detailAdd = byId.getValue("detail-add")
-        assertEquals("디테일 추가", detailAdd.title)
-        assertTrue(detailAdd.hint.contains("커다란 해바라기가 전면에 프린팅된 흰 크롭티"))
-        assertFalse(detailAdd.hint.contains("keeping the fragment length close to the original"))
-
-        val sameLineage = byId.getValue("same-lineage-other-kind")
-        assertEquals("같은계열 다른 종류", sameLineage.title)
-        assertTrue(sameLineage.hint.contains("베이지 크롭 나시, 데님 미니스커트"))
-
-        val otherLineage = byId.getValue("other-lineage")
-        assertEquals("다른계열", otherLineage.title)
-        assertTrue(otherLineage.hint.contains("흰 셔츠, 슬랙스"))
-        assertFalse(otherLineage.hint.contains("dark fantasy"))
+    fun `6가지 기본 변주 방향 칩이 지정된 고정 순서로 정의되어 있다`() {
+        val titles = AnalysisDefaultDirections.values.map { it.title }
+        assertEquals(
+            listOf(
+                "같은계열 다른 종류",
+                "다른계열",
+                "색상·소재만 변경",
+                "디테일 추가",
+                "포인트·소품 추가",
+                "분량 추가"
+            ),
+            titles
+        )
     }
 
     @Test
-    fun `모순되는 기본 칩은 서로를 해제 대상으로 돌려준다`() {
-        assertEquals(setOf("detail-add"), AnalysisDefaultDirections.conflictingIds("length-only"))
-        assertEquals(setOf("same-lineage-other-kind"), AnalysisDefaultDirections.conflictingIds("other-lineage"))
-        assertTrue(AnalysisDefaultDirections.conflictingIds("user-abc").isEmpty())
+    fun `카탈로그 병합 시 기본 6개 칩이 고정 순서로 앞쪽에 오고 사용자 칩은 뒤에 가나다순으로 붙는다`() {
+        val userDirections = listOf(
+            AnalysisDirection(id = "user-2", title = "하늘 느낌", hint = "하늘색 강조"),
+            AnalysisDirection(id = "user-1", title = "가을 무드", hint = "가을 톤")
+        )
+        val mergedTitles = AnalysisDirectionCatalog.merged(userDirections).map { it.title }
+        assertEquals(
+            listOf(
+                "같은계열 다른 종류",
+                "다른계열",
+                "색상·소재만 변경",
+                "디테일 추가",
+                "포인트·소품 추가",
+                "분량 추가",
+                "가을 무드",
+                "하늘 느낌"
+            ),
+            mergedTitles
+        )
     }
 
     @Test
-    fun `기본 칩은 의상 외 카테고리 적용 안내를 포함한다`() {
-        assertTrue(AnalysisDefaultDirections.values.all { it.hint.contains("for other categories") })
+    fun `모든 기본 칩과 모든 카테고리 조합에 구조화된 KEEP CHANGE FORBIDDEN LENGTH 규칙이 제공된다`() {
+        for (direction in AnalysisDefaultDirections.values) {
+            for (category in AnalysisCategory.entries) {
+                val spec = AnalysisDirectionPromptPolicy.resolveSpec(direction.id, category)
+                assertNotNull("Missing spec for ${direction.id} x $category", spec)
+                val block = AnalysisDirectionPromptPolicy.formatDirectionBlock(direction, category, count = 6)
+                assertNotNull(block)
+                assertTrue(block!!.contains("- KEEP:"))
+                assertTrue(block.contains("- CHANGE/ADD:"))
+                assertTrue(block.contains("- FORBIDDEN:"))
+                assertTrue(block.contains("- LENGTH:"))
+                assertTrue(block.contains("- EXAMPLE:"))
+            }
+        }
+    }
+
+    @Test
+    fun `비의상 카테고리는 의상 예시 대신 해당 카테고리 맞춤 예시를 사용한다`() {
+        val locationBlock = AnalysisDirectionPromptPolicy.formatDirectionBlock(
+            direction = AnalysisDefaultDirections.findById(AnalysisDefaultDirectionId.COLOR_MATERIAL_ONLY),
+            category = AnalysisCategory.LOCATION
+        )!!
+        assertTrue(locationBlock.contains("카페"))
+        assertFalse(locationBlock.contains("흰 크롭티"))
+
+        val otherLineageMulti = AnalysisDirectionPromptPolicy.formatDirectionBlock(
+            direction = AnalysisDefaultDirections.findById(AnalysisDefaultDirectionId.OTHER_LINEAGE),
+            category = AnalysisCategory.WOMEN_CLOTHING,
+            count = 6,
+            hasCustomHint = false
+        )!!
+        assertTrue(otherLineageMulti.contains("- DISTRIBUTION:"))
+
+        val otherLineageNarrowed = AnalysisDirectionPromptPolicy.formatDirectionBlock(
+            direction = AnalysisDefaultDirections.findById(AnalysisDefaultDirectionId.OTHER_LINEAGE),
+            category = AnalysisCategory.WOMEN_CLOTHING,
+            count = 6,
+            hasCustomHint = true
+        )!!
+        assertFalse(otherLineageNarrowed.contains("- DISTRIBUTION:"))
     }
 
     @Test

@@ -2,6 +2,7 @@
 package com.example.gemgemgen
 
 import com.example.gemgemgen.usage.android.MultiProfileGeminiUsageFetcher
+import com.example.gemgemgen.usage.domain.GeminiAccountGroup
 import com.example.gemgemgen.usage.domain.GeminiAccountProfile
 import com.example.gemgemgen.usage.domain.GeminiAccountUsageEntry
 import com.example.gemgemgen.usage.domain.GeminiQuotaExhaustionReason
@@ -724,6 +725,84 @@ class GeminiUsageParserTest {
         assertEquals("사용 금지", suspendedState.summaryBadgeText(nowMillis))
         assertEquals(GeminiUsageWarningLevel.WARNING, suspendedState.summaryWarningLevel(nowMillis))
         assertNull(suspendedState.summaryResetTimeText(nowMillis))
+    }
+
+    @Test
+    fun accountsSectionSeparation_separatesAvailableExhaustedAndSuspended_andExcludesSuspendedFromActiveCounts() {
+        val nowMillis = 1_760_000_000_000L
+        val available = GeminiAccountUsageEntry(
+            profile = GeminiAccountProfile(id = "main_avail", alias = "메인가능", sortOrder = 0, group = GeminiAccountGroup.MAIN),
+            usageState = GeminiUsageState.Success(20, "2시간 후", 30, "3일 후", nowMillis)
+        )
+        val fiveHourExhausted = GeminiAccountUsageEntry(
+            profile = GeminiAccountProfile(id = "main_5h", alias = "메인5시간소진", sortOrder = 1, group = GeminiAccountGroup.MAIN),
+            usageState = GeminiUsageState.Success(100, "1시간 후", 40, "3일 후", nowMillis)
+        )
+        val manualExhausted = GeminiAccountUsageEntry(
+            profile = GeminiAccountProfile(
+                id = "main_manual",
+                alias = "메인수동제외",
+                sortOrder = 2,
+                group = GeminiAccountGroup.MAIN,
+                manualExhaustedUntilMillis = nowMillis + 3600_000L
+            ),
+            usageState = GeminiUsageState.Success(50, "2시간 후", 20, "3일 후", nowMillis)
+        )
+        val suspendedMain = GeminiAccountUsageEntry(
+            profile = GeminiAccountProfile(
+                id = "main_suspended",
+                alias = "메인금지",
+                sortOrder = 3,
+                group = GeminiAccountGroup.MAIN,
+                isSuspended = true
+            ),
+            usageState = GeminiUsageState.Success(10, "2시간 후", 10, "3일 후", nowMillis)
+        )
+        val suspendedSubOnly = GeminiAccountUsageEntry(
+            profile = GeminiAccountProfile(
+                id = "sub_suspended",
+                alias = "서브금지",
+                sortOrder = 4,
+                group = GeminiAccountGroup.SUB,
+                isSuspended = true
+            ),
+            usageState = GeminiUsageState.Success(0, "5시간 주기", 0, "주간 주기", nowMillis)
+        )
+
+        val state = MultiGeminiUsageState(
+            accounts = listOf(suspendedMain, manualExhausted, fiveHourExhausted, available, suspendedSubOnly)
+        )
+
+        // 1. 3단 섹션 분리 검증 (메인 그룹)
+        assertEquals(
+            listOf("main_avail"),
+            state.availableAccountsSorted(GeminiAccountGroup.MAIN, nowMillis).map { it.profile.id }
+        )
+        assertEquals(
+            listOf("main_5h", "main_manual"),
+            state.exhaustedAccountsSorted(GeminiAccountGroup.MAIN, nowMillis).map { it.profile.id }
+        )
+        assertEquals(
+            listOf("main_suspended"),
+            state.suspendedAccountsSorted(GeminiAccountGroup.MAIN).map { it.profile.id }
+        )
+
+        // 2. 전체 정렬 순서: 사용 가능 -> 사용 불가 -> 사용 금지
+        assertEquals(
+            listOf("main_avail", "main_5h", "main_manual", "main_suspended"),
+            state.sortedAccountsForUsage(GeminiAccountGroup.MAIN, nowMillis).map { it.profile.id }
+        )
+
+        // 3. 활성 카운트에서 사용 금지 계정 제외 (총 카운트/빈 상태 판별은 유지)
+        assertEquals(5, state.accountCount)
+        assertEquals(4, state.mainAccountCount)
+        assertEquals(1, state.subAccountCount)
+        assertEquals(3, state.activeAccountCount)
+        assertEquals(3, state.activeMainAccountCount)
+        assertEquals(0, state.activeSubAccountCount)
+        assertEquals(3, state.activeAccountCountForGroup(GeminiAccountGroup.MAIN))
+        assertEquals(0, state.activeAccountCountForGroup(GeminiAccountGroup.SUB))
+        assertFalse(state.isGroupEmpty(GeminiAccountGroup.SUB))
     }
 
     @Test

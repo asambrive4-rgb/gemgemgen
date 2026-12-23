@@ -1,4 +1,4 @@
-// 역할: 앱 유지보수(앱 재시작/종료), 모드별 로컬·원격 메모리 정리 및 제미나이 구글 계정 자동 전환 오케스트레이션을 수행하는 유스케이스입니다.
+// 역할: 앱 유지보수(종료), 모드별 로컬·원격 메모리 정리 및 제미나이 구글 계정 자동 전환(일반 모드 피어 원격 전환 포함) 오케스트레이션을 수행하는 유스케이스입니다.
 package com.example.gemgemgen.automation.usecase
 
 import com.example.gemgemgen.automation.domain.AutomationMode
@@ -58,34 +58,21 @@ sealed interface MaintenanceResult {
 }
 
 class AppMaintenanceUseCase(
-    private val geminiRestartCloser: GeminiAppCloser = GeminiAppCloser { CloseGeminiAppResult.AccessibilityUnavailable },
-    private val selfAppCloser: GeminiAppCloser = geminiRestartCloser,
+    private val selfAppCloser: GeminiAppCloser = GeminiAppCloser { CloseGeminiAppResult.AccessibilityUnavailable },
     private val memoryCleanupGateway: MemoryCleanupGateway = MemoryCleanupGateway { MemoryCleanupResult.AccessibilityUnavailable },
     private val geminiAccountSwitchGateway: GeminiAccountSwitchGateway = GeminiAccountSwitchGateway { _, _, _ ->
         SwitchGeminiAccountResult.AccessibilityUnavailable
     },
     private val remoteSenderGateway: RemoteAutomationSenderGateway? = null
 ) {
-    suspend fun restartGemini(): MaintenanceResult =
-        closeApp(geminiRestartCloser, "Gemini 앱을 재시작했습니다.", "Gemini 앱 %d개를 종료하고 재시작했습니다.", "Gemini 재시작 실패: %s", "최근 앱에서 Gemini를 찾지 못했습니다.")
-
-    suspend fun terminateSelf(): MaintenanceResult =
-        closeApp(selfAppCloser, "앱을 종료했습니다.", "앱 %d개를 종료했습니다.", "앱 종료 실패: %s", "최근 앱에서 GemGemGen을 찾지 못했습니다.")
-
-    private suspend fun closeApp(
-        closer: GeminiAppCloser,
-        singleSuccess: String,
-        multiSuccess: String,
-        failureTemplate: String,
-        notFoundMessage: String
-    ): MaintenanceResult = when (val result = closer.closeGeminiApp()) {
+    suspend fun terminateSelf(): MaintenanceResult = when (val result = selfAppCloser.closeGeminiApp()) {
         is CloseGeminiAppResult.Success -> MaintenanceResult.Success(
-            if (result.closedCount <= 1) singleSuccess else multiSuccess.format(result.closedCount)
+            if (result.closedCount <= 1) "앱을 종료했습니다." else "앱 ${result.closedCount}개를 종료했습니다."
         )
         CloseGeminiAppResult.AccessibilityUnavailable -> MaintenanceResult.Unavailable
         CloseGeminiAppResult.RecentsUnavailable -> MaintenanceResult.Failure("최근 앱 화면을 열지 못했습니다.")
-        CloseGeminiAppResult.NotFound -> MaintenanceResult.Failure(notFoundMessage)
-        is CloseGeminiAppResult.Failure -> MaintenanceResult.Failure(failureTemplate.format(result.message))
+        CloseGeminiAppResult.NotFound -> MaintenanceResult.Failure("최근 앱에서 GemGemGen을 찾지 못했습니다.")
+        is CloseGeminiAppResult.Failure -> MaintenanceResult.Failure("앱 종료 실패: ${result.message}")
     }
 
     suspend fun cleanMemory(
@@ -182,6 +169,23 @@ class AppMaintenanceUseCase(
             when (val result = remoteSenderGateway.switchGeminiAccount(email = email, alias = alias)) {
                 RemoteActionResult.Success ->
                     MaintenanceResult.Success("수신 기기 Gemini 계정을 '$displayLabel'(으)로 전환했습니다.")
+                is RemoteActionResult.Failure ->
+                    MaintenanceResult.Failure(result.message)
+            }
+        } else {
+            MaintenanceResult.Failure("원격 계정 전환을 수행할 수 없습니다.")
+        }
+    }
+
+    suspend fun switchNormalPeerGeminiAccount(
+        email: String,
+        alias: String
+    ): MaintenanceResult {
+        val displayLabel = alias.trim().ifBlank { email.trim().ifBlank { "선택한 계정" } }
+        return if (remoteSenderGateway != null) {
+            when (val result = remoteSenderGateway.switchNormalPeerGeminiAccount(email = email, alias = alias)) {
+                RemoteActionResult.Success ->
+                    MaintenanceResult.Success("상대 기기 Gemini 계정을 '$displayLabel'(으)로 전환했습니다.")
                 is RemoteActionResult.Failure ->
                     MaintenanceResult.Failure(result.message)
             }

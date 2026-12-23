@@ -3,6 +3,8 @@ package com.example.gemgemgen.analysis.usecase
 
 import com.example.gemgemgen.analysis.domain.AnalysisCategory
 import com.example.gemgemgen.analysis.domain.AnalysisCategoryRules
+import com.example.gemgemgen.analysis.domain.AnalysisDirection
+import com.example.gemgemgen.analysis.domain.AnalysisDirectionPromptPolicy
 import com.example.gemgemgen.analysis.domain.AnalysisEditPolicy
 import com.example.gemgemgen.analysis.domain.AnalysisMaskingPolicy
 import com.example.gemgemgen.analysis.domain.AnalysisPromptBuilder
@@ -47,7 +49,7 @@ class ResolveAnalysisTargetUseCase(
         category: AnalysisCategory,
         existingTarget: AnalysisTargetSegment?,
         cache: AnalysisReportCache?,
-        selectedHints: List<String> = emptyList(),
+        selectedDirection: AnalysisDirection? = null,
         customHint: String? = null,
         needsAnalyze: Boolean? = null
     ): EnsureTargetResult {
@@ -58,7 +60,7 @@ class ResolveAnalysisTargetUseCase(
             targetSegment = existingTarget,
             cache = cache,
             role = AnalysisModelRole.MASKING,
-            selectedHints = selectedHints,
+            selectedDirection = selectedDirection,
             customHint = normalizedCustomHint,
             needsAnalyze = needsAnalyze
         )
@@ -70,6 +72,24 @@ class ResolveAnalysisTargetUseCase(
             )
         val autoTarget = AnalysisEditPolicy.envelope(source, detectedTarget, resolved.report)
         val targetChanged = existingTarget != autoTarget
+        val displayGoal = if (
+            !AnalysisMaskingPolicy.requiresDirectionAwareMasking(category) &&
+            (selectedDirection != null || normalizedCustomHint.isNotEmpty())
+        ) {
+            AnalysisDirectionPromptPolicy.buildDisplayGoal(
+                category = category,
+                selectedDirection = selectedDirection,
+                customHint = normalizedCustomHint,
+                fallbackGoal = resolved.report.variationGoal
+            )
+        } else {
+            resolved.report.variationGoal
+        }
+        val effectiveReport = if (displayGoal != resolved.report.variationGoal) {
+            resolved.report.copy(variationGoal = displayGoal)
+        } else {
+            resolved.report
+        }
         val nextCache = if (targetChanged) {
             resolved.cache.copy(targetSegment = autoTarget)
         } else {
@@ -77,11 +97,11 @@ class ResolveAnalysisTargetUseCase(
         }
         return EnsureTargetResult(
             target = autoTarget,
-            report = resolved.report,
+            report = effectiveReport,
             cache = nextCache,
             targetChanged = targetChanged,
             warning = if (targetChanged) {
-                resolved.report.warnings.firstOrNull().orEmpty()
+                effectiveReport.warnings.firstOrNull().orEmpty()
             } else {
                 ""
             },
@@ -95,7 +115,7 @@ class ResolveAnalysisTargetUseCase(
         targetSegment: AnalysisTargetSegment?,
         cache: AnalysisReportCache?,
         role: AnalysisModelRole,
-        selectedHints: List<String>,
+        selectedDirection: AnalysisDirection?,
         customHint: String,
         needsAnalyze: Boolean? = null
     ): CachedReport {
@@ -104,7 +124,7 @@ class ResolveAnalysisTargetUseCase(
             category = category,
             targetSegment = targetSegment,
             cache = cache,
-            selectedHints = selectedHints,
+            selectedDirection = selectedDirection,
             customHint = customHint
         )
         if (!shouldAnalyze && cache != null) {
@@ -114,7 +134,7 @@ class ResolveAnalysisTargetUseCase(
             sourcePrompt = source,
             category = category,
             role = role,
-            selectedHints = selectedHints,
+            selectedDirection = selectedDirection,
             customHint = customHint.ifBlank { null }
         )
         val nextCache = AnalysisReportCache(
@@ -122,7 +142,7 @@ class ResolveAnalysisTargetUseCase(
             category = category,
             targetSegment = targetSegment,
             report = report,
-            selectedHints = selectedHints,
+            selectedDirection = selectedDirection,
             customHint = customHint
         )
         return CachedReport(report = report, cache = nextCache, didAnalyze = true)
@@ -132,7 +152,7 @@ class ResolveAnalysisTargetUseCase(
         sourcePrompt: String,
         category: AnalysisCategory,
         role: AnalysisModelRole = AnalysisModelRole.MASKING,
-        selectedHints: List<String> = emptyList(),
+        selectedDirection: AnalysisDirection? = null,
         customHint: String? = null
     ): AnalysisReport = withContext(dispatchers.io) {
         if (sourcePrompt.isBlank()) {
@@ -141,7 +161,7 @@ class ResolveAnalysisTargetUseCase(
         val normalizedCustomHint = customHint?.trim().orEmpty()
         val stripped = com.example.gemgemgen.analysis.domain.AnalysisSystemInstructionStripper.strip(
             sourcePrompt = sourcePrompt,
-            selectedHints = selectedHints,
+            selectedDirection = selectedDirection,
             customHint = normalizedCustomHint.ifBlank { null }
         )
         val (credential, payload) = coroutineScope {
@@ -149,7 +169,7 @@ class ResolveAnalysisTargetUseCase(
             val builtPayload = AnalysisPromptBuilder.buildAnalysisPrompt(
                 sourcePrompt = stripped.body,
                 category = category,
-                selectedHints = selectedHints,
+                selectedDirection = selectedDirection,
                 customHint = normalizedCustomHint.ifBlank { null }
             )
             credentialDeferred.await() to builtPayload

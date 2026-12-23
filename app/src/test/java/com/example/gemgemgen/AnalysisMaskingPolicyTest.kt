@@ -1,4 +1,4 @@
-// 역할: 방향 힌트 추출, 마스킹 분석 필요 여부 및 캐시 일치 판정 로직을 검증합니다.
+// 역할: 단일 선택 방향 칩 추출과 카테고리별 마스킹 캐시 유효성(일반 카테고리 재사용, 분석 수정·구도 재분석) 판정 로직을 검증합니다.
 package com.example.gemgemgen
 
 import com.example.gemgemgen.analysis.domain.AnalysisCategory
@@ -8,29 +8,16 @@ import com.example.gemgemgen.analysis.domain.AnalysisMaskingPolicy
 import com.example.gemgemgen.analysis.domain.AnalysisReportCache
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AnalysisMaskingPolicyTest {
 
-    private val dummyDirections = listOf(
-        AnalysisDirection(
-            id = "dir1",
-            title = "방향 1",
-            hint = "hint 1"
-        ),
-        AnalysisDirection(
-            id = "dir2",
-            title = "방향 2",
-            hint = "hint 2"
-        ),
-        AnalysisDirection(
-            id = "dir3",
-            title = "방향 3",
-            hint = "hint 3"
-        )
-    )
-
+    private val dir1 = AnalysisDirection(id = "dir1", title = "방향 1", hint = "hint 1")
+    private val dir2 = AnalysisDirection(id = "dir2", title = "방향 2", hint = "hint 2")
+    private val dir3 = AnalysisDirection(id = "dir3", title = "방향 3", hint = "hint 3")
+    private val dummyDirections = listOf(dir1, dir2, dir3)
 
     @Test
     fun shouldAnalyzeMasking_returnsTrue_whenCacheIsNull() {
@@ -39,7 +26,7 @@ class AnalysisMaskingPolicyTest {
             category = AnalysisCategory.WOMEN_HAIRSTYLE,
             targetSegment = null,
             cache = null,
-            selectedHints = emptyList(),
+            selectedDirection = null,
             customHint = ""
         )
         assertTrue(result)
@@ -49,17 +36,17 @@ class AnalysisMaskingPolicyTest {
     fun shouldAnalyzeMasking_returnsFalse_whenAllFieldsMatch() {
         val cache = AnalysisReportCache(
             sourcePrompt = "test prompt",
-            category = AnalysisCategory.WOMEN_HAIRSTYLE,
+            category = AnalysisCategory.FREE_EDIT,
             targetSegment = null,
-            selectedHints = listOf("hint1"),
+            selectedDirection = dir1,
             customHint = "custom"
         )
         val result = AnalysisMaskingPolicy.shouldAnalyzeMasking(
             source = "test prompt",
-            category = AnalysisCategory.WOMEN_HAIRSTYLE,
+            category = AnalysisCategory.FREE_EDIT,
             targetSegment = null,
             cache = cache,
-            selectedHints = listOf("hint1"),
+            selectedDirection = dir1,
             customHint = "custom"
         )
         assertFalse(result)
@@ -76,70 +63,104 @@ class AnalysisMaskingPolicyTest {
             category = AnalysisCategory.WOMEN_HAIRSTYLE,
             targetSegment = null,
             cache = cache,
-            selectedHints = emptyList(),
+            selectedDirection = null,
             customHint = ""
         )
         assertTrue(result)
     }
 
     @Test
-    fun shouldAnalyzeMasking_returnsTrue_whenHintsOrCustomHintChange() {
+    fun shouldAnalyzeMasking_reusesCacheOnDirectionChange_forGeneralCategory() {
         val cache = AnalysisReportCache(
             sourcePrompt = "prompt",
-            category = AnalysisCategory.WOMEN_HAIRSTYLE,
-            selectedHints = listOf("a"),
+            category = AnalysisCategory.WOMEN_CLOTHING,
+            selectedDirection = dir1,
             customHint = "old"
         )
-        assertTrue(
+        assertFalse(
             AnalysisMaskingPolicy.shouldAnalyzeMasking(
                 source = "prompt",
-                category = AnalysisCategory.WOMEN_HAIRSTYLE,
+                category = AnalysisCategory.WOMEN_CLOTHING,
                 targetSegment = null,
                 cache = cache,
-                selectedHints = listOf("a", "b"),
-                customHint = "old"
-            )
-        )
-        assertTrue(
-            AnalysisMaskingPolicy.shouldAnalyzeMasking(
-                source = "prompt",
-                category = AnalysisCategory.WOMEN_HAIRSTYLE,
-                targetSegment = null,
-                cache = cache,
-                selectedHints = listOf("a"),
+                selectedDirection = dir2,
                 customHint = "new"
             )
         )
     }
 
     @Test
-    fun extractHints_returnsFilteredHintsInOrder() {
-        val hints = AnalysisMaskingPolicy.extractHints(
-            directions = dummyDirections,
-            selectedDirectionIds = setOf("dir3", "dir1")
-        )
-        assertEquals(listOf("hint 1", "hint 3"), hints)
+    fun shouldAnalyzeMasking_reanalyzesOnDirectionChange_forFreeEditAndComposition() {
+        for (category in listOf(AnalysisCategory.FREE_EDIT, AnalysisCategory.COMPOSITION)) {
+            val cache = AnalysisReportCache(
+                sourcePrompt = "prompt",
+                category = category,
+                selectedDirection = dir1,
+                customHint = "old"
+            )
+            assertTrue(
+                AnalysisMaskingPolicy.shouldAnalyzeMasking(
+                    source = "prompt",
+                    category = category,
+                    targetSegment = null,
+                    cache = cache,
+                    selectedDirection = dir2,
+                    customHint = "old"
+                )
+            )
+            assertTrue(
+                AnalysisMaskingPolicy.shouldAnalyzeMasking(
+                    source = "prompt",
+                    category = category,
+                    targetSegment = null,
+                    cache = cache,
+                    selectedDirection = dir1,
+                    customHint = "new"
+                )
+            )
+        }
     }
 
     @Test
-    fun extractHints_returnsEmptyList_whenNoMatch() {
-        val hints = AnalysisMaskingPolicy.extractHints(
-            directions = dummyDirections,
-            selectedDirectionIds = setOf("unknown")
+    fun shouldAnalyzeMasking_reanalyzesWhenExplicitSystemInstructionEditIntentChanges() {
+        val cache = AnalysisReportCache(
+            sourcePrompt = "prompt",
+            category = AnalysisCategory.WOMEN_CLOTHING,
+            selectedDirection = dir1,
+            customHint = ""
         )
-        assertTrue(hints.isEmpty())
+        assertTrue(
+            AnalysisMaskingPolicy.shouldAnalyzeMasking(
+                source = "prompt",
+                category = AnalysisCategory.WOMEN_CLOTHING,
+                targetSegment = null,
+                cache = cache,
+                selectedDirection = dir1,
+                customHint = "시스템 인스트럭션도 같이 수정해줘"
+            )
+        )
     }
 
     @Test
-    fun extractDirectionInput_trimsCustomHintAndExtractsHints() {
+    fun resolveDirection_returnsMatchingDirectionOrNull() {
+        assertEquals(
+            dir3,
+            AnalysisMaskingPolicy.resolveDirection(dummyDirections, "dir3")
+        )
+        assertNull(AnalysisMaskingPolicy.resolveDirection(dummyDirections, "unknown"))
+        assertNull(AnalysisMaskingPolicy.resolveDirection(dummyDirections, null))
+    }
+
+    @Test
+    fun extractDirectionInput_trimsCustomHintAndResolvesSingleDirection() {
         val input = AnalysisMaskingPolicy.extractDirectionInput(
             directions = dummyDirections,
-            selectedDirectionIds = setOf("dir2"),
+            selectedDirectionId = "dir2",
             customHint = "   hello custom hint   "
         )
         assertEquals(
             AnalysisDirectionInput(
-                selectedHints = listOf("hint 2"),
+                selectedDirection = dir2,
                 customHint = "hello custom hint"
             ),
             input
@@ -147,64 +168,34 @@ class AnalysisMaskingPolicyTest {
     }
 
     @Test
-    fun shouldAnalyzeMaskingFromHints_returnsFalse_whenMatchingCache() {
+    fun shouldAnalyzeMaskingFromSelection_reanalyzesForCompositionWhenSelectionChanges() {
         val cache = AnalysisReportCache(
             sourcePrompt = "test prompt",
-            category = AnalysisCategory.WOMEN_HAIRSTYLE,
+            category = AnalysisCategory.COMPOSITION,
             targetSegment = null,
-            selectedHints = listOf("hint 1", "hint 2"),
-            customHint = "custom"
-        )
-        val result = AnalysisMaskingPolicy.shouldAnalyzeMaskingFromHints(
-            source = "test prompt",
-            category = AnalysisCategory.WOMEN_HAIRSTYLE,
-            targetSegment = null,
-            cache = cache,
-            directions = dummyDirections,
-            selectedDirectionIds = setOf("dir1", "dir2"),
-            customHint = "  custom  "
-        )
-        assertFalse(result)
-    }
-
-    @Test
-    fun shouldAnalyzeMaskingFromHints_returnsTrue_whenDirectionSelectionChanges() {
-        val cache = AnalysisReportCache(
-            sourcePrompt = "test prompt",
-            category = AnalysisCategory.WOMEN_HAIRSTYLE,
-            targetSegment = null,
-            selectedHints = listOf("hint 1"),
-            customHint = "custom"
-        )
-        val result = AnalysisMaskingPolicy.shouldAnalyzeMaskingFromHints(
-            source = "test prompt",
-            category = AnalysisCategory.WOMEN_HAIRSTYLE,
-            targetSegment = null,
-            cache = cache,
-            directions = dummyDirections,
-            selectedDirectionIds = setOf("dir1", "dir2"),
-            customHint = "custom"
-        )
-        assertTrue(result)
-    }
-
-    @Test
-    fun shouldAnalyzeMasking_ignoresCustomHintWhitespaceDifferences() {
-        val cache = AnalysisReportCache(
-            sourcePrompt = "test prompt",
-            category = AnalysisCategory.WOMEN_HAIRSTYLE,
-            targetSegment = null,
-            selectedHints = listOf("hint 1"),
+            selectedDirection = dir1,
             customHint = "custom"
         )
         assertFalse(
-            AnalysisMaskingPolicy.shouldAnalyzeMasking(
+            AnalysisMaskingPolicy.shouldAnalyzeMaskingFromSelection(
                 source = "test prompt",
-                category = AnalysisCategory.WOMEN_HAIRSTYLE,
+                category = AnalysisCategory.COMPOSITION,
                 targetSegment = null,
                 cache = cache,
-                selectedHints = listOf("hint 1"),
+                directions = dummyDirections,
+                selectedDirectionId = "dir1",
                 customHint = "  custom  "
+            )
+        )
+        assertTrue(
+            AnalysisMaskingPolicy.shouldAnalyzeMaskingFromSelection(
+                source = "test prompt",
+                category = AnalysisCategory.COMPOSITION,
+                targetSegment = null,
+                cache = cache,
+                directions = dummyDirections,
+                selectedDirectionId = "dir2",
+                customHint = "custom"
             )
         )
     }

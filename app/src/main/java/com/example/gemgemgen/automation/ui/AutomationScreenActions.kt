@@ -1,4 +1,4 @@
-// 역할: 자동화 화면에서 발생하는 사용자 입력 인터랙션, 프롬프트 에디터 액션 그룹, 자동완성 칩 롱프레스 직행 편집 액션, 실험(연금술) 액션, 다중 계정 제미나이 예약 생성·송신 단독 전환 액션 및 상용구·카테고리 관리 액션을 제공하는 안정적인(Stable) UI 액션 인터페이스입니다.
+// 역할: 자동화 화면에서 발생하는 사용자 입력 인터랙션, 프롬프트 에디터 액션 그룹, 자동완성 칩 롱프레스 직행 편집 액션, 실험(연금술) 액션, 다중 계정 제미나이 예약 생성·송신 단독 전환·일반 모드 피어 원격 전환 액션 및 상용구·카테고리 관리 액션을 제공하는 안정적인(Stable) UI 액션 인터페이스입니다.
 package com.example.gemgemgen.automation.ui
 
 import androidx.compose.runtime.Stable
@@ -37,6 +37,7 @@ interface AutomationScreenActions {
     fun saveInstructionConfig(config: PromptInstructionConfig) {}
 
     // 변주 (Variation) 자동화
+    fun onCopyGeminiCot() {}
     fun onRunVariation(selectedText: String? = null) {}
     fun openVariationPromptConfigDialog() {}
     fun closeVariationPromptConfigDialog() {}
@@ -83,7 +84,6 @@ interface AutomationScreenActions {
     fun reorderPromptSnippetCategories(fromIndex: Int, toIndex: Int) {}
 
     // 유지보수 및 앱 제어
-    fun closeGeminiApp() {}
     fun terminateSelfApp() {}
     fun cleanDeviceMemory() {}
 
@@ -101,6 +101,7 @@ interface AutomationScreenActions {
     fun moveGeminiAccountGroup(accountId: String, targetGroup: GeminiAccountGroup) {}
     fun selectRepresentativeGeminiAccount(accountId: String) {}
     fun switchGeminiAccount(accountId: String) {}
+    fun switchNormalPeerGeminiAccount(accountId: String) {}
     fun switchGeminiAccountAndStartAutomation(accountId: String) {}
     fun reserveGeminiAccount(accountId: String) {}
     fun switchSenderToPendingAccount() {}

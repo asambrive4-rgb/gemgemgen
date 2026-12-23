@@ -239,19 +239,20 @@ class AnalysisFeatureTest {
 
     @Test
     fun buildAnalysisPrompt_doesNotHardcodeCategoryGoal_andIncludesChips() {
+        val lengthChip = AnalysisDefaultDirections.findById("length-only")!!
         val payload = com.example.gemgemgen.analysis.domain.AnalysisPromptBuilder.buildAnalysisPrompt(
             sourcePrompt = "흰색 린넨 셔츠",
             category = AnalysisCategory.WOMEN_CLOTHING,
-            selectedHints = listOf("Keep the same concept and write longer"),
+            selectedDirection = lengthChip,
             customHint = "레이스 디테일 추가"
         )
         assertFalse(payload.systemInstruction.contains("- Goal: 짧고 실용적인"))
         assertTrue(payload.systemInstruction.contains("Infer variationGoal"))
-        assertTrue(payload.userPrompt.contains("Keep the same concept and write longer"))
+        assertTrue(payload.userPrompt.contains("[Priority 1 - User custom request"))
         assertTrue(payload.userPrompt.contains("레이스 디테일 추가"))
+        assertTrue(payload.userPrompt.contains("[Priority 2 - Selected direction preset]"))
+        assertTrue(payload.userPrompt.contains("Selected preset: \"분량 추가\""))
         assertTrue(payload.userPrompt.contains("User directive:"))
-        assertTrue(payload.userPrompt.contains("1. \"Keep the same concept and write longer\""))
-        assertTrue(payload.userPrompt.contains("2. \"레이스 디테일 추가\""))
         assertTrue(payload.systemInstruction.contains("Target segment selection rules:"))
         assertFalse(payload.systemInstruction.contains("Length policy:"))
     }
@@ -276,7 +277,7 @@ class AnalysisFeatureTest {
             ),
             analysisReport = report,
             count = 10,
-            selectedHints = emptyList()
+            selectedDirection = null
         )
         assertTrue(payload.systemInstruction.contains("같은 계열 안에서 다른 종류로 바꾼 짧은 의상 조각"))
         assertTrue(payload.systemInstruction.contains("Variation goal"))
@@ -321,7 +322,7 @@ class AnalysisFeatureTest {
                 "portrait with long hair"
             ),
             count = 50,
-            selectedHints = emptyList()
+            selectedDirection = null
         )
 
         assertEquals(listOf("후보 하나"), result.candidates)
@@ -370,7 +371,7 @@ class AnalysisFeatureTest {
                 "portrait with long hair"
             ),
             count = AnalysisGenerationCountPolicy.FIXED_COUNT,
-            selectedHints = emptyList()
+            selectedDirection = null
         )
 
         assertEquals(AnalysisGenerationCountPolicy.FIXED_COUNT, aiGateway.lastGenerateCount)
@@ -479,29 +480,31 @@ class AnalysisFeatureTest {
         assertEquals(initial.target, first.target)
         assertFalse(first.didAnalyze)
 
-        // 칩이 바뀌면 variationGoal 기준이 달라지므로 재분석
+        // 일반 카테고리(여성 의상)는 칩이 바뀌어도 1단계 마스킹 캐시를 재사용하고 표시용 방향만 갱신
+        val lengthChip = AnalysisDefaultDirections.findById("length-only")!!
         val afterHintChange = resolve.ensureForGeneration(
             source = source,
             category = category,
             existingTarget = initial.target,
             cache = first.cache,
-            selectedHints = listOf("expand length and richness")
+            selectedDirection = lengthChip
         )
-        assertEquals(2, aiGateway.analyzeCallCount)
-        assertTrue(afterHintChange.didAnalyze)
+        assertEquals(1, aiGateway.analyzeCallCount)
+        assertFalse(afterHintChange.didAnalyze)
+        assertTrue(afterHintChange.report.variationGoal.contains("표현 분량")) 
 
         val afterCategoryChange = resolve.ensureForGeneration(
             source = source,
             category = AnalysisCategory.WOMEN_HAIRSTYLE,
             existingTarget = null,
             cache = afterHintChange.cache,
-            selectedHints = listOf("expand length and richness")
+            selectedDirection = lengthChip
         )
-        assertEquals(3, aiGateway.analyzeCallCount)
+        assertEquals(2, aiGateway.analyzeCallCount)
         assertTrue(afterCategoryChange.didAnalyze)
         // 재분석도 마스킹 역할 모델(테스트 기본값)을 사용
         assertEquals(
-            listOf(DEFAULT_ANALYSIS_MODEL, DEFAULT_ANALYSIS_MODEL, DEFAULT_ANALYSIS_MODEL),
+            listOf(DEFAULT_ANALYSIS_MODEL, DEFAULT_ANALYSIS_MODEL),
             aiGateway.analyzeModelIds
         )
     }
@@ -554,7 +557,7 @@ class AnalysisFeatureTest {
             targetSegment = ensured.target,
             analysisReport = ensured.report,
             count = 1,
-            selectedHints = emptyList()
+            selectedDirection = null
         )
         assertEquals(listOf(generationModel), aiGateway.generateModelIds)
     }
@@ -1072,7 +1075,7 @@ class AnalysisFeatureTest {
         assertEquals(null, resetState.targetSegment)
         assertEquals(AnalysisStatus.IDLE, resetState.status)
         assertEquals(AnalysisTxtCountPolicy.DEFAULT_COUNT, resetState.txtCount)
-        assertTrue(resetState.selectedDirectionIds.isEmpty())
+        assertEquals(null, resetState.selectedDirectionId)
         assertEquals("", resetState.customHint)
         assertTrue(resetState.generatedCandidates.isEmpty())
         assertEquals(AnalysisResultPresentation.NONE, resetState.resultPresentation)

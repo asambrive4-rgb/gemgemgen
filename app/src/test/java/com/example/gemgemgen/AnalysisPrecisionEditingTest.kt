@@ -228,20 +228,20 @@ class AnalysisPrecisionEditingTest {
             AnalysisCategory.WOMEN_POSE, AnalysisCategory.WOMEN_EXPRESSION).forEach { category ->
             val analysis = AnalysisPromptBuilder.buildAnalysisPrompt(source, category)
             val generation = AnalysisPromptBuilder.buildTxtPrompt(source, category, target.copy(category = category),
-                report, 2, emptyList())
+                report, 2, null)
             val isFreeEdit = category == AnalysisCategory.FREE_EDIT
             val needsSpatial = isFreeEdit || category == AnalysisCategory.COMPOSITION
 
-            // 마스킹 단계: 경량 마스킹 규칙 + 경계 기준 포함, 생성 전용 lengthPolicy 제외
+            // 마스킹 단계: 경량 마스킹 규칙 + 경계 기준 포함, 생성 전용 defaultFreeVariationPolicy 제외
             assertTrue(analysis.systemInstruction.contains(AnalysisPromptBuilder.maskingVisualRules))
             assertTrue(analysis.systemInstruction.contains(AnalysisPromptBuilder.targetBoundaryRules))
-            assertFalse(analysis.systemInstruction.contains(AnalysisPromptBuilder.lengthPolicy))
+            assertFalse(analysis.systemInstruction.contains(AnalysisPromptBuilder.defaultFreeVariationPolicy))
             assertEquals(needsSpatial, analysis.systemInstruction.contains(AnalysisPromptBuilder.spatialMaskingRules))
 
-            // 생성 단계: 전체 시각 규칙 + 길이 정책 + 카테고리 상세 규칙 유지
+            // 생성 단계: 전체 시각 규칙 + 기본 자유 변주 길이 정책 + 카테고리 상세 규칙 유지
             val rule = AnalysisCategoryRules.ruleFor(category)
             assertTrue(generation.systemInstruction.contains(AnalysisPromptBuilder.coreVisualRules))
-            assertTrue(generation.systemInstruction.contains(AnalysisPromptBuilder.lengthPolicy))
+            assertTrue(generation.systemInstruction.contains(AnalysisPromptBuilder.defaultFreeVariationPolicy))
             assertTrue(generation.systemInstruction.contains(rule.required))
             assertTrue(generation.systemInstruction.contains(rule.avoid))
             assertTrue(generation.systemInstruction.contains("Current visual context:"))
@@ -297,7 +297,7 @@ class AnalysisPrecisionEditingTest {
             targetSegment = testTarget,
             analysisReport = report.copy(variationGoal = "전신 구도로 확장하고 디테일 보완"),
             count = 2,
-            selectedHints = emptyList()
+            selectedDirection = null
         )
         val instruction = payload.systemInstruction
 
@@ -314,11 +314,11 @@ class AnalysisPrecisionEditingTest {
         assertTrue(instruction.contains("Protected source ranges: \"System Instruction"))
         assertTrue(instruction.contains("Keep identity."))
         assertFalse(instruction.contains("clarificationQuestion"))
-        assertFalse(instruction.contains("User directive (top priority"))
+        assertFalse(instruction.contains("Priority Directive"))
 
         // 3. 중복된 variationGoal(- Variation goal:) 문구 제거 검증
         assertFalse(instruction.contains("- Variation goal:"))
-        assertTrue(instruction.contains("Variation goal (from analysis; follow this as the primary creative objective):"))
+        assertTrue(instruction.contains("Variation goal (from analysis):"))
         assertTrue(instruction.contains("전신 구도로 확장하고 디테일 보완"))
     }
 
@@ -335,7 +335,7 @@ class AnalysisPrecisionEditingTest {
                 variationGoal = "실루엣 변주"
             ),
             count = 5,
-            selectedHints = emptyList()
+            selectedDirection = null
         )
         assertFalse(payload.systemInstruction.contains("Target visual context:"))
         assertFalse(payload.systemInstruction.contains("Cascading checks:"))

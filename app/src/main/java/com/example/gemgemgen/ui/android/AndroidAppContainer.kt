@@ -23,7 +23,7 @@ import com.example.gemgemgen.analysis.usecase.SaveAnalysisWildcardFileUseCase
 import com.example.gemgemgen.automation.android.ActivePromptAutomationGatewayProvider
 import com.example.gemgemgen.automation.android.AndroidAutomationRuntimeProvider
 import com.example.gemgemgen.automation.android.AndroidGeminiAccountSwitcher
-import com.example.gemgemgen.automation.android.AndroidGeminiAppCloser
+import com.example.gemgemgen.automation.android.AndroidGeminiCotExtractor
 import com.example.gemgemgen.automation.android.AndroidMemoryCleanupGateway
 import com.example.gemgemgen.automation.android.AndroidSelfAppCloser
 import com.example.gemgemgen.automation.android.AndroidTargetAppLauncher
@@ -33,6 +33,7 @@ import com.example.gemgemgen.automation.android.PromptSnippetStore
 import com.example.gemgemgen.automation.ui.AutomationViewModel
 import com.example.gemgemgen.automation.usecase.AppMaintenanceUseCase
 import com.example.gemgemgen.automation.usecase.CoordinateAutomationExecutionUseCase
+import com.example.gemgemgen.automation.usecase.CopyGeminiCotUseCase
 import com.example.gemgemgen.automation.usecase.LastRunSnapshotStore
 import com.example.gemgemgen.automation.usecase.PromptHistoryStore
 import com.example.gemgemgen.automation.usecase.RecordAutomationHistoryUseCase
@@ -153,7 +154,6 @@ class AndroidAppContainer(
             lastRunSnapshotStore = lastRunSnapshotStore,
             automation = automation,
             appMaintenance = AppMaintenanceUseCase(
-                geminiRestartCloser = AndroidGeminiAppCloser(appContext),
                 selfAppCloser = AndroidSelfAppCloser(
                     context = appContext,
                     activeActivityProvider = activeActivityProvider
@@ -178,7 +178,11 @@ class AndroidAppContainer(
             automationSettingsStore = automationSettingsStore,
             multiGeminiUsageRepository = multiGeminiUsageRepository,
             wildcardLinkedFilesRepository = wildcardFolderRepository,
-            storageSafetyNotifier = storageSafetyNotifier
+            storageSafetyNotifier = storageSafetyNotifier,
+            copyGeminiCot = CopyGeminiCotUseCase(
+                extractGateway = AndroidGeminiCotExtractor(),
+                clipboardGateway = clipboardGateway
+            )
         )
     }
 
@@ -196,7 +200,8 @@ class AndroidAppContainer(
             ),
             analysisKeyManager = analysisKeyManager,
             saveWildcardFolder = wildcardFolderRepository,
-            linkedFilesRepository = wildcardFolderRepository
+            linkedFilesRepository = wildcardFolderRepository,
+            categoryRepository = wildcardFolderRepository
         )
     }
 

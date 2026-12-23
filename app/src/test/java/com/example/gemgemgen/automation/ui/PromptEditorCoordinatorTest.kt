@@ -3,6 +3,7 @@ package com.example.gemgemgen.automation.ui
 
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.ui.text.TextRange
+import com.example.gemgemgen.core.AppDispatchers
 import com.example.gemgemgen.core.ClipboardGateway
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +33,10 @@ class PromptEditorCoordinatorTest {
         return PromptEditorCoordinator(
             clipboardGateway = TestClipboardGateway(clipboardText),
             scope = scope,
+            dispatchers = AppDispatchers(
+                io = Dispatchers.Unconfined,
+                main = Dispatchers.Unconfined
+            ),
             initialPrompt = initialPrompt,
             onPromptTextChanged = onPromptTextChanged,
             onEmptyClipboardImport = onEmptyClipboardImport,
@@ -234,5 +239,40 @@ class PromptEditorCoordinatorTest {
         coordinator.onPromptTemplateChange("   ")
         coordinator.copyPromptToClipboard()
         assertEquals(1, copiedCount)
+    }
+
+    @Test
+    fun replaceAndDeleteSelectedParagraph_updateOnlyTargetRangeAndExitMode() {
+        val coordinator = createCoordinator("첫째\n둘째\n셋째")
+        coordinator.toggleParagraphSelectionMode()
+        coordinator.selectPromptParagraphAt(4)
+
+        coordinator.replaceSelectedPromptParagraph("새둘째")
+        assertEquals("첫째\n새둘째\n셋째", coordinator.textFieldState.text.toString())
+        assertEquals(TextRange(6), coordinator.textFieldState.selection)
+        assertFalse(coordinator.editorUiState.value.isParagraphSelectionMode)
+
+        coordinator.toggleParagraphSelectionMode()
+        coordinator.selectPromptParagraphAt(4)
+        coordinator.deleteSelectedPromptParagraph()
+        assertEquals("첫째\n\n셋째", coordinator.textFieldState.text.toString())
+        assertEquals(TextRange(3), coordinator.textFieldState.selection)
+        assertFalse(coordinator.editorUiState.value.isParagraphSelectionMode)
+    }
+
+    @Test
+    fun importPromptFromClipboard_inParagraphMode_replacesSelectedParagraphOnly() {
+        val coordinator = createCoordinator(
+            initialPrompt = "첫째\n둘째\n셋째",
+            clipboardText = "붙여넣기"
+        )
+        coordinator.toggleParagraphSelectionMode()
+        coordinator.selectPromptParagraphAt(4)
+
+        coordinator.importPromptFromClipboard()
+
+        assertEquals("첫째\n붙여넣기\n셋째", coordinator.textFieldState.text.toString())
+        assertEquals(TextRange(7), coordinator.textFieldState.selection)
+        assertFalse(coordinator.editorUiState.value.isParagraphSelectionMode)
     }
 }

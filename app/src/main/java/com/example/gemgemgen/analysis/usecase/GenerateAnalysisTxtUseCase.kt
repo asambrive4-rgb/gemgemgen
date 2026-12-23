@@ -2,6 +2,7 @@
 package com.example.gemgemgen.analysis.usecase
 
 import com.example.gemgemgen.analysis.domain.AnalysisCategory
+import com.example.gemgemgen.analysis.domain.AnalysisDirection
 import com.example.gemgemgen.analysis.domain.AnalysisEditPolicy
 import com.example.gemgemgen.core.credential.domain.AnalysisModelRole
 import com.example.gemgemgen.analysis.domain.AnalysisPromptBuilder
@@ -39,7 +40,7 @@ class GenerateAnalysisTxtUseCase(
         targetSegment: AnalysisTargetSegment,
         analysisReport: AnalysisReport,
         count: Int,
-        selectedHints: List<String>,
+        selectedDirection: AnalysisDirection? = null,
         customHint: String? = null
     ): AnalysisTxtGenerationResult = withContext(dispatchers.io) {
         if (!targetSegment.isValid) {
@@ -49,7 +50,7 @@ class GenerateAnalysisTxtUseCase(
         val stripped = com.example.gemgemgen.analysis.domain.AnalysisSystemInstructionStripper.stripForTarget(
             sourcePrompt = sourcePrompt,
             targetSegment = targetSegment,
-            selectedHints = selectedHints,
+            selectedDirection = selectedDirection,
             customHint = customHint
         )
         val effectiveSource = stripped.body
@@ -69,7 +70,7 @@ class GenerateAnalysisTxtUseCase(
                 targetSegment = effectiveTarget,
                 analysisReport = effectiveReport,
                 count = normalizedCount,
-                selectedHints = selectedHints,
+                selectedDirection = selectedDirection,
                 customHint = customHint
             )
             credentialDeferred.await() to builtPayload

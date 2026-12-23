@@ -1,4 +1,4 @@
-// 역할: 수신 기기의 NSD(mDNS) 서비스 등록·재등록·해제 및 등록 실패 시 지수 백오프 자동 재시도를 전담합니다.
+// 역할: 지정한 서비스 타입의 NSD(mDNS) 서비스 등록·재등록·해제 및 등록 실패 시 지수 백오프 자동 재시도를 전담합니다.
 package com.example.gemgemgen.remote.android
 
 import android.content.Context
@@ -19,7 +19,8 @@ internal class RemoteServiceAdvertiser(
     private val isWifiConnected: () -> Boolean,
     private val activePortProvider: () -> Int?,
     private val onRegistered: (serviceName: String) -> Unit,
-    private val onRegistrationFailed: (message: String) -> Unit
+    private val onRegistrationFailed: (message: String) -> Unit,
+    private val serviceType: String = RemoteAutomationProtocol.SERVICE_TYPE
 ) {
     private val nsdManager = context.applicationContext.getSystemService(NsdManager::class.java)
     private val nsdLock = Any()
@@ -63,7 +64,7 @@ internal class RemoteServiceAdvertiser(
         }
         val serviceInfo = NsdServiceInfo().apply {
             serviceName = serviceNameProvider().take(55)
-            serviceType = RemoteAutomationProtocol.SERVICE_TYPE
+            serviceType = this@RemoteServiceAdvertiser.serviceType
             this.port = port
             setAttribute(RemoteServiceDiscovery.ATTRIBUTE_RECEIVER_ID, receiverIdProvider())
             setAttribute(RemoteServiceDiscovery.ATTRIBUTE_IS_PAIRED, isReadyProvider().toString())

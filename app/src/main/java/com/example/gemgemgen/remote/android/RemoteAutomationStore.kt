@@ -1,4 +1,4 @@
-// 역할: Jetpack DataStore를 통해 원격 자동화 동작 모드, 기기 설치 식별자, 연결 해제 플래그 및 마지막 연결 엔드포인트를 프로세스 단일 인스턴스로 보관하는 저장소입니다.
+// 역할: Jetpack DataStore를 통해 원격 자동화 동작 모드, 기기 설치 식별자, 연결 해제 플래그 및 마지막 연결 엔드포인트(송수신/일반 모드 피어 분리)를 프로세스 단일 인스턴스로 보관하는 저장소입니다.
 package com.example.gemgemgen.remote.android
 
 import android.content.Context
@@ -49,6 +49,7 @@ internal class RemoteAutomationStore(
     private var pendingModeWrites: Int = 0
     private var pendingUserDisconnectedWrites: Int = 0
     private var pendingEndpointWrites: Int = 0
+    private var pendingPeerEndpointWrites: Int = 0
 
     @Volatile
     private var cachedMode: AutomationMode = AutomationMode.NORMAL
@@ -58,6 +59,8 @@ internal class RemoteAutomationStore(
     private var cachedUserDisconnected: Boolean = false
     @Volatile
     private var cachedLastEndpoint: SavedRemoteEndpoint? = null
+    @Volatile
+    private var cachedLastPeerEndpoint: SavedRemoteEndpoint? = null
 
     init {
         scope.launch {
@@ -77,6 +80,9 @@ internal class RemoteAutomationStore(
                     if (pendingEndpointWrites == 0) {
                         cachedLastEndpoint = readEndpointFromPrefs(prefs)
                     }
+                    if (pendingPeerEndpointWrites == 0) {
+                        cachedLastPeerEndpoint = readPeerEndpointFromPrefs(prefs)
+                    }
                 }
             }
         }
@@ -92,14 +98,41 @@ internal class RemoteAutomationStore(
             }
             cachedUserDisconnected = prefs[KEY_USER_DISCONNECTED] ?: false
             cachedLastEndpoint = readEndpointFromPrefs(prefs)
+            cachedLastPeerEndpoint = readPeerEndpointFromPrefs(prefs)
         }
     }
 
     private fun readEndpointFromPrefs(prefs: Preferences): SavedRemoteEndpoint? {
-        val receiverId = prefs[KEY_LAST_ENDPOINT_RECEIVER_ID]?.takeIf(String::isNotBlank) ?: return null
-        val host = prefs[KEY_LAST_ENDPOINT_HOST]?.takeIf(String::isNotBlank) ?: return null
-        val port = prefs[KEY_LAST_ENDPOINT_PORT]?.takeIf { it > 0 } ?: return null
-        val name = prefs[KEY_LAST_ENDPOINT_NAME].orEmpty()
+        return readEndpointByKeys(
+            prefs = prefs,
+            receiverIdKey = KEY_LAST_ENDPOINT_RECEIVER_ID,
+            nameKey = KEY_LAST_ENDPOINT_NAME,
+            hostKey = KEY_LAST_ENDPOINT_HOST,
+            portKey = KEY_LAST_ENDPOINT_PORT
+        )
+    }
+
+    private fun readPeerEndpointFromPrefs(prefs: Preferences): SavedRemoteEndpoint? {
+        return readEndpointByKeys(
+            prefs = prefs,
+            receiverIdKey = KEY_LAST_PEER_ENDPOINT_RECEIVER_ID,
+            nameKey = KEY_LAST_PEER_ENDPOINT_NAME,
+            hostKey = KEY_LAST_PEER_ENDPOINT_HOST,
+            portKey = KEY_LAST_PEER_ENDPOINT_PORT
+        )
+    }
+
+    private fun readEndpointByKeys(
+        prefs: Preferences,
+        receiverIdKey: Preferences.Key<String>,
+        nameKey: Preferences.Key<String>,
+        hostKey: Preferences.Key<String>,
+        portKey: Preferences.Key<Int>
+    ): SavedRemoteEndpoint? {
+        val receiverId = prefs[receiverIdKey]?.takeIf(String::isNotBlank) ?: return null
+        val host = prefs[hostKey]?.takeIf(String::isNotBlank) ?: return null
+        val port = prefs[portKey]?.takeIf { it > 0 } ?: return null
+        val name = prefs[nameKey].orEmpty()
         return SavedRemoteEndpoint(
             receiverId = receiverId,
             name = name,
@@ -219,6 +252,36 @@ internal class RemoteAutomationStore(
         }
     }
 
+    fun lastPeerEndpoint(): SavedRemoteEndpoint? {
+        ensureLoadedSync()
+        return cachedLastPeerEndpoint
+    }
+
+    fun saveLastPeerEndpoint(endpoint: SavedRemoteEndpoint) {
+        ensureLoadedSync()
+        synchronized(stateLock) {
+            if (cachedLastPeerEndpoint == endpoint) return
+            cachedLastPeerEndpoint = endpoint
+            pendingPeerEndpointWrites++
+        }
+        scope.launch {
+            try {
+                writeMutex.withLock {
+                    dataStore.edit { preferences ->
+                        preferences[KEY_LAST_PEER_ENDPOINT_RECEIVER_ID] = endpoint.receiverId
+                        preferences[KEY_LAST_PEER_ENDPOINT_NAME] = endpoint.name
+                        preferences[KEY_LAST_PEER_ENDPOINT_HOST] = endpoint.host
+                        preferences[KEY_LAST_PEER_ENDPOINT_PORT] = endpoint.port
+                    }
+                }
+            } finally {
+                synchronized(stateLock) {
+                    pendingPeerEndpointWrites = (pendingPeerEndpointWrites - 1).coerceAtLeast(0)
+                }
+            }
+        }
+    }
+
     companion object {
         const val DATASTORE_NAME = "remote_automation"
         val KEY_MODE = stringPreferencesKey("mode")
@@ -228,6 +291,10 @@ internal class RemoteAutomationStore(
         val KEY_LAST_ENDPOINT_NAME = stringPreferencesKey("last_endpoint_name")
         val KEY_LAST_ENDPOINT_HOST = stringPreferencesKey("last_endpoint_host")
         val KEY_LAST_ENDPOINT_PORT = intPreferencesKey("last_endpoint_port")
+        val KEY_LAST_PEER_ENDPOINT_RECEIVER_ID = stringPreferencesKey("last_peer_endpoint_receiver_id")
+        val KEY_LAST_PEER_ENDPOINT_NAME = stringPreferencesKey("last_peer_endpoint_name")
+        val KEY_LAST_PEER_ENDPOINT_HOST = stringPreferencesKey("last_peer_endpoint_host")
+        val KEY_LAST_PEER_ENDPOINT_PORT = intPreferencesKey("last_peer_endpoint_port")
 
         @Volatile
         private var sharedInstance: RemoteAutomationStore? = null

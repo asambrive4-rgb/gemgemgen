@@ -366,9 +366,25 @@ data class MultiGeminiUsageState(
     val subAccountCount: Int
         get() = subAccounts.size
 
+    /** 사용 금지 계정을 제외한 활성 총 계정 수 */
+    val activeAccountCount: Int
+        get() = accounts.count { !it.profile.isSuspended }
+
+    /** 사용 금지 계정을 제외한 메인 그룹 활성 계정 수 */
+    val activeMainAccountCount: Int
+        get() = mainAccounts.count { !it.profile.isSuspended }
+
+    /** 사용 금지 계정을 제외한 서브 그룹 활성 계정 수 */
+    val activeSubAccountCount: Int
+        get() = subAccounts.count { !it.profile.isSuspended }
+
     /** 특정 그룹에 속한 계정 수 반환 */
     fun accountCountForGroup(group: GeminiAccountGroup): Int =
         accounts.count { it.profile.group == group }
+
+    /** 특정 그룹에 속한 사용 금지 제외 활성 계정 수 반환 */
+    fun activeAccountCountForGroup(group: GeminiAccountGroup): Int =
+        accounts.count { it.profile.group == group && !it.profile.isSuspended }
 
     /** 특정 그룹에 속한 계정이 비어 있는지 여부 */
     fun isGroupEmpty(group: GeminiAccountGroup): Boolean =
@@ -556,7 +572,8 @@ data class MultiGeminiUsageState(
     }
 
     /**
-     * 특정 그룹(메인 또는 서브)에 속한 할당량 소진 계정 목록을 해제 임박 순서로 정렬합니다.
+     * 특정 그룹(메인 또는 서브)에 속한 할당량 소진 계정(5시간 소진·주간 소진·수동 제외) 목록을 해제 임박 순서로 정렬합니다.
+     * 당분간 사용 금지(SUSPENDED) 계정은 별도 [suspendedAccountsSorted] 섹션으로 분리됩니다.
      */
     fun exhaustedAccountsSorted(
         group: GeminiAccountGroup,
@@ -564,7 +581,8 @@ data class MultiGeminiUsageState(
     ): List<GeminiAccountUsageEntry> = exhaustedAccountsSortedInternal(group, nowMillis)
 
     /**
-     * 전체 그룹의 할당량 소진 계정 목록을 해제 임박 순서로 정렬합니다.
+     * 전체 그룹의 할당량 소진 계정(5시간 소진·주간 소진·수동 제외) 목록을 해제 임박 순서로 정렬합니다.
+     * 당분간 사용 금지(SUSPENDED) 계정은 별도 [suspendedAccountsSorted] 섹션으로 분리됩니다.
      */
     fun exhaustedAccountsSorted(
         nowMillis: Long = System.currentTimeMillis()
@@ -577,8 +595,9 @@ data class MultiGeminiUsageState(
         val baseAccounts = if (group == null) accounts else accounts.filter { it.profile.group == group }
         return baseAccounts.mapNotNull { entry ->
             val reason = entry.quotaExhaustionReason(nowMillis) ?: return@mapNotNull null
+            if (reason == GeminiQuotaExhaustionReason.SUSPENDED) return@mapNotNull null
             val usable = entry.remainingMillisUntilUsable(nowMillis)
-                ?: if (reason == GeminiQuotaExhaustionReason.SUSPENDED || reason == GeminiQuotaExhaustionReason.WEEKLY_EXHAUSTED) {
+                ?: if (reason == GeminiQuotaExhaustionReason.WEEKLY_EXHAUSTED) {
                     Long.MAX_VALUE
                 } else {
                     5L * 3600_000L
@@ -594,15 +613,39 @@ data class MultiGeminiUsageState(
     }
 
     /**
-     * 특정 그룹(메인 또는 서브)에 속한 전체 계정을 최적 사용 순서로 정렬합니다.
+     * 특정 그룹(메인 또는 서브)에 속한 당분간 사용 금지 계정 목록을 등록 순서(sortOrder)대로 반환합니다.
+     */
+    fun suspendedAccountsSorted(
+        group: GeminiAccountGroup
+    ): List<GeminiAccountUsageEntry> = suspendedAccountsSortedInternal(group)
+
+    /**
+     * 전체 그룹의 당분간 사용 금지 계정 목록을 등록 순서(sortOrder)대로 반환합니다.
+     */
+    fun suspendedAccountsSorted(): List<GeminiAccountUsageEntry> = suspendedAccountsSortedInternal(null)
+
+    private fun suspendedAccountsSortedInternal(
+        group: GeminiAccountGroup?
+    ): List<GeminiAccountUsageEntry> {
+        val baseAccounts = if (group == null) accounts else accounts.filter { it.profile.group == group }
+        return baseAccounts
+            .filter { it.profile.isSuspended }
+            .sortedBy { it.profile.sortOrder }
+    }
+
+    /**
+     * 특정 그룹(메인 또는 서브)에 속한 전체 계정을 최적 사용 순서(사용 가능 → 사용 불가 → 사용 금지)로 정렬합니다.
      */
     fun sortedAccountsForUsage(
         group: GeminiAccountGroup,
         nowMillis: Long = System.currentTimeMillis()
-    ): List<GeminiAccountUsageEntry> = availableAccountsSorted(group, nowMillis) + exhaustedAccountsSorted(group, nowMillis)
+    ): List<GeminiAccountUsageEntry> =
+        availableAccountsSorted(group, nowMillis) +
+            exhaustedAccountsSorted(group, nowMillis) +
+            suspendedAccountsSorted(group)
 
     /**
-     * 전체 계정을 최적 사용 순서로 정렬합니다.
+     * 전체 계정을 최적 사용 순서(사용 가능 → 사용 불가 → 사용 금지)로 정렬합니다.
      * [exclusiveAccountGroup]이 설정된 경우 해당 그룹 계정을 우선 정렬합니다.
      */
     fun sortedAccountsForUsage(
@@ -620,6 +663,8 @@ data class MultiGeminiUsageState(
                 return primarySorted + sortedAccountsForUsage(otherGroup, nowMillis)
             }
         }
-        return availableAccountsSorted(nowMillis) + exhaustedAccountsSorted(nowMillis)
+        return availableAccountsSorted(nowMillis) +
+            exhaustedAccountsSorted(nowMillis) +
+            suspendedAccountsSorted()
     }
 }

@@ -3,7 +3,6 @@ package com.example.gemgemgen
 
 import com.example.gemgemgen.automation.domain.AutomationMode
 import com.example.gemgemgen.automation.domain.AutomationRunState
-import com.example.gemgemgen.automation.domain.GeminiAppControlBlockReason
 import com.example.gemgemgen.automation.domain.SelfAppControlBlockReason
 import com.example.gemgemgen.automation.ui.AutomationUiState
 import com.example.gemgemgen.automation.ui.AutomationUiText
@@ -18,22 +17,6 @@ class AutomationUiTextTest {
         assertEquals(
             "자동화 중지",
             AutomationUiText.statusText(AutomationRunState.Stopped)
-        )
-    }
-
-    @Test
-    fun geminiUnavailableMessages_mapBlockReasons() {
-        assertEquals(
-            "자동화 중에는 Gemini를 재시작할 수 없습니다.",
-            AutomationUiText.geminiRestartUnavailableMessage(
-                GeminiAppControlBlockReason.AutomationRunning
-            )
-        )
-        assertEquals(
-            "접근성 서비스를 먼저 켜주세요.",
-            AutomationUiText.geminiRestartUnavailableMessage(
-                GeminiAppControlBlockReason.AccessibilityDisabled
-            )
         )
     }
 
@@ -61,10 +44,6 @@ class AutomationUiTextTest {
                 isGeminiInstalled = true
             ),
             variationAutomationState = AutomationRunState.Running("변주 중")
-        )
-        assertEquals(
-            "자동화 중에는 Gemini를 재시작할 수 없습니다.",
-            AutomationUiText.geminiRestartUnavailableMessage(runningState)
         )
         assertEquals(
             "자동화 중에는 앱을 종료할 수 없습니다.",

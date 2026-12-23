@@ -1,4 +1,4 @@
-// 역할: 앱·PC 송신기·수신 기기가 함께 쓰는 무인증 원격 메시지 형식(실행, 취소, 횟수 변경, 관찰 구독, 메모리 정리, 계정 전환, 핑 및 진행 중 작업 스냅샷)과 패킷 프로토콜을 정의합니다.
+// 역할: 앱·PC 송신기·수신 기기·일반 모드 피어 기기가 함께 쓰는 무인증 원격 메시지 형식(실행, 취소, 횟수 변경, 관찰 구독, 메모리 정리, 계정 전환, 핑 및 진행 중 작업 스냅샷)과 서비스 타입·패킷 프로토콜을 정의합니다.
 package com.example.gemgemgen.remote.protocol
 
 import com.example.gemgemgen.automation.domain.AutomationRunState
@@ -451,6 +451,7 @@ private data class WildcardDto(
 
 object RemoteAutomationProtocol {
     const val SERVICE_TYPE = "_gemgemgen._tcp."
+    const val NORMAL_PEER_SERVICE_TYPE = "_gemgemgen-peer._tcp."
     const val MAX_MESSAGE_CHARS = 1_000_000
     const val SOCKET_TIMEOUT_MS = 10_000
     const val STREAM_SOCKET_TIMEOUT_MS = 30_000

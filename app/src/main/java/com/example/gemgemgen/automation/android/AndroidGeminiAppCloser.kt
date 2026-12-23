@@ -1,47 +1,18 @@
-// 역할: 최근 앱 목록을 통해 Gemini 앱을 재시작하고, 안드로이드 공식 Activity/Task 종료 API로 자기 앱(GemGemGen)을 즉시 종료합니다.
+// 역할: 안드로이드 공식 Activity/Task 종료 API로 자기 앱(GemGemGen)을 즉시 종료합니다.
 package com.example.gemgemgen.automation.android
 
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
-import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import com.example.gemgemgen.automation.usecase.CloseGeminiAppResult
 import com.example.gemgemgen.automation.usecase.GeminiAppCloser
-import com.example.gemgemgen.core.AppDefaults
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-
-class AndroidGeminiAppCloser(
-    private val context: Context
-) : GeminiAppCloser {
-    override suspend fun closeGeminiApp(): CloseGeminiAppResult {
-        val service = GeminiAccessibilityService.activeService
-            ?: return CloseGeminiAppResult.AccessibilityUnavailable
-
-        val result = service.closeGeminiFromRecents()
-        if (result !is CloseGeminiAppResult.Success) return result
-
-        return if (launchGemini()) {
-            result
-        } else {
-            CloseGeminiAppResult.Failure("Gemini 앱 재실행에 실패했습니다.")
-        }
-    }
-
-    private fun launchGemini(): Boolean {
-        return launchTargetAppPackage(
-            context = context,
-            packageName = AppDefaults.GEMINI_PACKAGE_NAME,
-            fallbackPackageName = AppDefaults.GOOGLE_QUICK_SEARCH_BOX_PACKAGE_NAME,
-            extraFlags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-        )
-    }
-}
 
 /**
  * 안드로이드 공식 Activity/Task 종료 API(`finishAndRemoveTask`)와

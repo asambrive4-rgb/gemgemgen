@@ -139,13 +139,22 @@ internal fun KeyboardPromptAccessoryBar(
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        // 중앙 및 우측: [변주] · [문단 편집] 섬 + [복사] · [가져오기] 섬 (상단/하단 삽입 제외)
+        // 중앙 및 우측: [CoT] · [변주] · [문단 편집] 섬 + [복사] · [가져오기] 섬 (상단/하단 삽입 제외)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             ActionIsland(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (uiState.automationMode != AutomationMode.RECEIVER) {
+                    CotCopyButton(
+                        isCopyingCot = uiState.isCopyingCot,
+                        enabled = uiState.canCopyCot,
+                        onClick = {
+                            actions.onClearFocus()
+                            actions.onCopyGeminiCot()
+                        }
+                    )
+
                     PebbleButton(
                         onClick = {
                             actions.onClearFocus()

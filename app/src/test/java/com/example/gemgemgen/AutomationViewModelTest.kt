@@ -682,23 +682,6 @@ class AutomationViewModelTest {
     }
 
     @Test
-    fun closeGeminiApp_updatesResultMessage() {
-        val closer = FakeGeminiAppCloser(CloseGeminiAppResult.Success(closedCount = 2))
-        val viewModel = viewModel(
-            closeGeminiCloser = closer
-        )
-
-        viewModel.closeGeminiApp()
-
-        assertEquals(1, closer.closeCount)
-        assertTrue(!viewModel.uiState.value.isMaintenanceBusy)
-        assertEquals(
-            "Gemini 앱 2개를 종료하고 재시작했습니다.",
-            viewModel.uiState.value.maintenanceMessage
-        )
-    }
-
-    @Test
     fun cleanDeviceMemory_updatesSuccessResult() {
         val gateway = FakeMemoryCleanupGateway(MemoryCleanupResult.Success)
         val viewModel = viewModel(
@@ -1109,22 +1092,6 @@ class AutomationViewModelTest {
         assertTrue(
             viewModel.uiState.value.maintenanceMessage.contains("자동화 중에는 앱을 종료")
         )
-    }
-
-    @Test
-    fun closeGeminiApp_requiresAccessibilityAndDoesNotCallCloser() {
-        val closer = FakeGeminiAppCloser(CloseGeminiAppResult.Success(closedCount = 1))
-        val viewModel = viewModel(
-            environmentStatusReader = FakeEnvironmentStatusReader(
-                readyEnvironment().copy(isAccessibilityServiceEnabled = false)
-            ),
-            closeGeminiCloser = closer
-        )
-
-        viewModel.closeGeminiApp()
-
-        assertEquals(0, closer.closeCount)
-        assertTrue(viewModel.uiState.value.maintenanceMessage.contains("접근성"))
     }
 
     @Test
@@ -1771,7 +1738,6 @@ class AutomationViewModelTest {
         lastRunSnapshotStore: LastRunSnapshotStore = LastRunSnapshotStore(FakeLastRunSnapshotStorage()),
         automationRunner: ExecuteAutomationLoopUseCase? = null,
         appMaintenance: AppMaintenanceUseCase? = null,
-        closeGeminiCloser: GeminiAppCloser? = null,
         terminateSelfCloser: GeminiAppCloser? = null,
         cleanMemoryGateway: MemoryCleanupGateway? = null,
         promptHistoryStore: PromptHistoryStore? = null,
@@ -1798,7 +1764,6 @@ class AutomationViewModelTest {
             dispatchers = dispatchers
         )
         val resolvedMaintenance = appMaintenance ?: AppMaintenanceUseCase(
-            geminiRestartCloser = closeGeminiCloser ?: FakeGeminiAppCloser(),
             selfAppCloser = terminateSelfCloser ?: FakeGeminiAppCloser(),
             memoryCleanupGateway = cleanMemoryGateway ?: FakeMemoryCleanupGateway(),
             remoteSenderGateway = resolvedRemote

@@ -1,10 +1,9 @@
-// 역할: 자동화 메인 화면의 프롬프트 편집, 실험(연금술) 모드·프리셋 상태, 실행 및 종료 후 시작 예약 상태, 다중 제미나이 계정 사용량 한도·자동화 후 반영 수렴 추적 상태 및 모달 가시성, 송신 기기 대기 계정 전환 상태·일시 알림(Snackbar), 상용구·카테고리 목록 및 직행 수정 대상, 추천 후보, 자동/예약 메모리 정리 등 UI 상태를 정의합니다.
+// 역할: 자동화 메인 화면의 프롬프트 편집, 실험(연금술) 모드·프리셋 상태, 실행 및 종료 후 시작 예약 상태, 다중 제미나이 계정 사용량 한도·자동화 후 반영 수렴 추적 상태 및 모달 가시성, 일반 모드 피어 계정 전환 상태, 송신 기기 대기 계정 전환 상태·일시 알림(Snackbar), 상용구·카테고리 목록 및 직행 수정 대상, 추천 후보, 자동/예약 메모리 정리 등 UI 상태를 정의합니다.
 package com.example.gemgemgen.automation.ui
 
 import com.example.gemgemgen.automation.domain.AutomationExecutionPolicy
 import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.domain.AutomationTargetApp
-import com.example.gemgemgen.automation.domain.GeminiAppControlBlockReason
 import com.example.gemgemgen.automation.domain.PromptExperimentItem
 import com.example.gemgemgen.automation.domain.PromptExperimentPolicy
 import com.example.gemgemgen.automation.domain.PromptExperimentPreset
@@ -65,6 +64,7 @@ data class AutomationUiState(
     val variationPromptConfig: VariationPromptConfig = VariationPromptConfig.DEFAULT,
     val variationAutomationState: AutomationRunState = AutomationRunState.Idle,
     val showVariationPromptConfigDialog: Boolean = false,
+    val isCopyingCot: Boolean = false,
     val isStartScheduled: Boolean = false,
     val isPreStartCleanupInProgress: Boolean = false,
     val isMemoryCleanupScheduled: Boolean = false,
@@ -77,6 +77,10 @@ data class AutomationUiState(
     val pendingPostRunSyncAccountIds: Set<String> = emptySet(),
     /** 다중 계정 사용량 수직 목록 모달 다이얼로그 표시 여부 */
     val showMultiGeminiUsageDialog: Boolean = false,
+    /** 일반(NORMAL) 모드에서 상대 기기 원격 Gemini 계정 전환 명령 진행 여부 */
+    val isNormalPeerAccountSwitching: Boolean = false,
+    /** 일반(NORMAL) 모드에서 현재 원격 전환 요청 중인 계정 ID */
+    val normalPeerSwitchingAccountId: String? = null,
     /** 송신(SENDER) 모드에서 수신 기기 선행(예약) 생성을 시작한 뒤 송신 기기가 나중에 따라 전환할 수 있는 대기 계정 정보 */
     val pendingSenderAccountSwitch: PendingSenderAccountSwitch? = null,
     /** 화면 또는 모달 내부에 한 번 표시할 스낵바 안내 메시지 */
@@ -137,6 +141,13 @@ data class AutomationUiState(
     val isVariationRunning: Boolean
         get() = variationAutomationState is AutomationRunState.Running
 
+    val canCopyCot: Boolean
+        get() = automationMode != AutomationMode.RECEIVER &&
+            !isCopyingCot &&
+            !isVariationRunning &&
+            !isMaintenanceBusy &&
+            (automationMode == AutomationMode.SENDER || !isRunning)
+
     val canRunVariation: Boolean
         get() = AutomationExecutionPolicy.canRunVariation(
             mode = automationMode,
@@ -169,22 +180,11 @@ data class AutomationUiState(
     val maintenanceMessage: String
         get() = maintenanceState.message
 
-    val geminiRestartBlockReason: GeminiAppControlBlockReason?
-        get() = AutomationExecutionPolicy.geminiBlockReason(
-            isGeminiInstalled = environmentStatus.isGeminiInstalled,
-            isAccessibilityServiceEnabled = environmentStatus.isAccessibilityServiceEnabled,
-            isAutomationRunning = isRunning || isVariationRunning,
-            isClosingInProgress = isMaintenanceBusy
-        )
-
     val selfCloseBlockReason: SelfAppControlBlockReason?
         get() = AutomationExecutionPolicy.selfAppBlockReason(
             isAutomationRunning = isRunning || isVariationRunning,
             isClosingInProgress = isMaintenanceBusy
         )
-
-    val canCloseGemini: Boolean
-        get() = geminiRestartBlockReason == null
 
     val canCloseSelfApp: Boolean
         get() = selfCloseBlockReason == null
@@ -270,6 +270,9 @@ data class AutomationUiState(
 
     val canSwitchPendingSenderAccount: Boolean
         get() = pendingSenderAccountSwitch != null && senderLocalSwitchUnavailableReason == null
+
+    val isNormalPeerConnected: Boolean
+        get() = remoteAutomationStatus.canSwitchNormalPeerAccount
 
     val autoMemoryCleanupThreshold: Int
         get() = RepeatCountParser.parse(
