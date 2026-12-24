@@ -485,8 +485,8 @@ class AutomationViewModel(
     override fun toggleGeminiAccountManualExhaustion(accountId: String, isExhausted: Boolean) =
         accountUsageCoordinator.toggleGeminiAccountManualExhaustion(accountId, isExhausted)
 
-    override fun toggleGeminiAccountSuspension(accountId: String, isSuspended: Boolean) =
-        accountUsageCoordinator.toggleGeminiAccountSuspension(accountId, isSuspended)
+    override fun toggleGeminiAccountSuspension(accountId: String, isSuspended: Boolean, reason: String) =
+        accountUsageCoordinator.toggleGeminiAccountSuspension(accountId, isSuspended, reason)
 
     override fun switchGeminiAccount(accountId: String) = accountUsageCoordinator.switchGeminiAccount(accountId)
 

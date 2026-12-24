@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -81,7 +82,8 @@ internal abstract class AccessibilityPromptAutomation(
     private val onActiveStateChanged: ((Boolean) -> Unit)? = null,
     private val isTargetAppForeground: (() -> Boolean)? = null,
     private val relaunchTargetApp: (() -> Boolean)? = null,
-    private val uptimeMillisProvider: () -> Long = { SystemClock.uptimeMillis() }
+    private val uptimeMillisProvider: () -> Long = { SystemClock.uptimeMillis() },
+    private val onFailureRecorded: ((step: String?, message: String) -> Unit)? = null
 ) : PromptAutomationGateway {
     private var activeJob: Job? = null
 
@@ -92,6 +94,7 @@ internal abstract class AccessibilityPromptAutomation(
         onDone: () -> Unit
     ) {
         launchAutomationFlow(
+            flowLabel = newChatMode.name,
             onStateChange = onStateChange,
             onDone = onDone,
             notifyStoppedOnCancel = false
@@ -106,6 +109,7 @@ internal abstract class AccessibilityPromptAutomation(
         onDone: () -> Unit
     ) {
         launchAutomationFlow(
+            flowLabel = "PasteOnly",
             onStateChange = onStateChange,
             onDone = onDone,
             notifyStoppedOnCancel = true
@@ -115,6 +119,7 @@ internal abstract class AccessibilityPromptAutomation(
     }
 
     private fun launchAutomationFlow(
+        flowLabel: String,
         onStateChange: (AutomationRunState) -> Unit,
         onDone: () -> Unit,
         notifyStoppedOnCancel: Boolean,
@@ -123,9 +128,31 @@ internal abstract class AccessibilityPromptAutomation(
         cancelCurrentRun()
 
         var lastReportedState: AutomationRunState? = null
+        var lastRunningStep: String? = null
+        var failureRecorded = false
+        val recordFailureOnce: (String) -> Unit = { message ->
+            if (!failureRecorded) {
+                failureRecorded = true
+                val stepContext = if (lastRunningStep != null) {
+                    "[$flowLabel] $lastRunningStep"
+                } else {
+                    "[$flowLabel] 시작 전"
+                }
+                runCatching {
+                    onFailureRecorded?.invoke(stepContext, message)
+                }
+            }
+        }
         val notifyState: suspend (AutomationRunState) -> Unit = { state ->
+            if (state is AutomationRunState.Running) {
+                lastRunningStep = state.step
+            }
             if (lastReportedState != state) {
                 lastReportedState = state
+                if (state is AutomationRunState.Failure) {
+                    // IME 복구/화면 이탈 전에 실패 시점 노드 스냅샷을 먼저 확보합니다.
+                    recordFailureOnce(state.message)
+                }
                 withContext(mainDispatcher) {
                     onStateChange(state)
                 }
@@ -145,13 +172,15 @@ internal abstract class AccessibilityPromptAutomation(
                 }
             } catch (_: CancellationException) {
                 if (notifyStoppedOnCancel) {
-                    withContext(mainDispatcher) {
+                    withContext(NonCancellable + mainDispatcher) {
                         onStateChange(AutomationRunState.Stopped)
                     }
                 }
             } catch (error: Throwable) {
+                val message = "자동화 실행 실패: ${error.message}"
+                recordFailureOnce(message)
                 withContext(mainDispatcher) {
-                    onStateChange(AutomationRunState.Failure("자동화 실행 실패: ${error.message}"))
+                    onStateChange(AutomationRunState.Failure(message))
                 }
             } finally {
                 onActiveStateChanged?.invoke(false)

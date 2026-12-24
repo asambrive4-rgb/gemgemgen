@@ -364,23 +364,32 @@ class MultiGeminiUsageRepository(
     }
 
     /**
-     * 특정 계정을 '당분간 사용 금지' 상태로 전환하거나 금지를 해제합니다.
+     * 특정 계정을 '당분간 사용 금지' 상태로 전환하거나 사유 메모를 수정/해제합니다.
      * 사용 금지 상태인 계정은 수동으로 해제하기 전까지 자동으로 복구되지 않습니다.
      * 만약 현재 대표 계정을 사용 금지한 경우 남은 사용 가능 1위 계정에게 대표 자리를 자동 위임합니다.
      */
     suspend fun setAccountSuspended(
         accountId: String,
-        isSuspended: Boolean
+        isSuspended: Boolean,
+        reason: String = ""
     ): GeminiAccountProfile? {
+        val normalizedReason = if (isSuspended) reason.trim() else ""
         val (updatedProfile, toPersist) = mutationMutex.withLock {
             val currentAccounts = _state.value.accounts
             val index = currentAccounts.indexOfFirst { it.profile.id == accountId }
             if (index < 0) return@withLock null to null
 
             val target = currentAccounts[index]
-            if (target.profile.isSuspended == isSuspended) return@withLock target.profile to null
+            if (target.profile.isSuspended == isSuspended &&
+                target.profile.suspendedReason == normalizedReason
+            ) {
+                return@withLock target.profile to null
+            }
 
-            val updatedProfile = target.profile.copy(isSuspended = isSuspended)
+            val updatedProfile = target.profile.copy(
+                isSuspended = isSuspended,
+                suspendedReason = normalizedReason
+            )
             val updatedAccounts = currentAccounts.toMutableList().apply {
                 set(index, target.copy(profile = updatedProfile))
             }
@@ -409,11 +418,15 @@ class MultiGeminiUsageRepository(
     }
 
     /**
-     * 비동기 코루틴 스코프에서 계정 당분간 사용 금지/해제를 트리거합니다.
+     * 비동기 코루틴 스코프에서 계정 당분간 사용 금지/사유 수정/해제를 트리거합니다.
      */
-    fun triggerSetAccountSuspended(accountId: String, isSuspended: Boolean) {
+    fun triggerSetAccountSuspended(
+        accountId: String,
+        isSuspended: Boolean,
+        reason: String = ""
+    ) {
         scope.launch {
-            setAccountSuspended(accountId, isSuspended)
+            setAccountSuspended(accountId, isSuspended, reason)
         }
     }
 

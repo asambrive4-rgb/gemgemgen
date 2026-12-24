@@ -299,7 +299,9 @@ internal fun AutomationScreen(
                     },
                     onMoveAccountGroup = actions::moveGeminiAccountGroup,
                     onToggleManualExhaustion = actions::toggleGeminiAccountManualExhaustion,
-                    onToggleAccountSuspension = actions::toggleGeminiAccountSuspension,
+                    onToggleAccountSuspension = { accountId, isSuspended, reason ->
+                        actions.toggleGeminiAccountSuspension(accountId, isSuspended, reason)
+                    },
                     onSetExclusiveAccountGroup = actions::setGeminiExclusiveAccountGroup,
                     snackbarMessageId = uiState.snackbarMessage?.id,
                     snackbarMessageText = uiState.snackbarMessage?.text,

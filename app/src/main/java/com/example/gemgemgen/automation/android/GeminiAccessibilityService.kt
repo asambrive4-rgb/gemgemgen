@@ -1,4 +1,4 @@
-// 역할: 이벤트 반응형 접근성 신호, 제스처 주입, 코루틴 기반 메모리 정리·계정 자동 전환 및 안정적인 싱글톤 인프라 게이트웨이를 제공하는 접근성 인프라 서비스
+// 역할: 이벤트 반응형 접근성 신호, 제스처 주입, 자동화 실패 진단 로그 기록 및 코루틴 기반 메모리 정리·계정 자동 전환 인프라 게이트웨이를 제공하는 접근성 서비스
 package com.example.gemgemgen.automation.android
 
 import android.accessibilityservice.AccessibilityService
@@ -59,6 +59,24 @@ class GeminiAccessibilityService : AccessibilityService() {
     private var cotExtractJob: Job? = null
     private var cotExtractTearDownReason: String? = null
     private val settingsStore by lazy { AutomationSettingsStore.getInstance(applicationContext) }
+    private val failureLogger by lazy {
+        AndroidAutomationFailureLogger(
+            context = applicationContext,
+            scope = serviceScope
+        )
+    }
+
+    private fun recordAutomationFailure(category: String, step: String?, message: String) {
+        val roots = runCatching { freshAllRoots() }.getOrDefault(emptyList())
+        val activePackage = roots.firstOrNull()?.packageName?.toString()
+        failureLogger.recordFailure(
+            category = category,
+            step = step,
+            message = message,
+            activePackage = activePackage,
+            roots = roots
+        )
+    }
 
     private fun freshActiveRoot(): AccessibilityNodeInfo? {
         runCatching { clearCache() }
@@ -110,6 +128,9 @@ class GeminiAccessibilityService : AccessibilityService() {
                     fallbackPackageName = AppDefaults.GOOGLE_QUICK_SEARCH_BOX_PACKAGE_NAME,
                     activityStarterContext = this
                 )
+            },
+            onFailureRecorded = { step, message ->
+                recordAutomationFailure("PROMPT_GEMINI", step, message)
             }
         )
     }
@@ -117,7 +138,10 @@ class GeminiAccessibilityService : AccessibilityService() {
         ChatGptPromptAutomation(
             coroutineScope = serviceScope,
             rootProvider = { findTargetAppRoot(setOf(AppDefaults.CHATGPT_PACKAGE_NAME)) },
-            copyToClipboard = ::copyTextToClipboard
+            copyToClipboard = ::copyTextToClipboard,
+            onFailureRecorded = { step, message ->
+                recordAutomationFailure("PROMPT_CHATGPT", step, message)
+            }
         )
     }
     private val flowAutomation by lazy {
@@ -126,6 +150,9 @@ class GeminiAccessibilityService : AccessibilityService() {
             rootProvider = { findTargetAppRoot(setOf(AppDefaults.FLOW_PACKAGE_NAME)) },
             tapAtCoordinates = { x, y, onCompleted ->
                 tapCoordinates(x, y, onCompleted)
+            },
+            onFailureRecorded = { step, message ->
+                recordAutomationFailure("PROMPT_FLOW", step, message)
             }
         )
     }
@@ -254,7 +281,11 @@ class GeminiAccessibilityService : AccessibilityService() {
             memoryCleanupJob = deferred
 
             try {
-                deferred.await()
+                deferred.await().also { result ->
+                    if (result is MemoryCleanupResult.Failure) {
+                        recordAutomationFailure("MEMORY_CLEANUP", "GoogleAppForceStop", result.message)
+                    }
+                }
             } catch (e: CancellationException) {
                 val tearDownReason = memoryCleanupTearDownReason
                 if (tearDownReason != null) {
@@ -317,7 +348,11 @@ class GeminiAccessibilityService : AccessibilityService() {
             accountSwitchJob = deferred
 
             try {
-                deferred.await()
+                deferred.await().also { result ->
+                    if (result is SwitchGeminiAccountResult.Failure) {
+                        recordAutomationFailure("ACCOUNT_SWITCH", "GeminiAccountSwitch", result.message)
+                    }
+                }
             } catch (e: CancellationException) {
                 val tearDownReason = accountSwitchTearDownReason
                 if (tearDownReason != null) {
@@ -340,7 +375,17 @@ class GeminiAccessibilityService : AccessibilityService() {
         busyResult = GeminiCotCopyResult.InProgress,
         tearDownResult = { GeminiCotCopyResult.Failure(it) }
     ) { automation ->
-        automation.execute()
+        automation.execute().also { result ->
+            when (result) {
+                GeminiCotCopyResult.GeminiWindowNotFound ->
+                    recordAutomationFailure("COT_EXTRACT", "GeminiCotExtract", "Gemini 창을 찾지 못함")
+                GeminiCotCopyResult.CotNotFound ->
+                    recordAutomationFailure("COT_EXTRACT", "GeminiCotExtract", "사고 단계 시트를 찾지 못함")
+                is GeminiCotCopyResult.Failure ->
+                    recordAutomationFailure("COT_EXTRACT", "GeminiCotExtract", result.message)
+                else -> Unit
+            }
+        }
     }
 
     internal suspend fun extractAndPasteGeminiCotDebugPrompt(
@@ -349,7 +394,19 @@ class GeminiAccessibilityService : AccessibilityService() {
         busyResult = GeminiCotDebugPasteResult.InProgress,
         tearDownResult = { GeminiCotDebugPasteResult.Failure(it) }
     ) { automation ->
-        automation.executeAndPasteDebugPrompt(promptBuilder)
+        automation.executeAndPasteDebugPrompt(promptBuilder).also { result ->
+            when (result) {
+                GeminiCotDebugPasteResult.GeminiWindowNotFound ->
+                    recordAutomationFailure("COT_DEBUG_PASTE", "GeminiCotDebugPaste", "Gemini 창을 찾지 못함")
+                GeminiCotDebugPasteResult.CotNotFound ->
+                    recordAutomationFailure("COT_DEBUG_PASTE", "GeminiCotDebugPaste", "사고 단계 시트를 찾지 못함")
+                is GeminiCotDebugPasteResult.PasteFailed ->
+                    recordAutomationFailure("COT_DEBUG_PASTE", "GeminiCotDebugPaste", result.message)
+                is GeminiCotDebugPasteResult.Failure ->
+                    recordAutomationFailure("COT_DEBUG_PASTE", "GeminiCotDebugPaste", result.message)
+                else -> Unit
+            }
+        }
     }
 
     private suspend fun <T> runCotJob(

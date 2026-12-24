@@ -18,12 +18,14 @@ internal class FlowPromptAutomation(
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
     mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     rootProvider: () -> AccessibilityNodeInfo?,
-    private val tapAtCoordinates: ((Float, Float, (() -> Unit)?) -> Unit)? = null
+    private val tapAtCoordinates: ((Float, Float, (() -> Unit)?) -> Unit)? = null,
+    onFailureRecorded: ((step: String?, message: String) -> Unit)? = null
 ) : AccessibilityPromptAutomation(
     coroutineScope = coroutineScope,
     dispatcher = dispatcher,
     mainDispatcher = mainDispatcher,
-    targetAppName = "Flow"
+    targetAppName = "Flow",
+    onFailureRecorded = onFailureRecorded
 ), FlowConfigurableGateway {
     private var targetImageCount: Int = AppDefaults.DEFAULT_FLOW_IMAGE_COUNT
 

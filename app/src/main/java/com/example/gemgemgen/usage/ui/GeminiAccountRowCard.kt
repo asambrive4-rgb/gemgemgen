@@ -1,4 +1,4 @@
-// 역할: 다중 계정 모달의 수직 목록에 표시되는 컴팩트 구글 계정 사용량 카드(토스 침전 바닥형 부유 카드, 대표 계정 6dp 풀높이 플러시 액센트 바, 테마별 원형 체크마크 인디케이터, 8dp 게이지 바, 우측 상단 계정 전환(롱프레스 시 전환 후 자동화 시작)·수신 기기 선행 예약 생성·일반 모드 상대 기기 원격 전환 버튼 유지, 자동화 후 반영 확인 중 표시, 표준 회색 알약 버튼 기반 확인 UI, 소진 Dim UI)를 제공합니다.
+// 역할: 다중 계정 모달의 수직 목록에 표시되는 컴팩트 구글 계정 사용량 카드(토스 침전 바닥형 부유 카드, 대표 계정 6dp 풀높이 플러시 액센트 바, 테마별 원형 체크마크 인디케이터, 8dp 게이지 바, 우측 상단 계정 전환(롱프레스 시 전환 후 자동화 시작)·수신 기기 선행 예약 생성·일반 모드 상대 기기 원격 전환 버튼 유지, 자동화 후 반영 확인 중 표시, 표준 회색 알약 버튼 기반 삭제·사용 금지 사유 메모 입력/표시 UI, 소진 Dim UI)를 제공합니다.
 package com.example.gemgemgen.usage.ui
 
 import androidx.compose.animation.AnimatedVisibility
@@ -46,6 +46,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -75,6 +76,7 @@ import com.example.gemgemgen.ui.theme.NeuDropdownMenu
 import com.example.gemgemgen.ui.theme.NeuDropdownMenuDivider
 import com.example.gemgemgen.ui.theme.NeuInsetBed
 import com.example.gemgemgen.ui.theme.NeuPillButton
+import com.example.gemgemgen.ui.theme.appTextFieldColors
 import com.example.gemgemgen.usage.domain.GeminiAccountGroup
 import com.example.gemgemgen.usage.domain.GeminiAccountUsageEntry
 import com.example.gemgemgen.usage.domain.GeminiQuotaExhaustionReason
@@ -175,7 +177,7 @@ fun GeminiAccountRowCard(
     isReserveEnabled: Boolean = true,
     onMoveAccountGroup: ((GeminiAccountGroup) -> Unit)? = null,
     onToggleManualExhaustion: ((Boolean) -> Unit)? = null,
-    onToggleAccountSuspension: ((Boolean) -> Unit)? = null,
+    onToggleAccountSuspension: ((Boolean, String) -> Unit)? = null,
     isPendingUsageSync: Boolean = false,
     nowMillis: Long = remember { System.currentTimeMillis() },
     modifier: Modifier = Modifier
@@ -190,6 +192,10 @@ fun GeminiAccountRowCard(
 
     var showMenu by remember { mutableStateOf(false) }
     var isConfirmingDelete by remember { mutableStateOf(false) }
+    var isConfirmingSuspend by remember { mutableStateOf(false) }
+    var suspendReasonInput by remember(entry.profile.id, entry.profile.suspendedReason) {
+        mutableStateOf(entry.profile.suspendedReason)
+    }
 
     NeuCard(
         modifier = modifier
@@ -215,6 +221,7 @@ fun GeminiAccountRowCard(
                     )
                 }
             }
+            Column(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -223,7 +230,7 @@ fun GeminiAccountRowCard(
                         start = 14.dp,
                         end = 12.dp,
                         top = 8.dp,
-                        bottom = 8.dp
+                        bottom = if (entry.profile.isSuspended && entry.profile.suspendedReason.isNotBlank() || isConfirmingSuspend) 4.dp else 8.dp
                     ),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -525,6 +532,30 @@ fun GeminiAccountRowCard(
                             if (onToggleAccountSuspension != null) {
                                 NeuDropdownMenuDivider()
                                 val isSuspended = entry.profile.isSuspended
+                                if (isSuspended) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (entry.profile.suspendedReason.isBlank()) "사용 금지 사유 추가" else "사용 금지 사유 수정",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = AppTheme.colors.textPrimary
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.Edit,
+                                                contentDescription = null,
+                                                tint = AppTheme.colors.textSecondary
+                                            )
+                                        },
+                                        onClick = {
+                                            showMenu = false
+                                            isConfirmingDelete = false
+                                            suspendReasonInput = entry.profile.suspendedReason
+                                            isConfirmingSuspend = true
+                                        }
+                                    )
+                                }
                                 val suspendText = if (isSuspended) "사용 금지 해제" else "당분간 사용 금지"
                                 val suspendIcon = if (isSuspended) Icons.Default.CheckCircle else Icons.Default.Block
                                 val suspendColor = if (isSuspended) brandHighlightColor else AppTheme.colors.error
@@ -545,7 +576,14 @@ fun GeminiAccountRowCard(
                                     },
                                     onClick = {
                                         showMenu = false
-                                        onToggleAccountSuspension(!isSuspended)
+                                        if (isSuspended) {
+                                            isConfirmingSuspend = false
+                                            onToggleAccountSuspension(false, "")
+                                        } else {
+                                            isConfirmingDelete = false
+                                            suspendReasonInput = entry.profile.suspendedReason
+                                            isConfirmingSuspend = true
+                                        }
                                     }
                                 )
                             }
@@ -571,6 +609,7 @@ fun GeminiAccountRowCard(
                                 },
                                 onClick = {
                                     showMenu = false
+                                    isConfirmingSuspend = false
                                     isConfirmingDelete = true
                                 }
                             )
@@ -657,9 +696,131 @@ fun GeminiAccountRowCard(
                     }
                 }
             }
+            }
+
+            // 4. 저장된 사용 금지 사유 표시 (Dim 바깥에 배치해 가독성 유지)
+            if (entry.profile.isSuspended && entry.profile.suspendedReason.isNotBlank() && !isConfirmingSuspend) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = AppTheme.colors.insetBed,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 12.dp, top = 2.dp, bottom = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Block,
+                            contentDescription = null,
+                            tint = AppTheme.colors.error.copy(alpha = 0.85f),
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "사유: ${entry.profile.suspendedReason}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AppTheme.colors.textPrimary,
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // 5. 사용 금지 사유 메모 입력 바 (인라인 확인)
+            AnimatedVisibility(
+                visible = isConfirmingSuspend && onToggleAccountSuspension != null,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.2f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 12.dp, top = 2.dp, bottom = 8.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val isAlreadySuspended = entry.profile.isSuspended
+                        Text(
+                            text = if (isAlreadySuspended) {
+                                "'${entry.profile.displayAlias}' 사용 금지 사유 메모"
+                            } else {
+                                "'${entry.profile.displayAlias}' 사용 금지로 내릴까요?"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppTheme.colors.error
+                        )
+                        OutlinedTextField(
+                            value = suspendReasonInput,
+                            onValueChange = { suspendReasonInput = it },
+                            placeholder = {
+                                Text(
+                                    text = "사용 금지 사유 (선택, 예: 2단계 인증 필요)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontSize = 11.sp
+                                )
+                            },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                color = AppTheme.colors.textPrimary,
+                                fontSize = 12.sp
+                            ),
+                            colors = appTextFieldColors(),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                NeuPillButton(
+                                    onClick = {
+                                        isConfirmingSuspend = false
+                                        suspendReasonInput = entry.profile.suspendedReason
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text("취소", fontSize = 11.sp, color = AppTheme.colors.textSecondary)
+                                }
+                                NeuPillButton(
+                                    onClick = {
+                                        isConfirmingSuspend = false
+                                        onToggleAccountSuspension?.invoke(true, suspendReasonInput.trim())
+                                    },
+                                    contentColor = AppTheme.colors.error,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text(
+                                        text = if (isAlreadySuspended) "사유 저장" else "사용 금지",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            }
         }
     }
-}
 }
 
 /**

@@ -13,13 +13,15 @@ internal class ChatGptPromptAutomation(
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
     mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     rootProvider: () -> AccessibilityNodeInfo?,
-    copyToClipboard: ((String) -> Unit)? = null
+    copyToClipboard: ((String) -> Unit)? = null,
+    onFailureRecorded: ((step: String?, message: String) -> Unit)? = null
 ) : AccessibilityPromptAutomation(
     coroutineScope = coroutineScope,
     dispatcher = dispatcher,
     mainDispatcher = mainDispatcher,
     targetAppName = "ChatGPT",
-    copyToClipboard = copyToClipboard
+    copyToClipboard = copyToClipboard,
+    onFailureRecorded = onFailureRecorded
 ) {
     private val nodeFinder = ChatGptAccessibilityNodeFinder(rootProvider)
 

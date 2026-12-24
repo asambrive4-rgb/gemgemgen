@@ -667,7 +667,51 @@ class MultiGeminiUsageRepositoryTest {
         val recovered = repository.setAccountSuspended("acc_1", false)
         assertNotNull(recovered)
         assertFalse(recovered!!.isSuspended)
+        assertEquals("", recovered.suspendedReason)
         assertFalse(repository.state.value.accounts.first { it.profile.id == "acc_1" }.isQuotaExhausted())
+    }
+
+    @Test
+    fun setAccountSuspended_savesTrimsUpdatesAndClearsReason_andPreservesInJson() = runBlocking {
+        val fakeLocal = InMemoryMultiUsageLocalDataSource()
+        val repository = MultiGeminiUsageRepository(
+            remoteDataSource = { GeminiUsageFetchResult(GeminiUsageState.Loading) },
+            localDataSource = fakeLocal,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            dispatchers = AppDispatchers(io = Dispatchers.Unconfined, main = Dispatchers.Unconfined),
+            autoRefreshOnInit = false
+        )
+
+        repository.addAccount(alias = "계정 1", accountId = "acc_1", autoRefresh = false)
+
+        val suspended = repository.setAccountSuspended("acc_1", true, "  2단계 인증 필요  ")
+        assertNotNull(suspended)
+        assertTrue(suspended!!.isSuspended)
+        assertEquals("2단계 인증 필요", suspended.suspendedReason)
+
+        // 이미 사용 금지 상태에서도 사유 메모만 수정 가능해야 함
+        val reasonUpdated = repository.setAccountSuspended("acc_1", true, "비밀번호 변경 대기")
+        assertNotNull(reasonUpdated)
+        assertTrue(reasonUpdated!!.isSuspended)
+        assertEquals("비밀번호 변경 대기", reasonUpdated.suspendedReason)
+
+        // DataStore 직렬화/역직렬화 왕복 보존 확인
+        val json = com.example.gemgemgen.usage.android.DataStoreMultiGeminiUsageDataSource
+            .serializeProfilesJson(listOf(reasonUpdated))
+        val parsed = com.example.gemgemgen.usage.android.DataStoreMultiGeminiUsageDataSource
+            .parseProfilesJson(json)
+        assertEquals("비밀번호 변경 대기", parsed.single().suspendedReason)
+
+        // 이전 버전 JSON(suspended_reason 필드 없음)은 빈 문자열로 안전 복원
+        val legacyParsed = com.example.gemgemgen.usage.android.DataStoreMultiGeminiUsageDataSource
+            .parseProfilesJson("""[{"id":"legacy_1","alias":"기존계정","is_suspended":true}]""")
+        assertEquals("", legacyParsed.single().suspendedReason)
+
+        // 사용 금지 해제 시 사유 메모 초기화
+        val released = repository.setAccountSuspended("acc_1", false)
+        assertNotNull(released)
+        assertFalse(released!!.isSuspended)
+        assertEquals("", released.suspendedReason)
     }
 
     @Test

@@ -114,7 +114,7 @@ fun MultiGeminiUsageDialog(
     reserveAccountBlockReason: ((entry: GeminiAccountUsageEntry, nowMillis: Long) -> String?)? = null,
     onMoveAccountGroup: ((accountId: String, targetGroup: GeminiAccountGroup) -> Unit)? = null,
     onToggleManualExhaustion: ((accountId: String, isExhausted: Boolean) -> Unit)? = null,
-    onToggleAccountSuspension: ((accountId: String, isSuspended: Boolean) -> Unit)? = null,
+    onToggleAccountSuspension: ((accountId: String, isSuspended: Boolean, reason: String) -> Unit)? = null,
     onSetExclusiveAccountGroup: ((GeminiAccountGroup?) -> Unit)? = null,
     snackbarMessageId: Long? = null,
     snackbarMessageText: String? = null,
@@ -262,7 +262,7 @@ private fun MultiAccountListContent(
     reserveAccountBlockReason: ((GeminiAccountUsageEntry, Long) -> String?)? = null,
     onMoveAccountGroup: ((String, GeminiAccountGroup) -> Unit)? = null,
     onToggleManualExhaustion: ((accountId: String, isExhausted: Boolean) -> Unit)? = null,
-    onToggleAccountSuspension: ((accountId: String, isSuspended: Boolean) -> Unit)? = null,
+    onToggleAccountSuspension: ((accountId: String, isSuspended: Boolean, reason: String) -> Unit)? = null,
     onSetExclusiveAccountGroup: ((GeminiAccountGroup?) -> Unit)? = null,
     snackbarMessageId: Long? = null,
     snackbarMessageText: String? = null,
@@ -668,7 +668,7 @@ private fun UsageAccountRowCardItem(
     isReserveEnabled: Boolean,
     onMoveAccountGroup: ((String, GeminiAccountGroup) -> Unit)?,
     onToggleManualExhaustion: ((accountId: String, isExhausted: Boolean) -> Unit)?,
-    onToggleAccountSuspension: ((accountId: String, isSuspended: Boolean) -> Unit)?
+    onToggleAccountSuspension: ((accountId: String, isSuspended: Boolean, reason: String) -> Unit)?
 ) {
     GeminiAccountRowCard(
         entry = accountEntry,
@@ -710,7 +710,7 @@ private fun UsageAccountRowCardItem(
             { isExhausted -> fn(accountEntry.profile.id, isExhausted) }
         },
         onToggleAccountSuspension = onToggleAccountSuspension?.let { fn ->
-            { isSuspended -> fn(accountEntry.profile.id, isSuspended) }
+            { isSuspended, reason -> fn(accountEntry.profile.id, isSuspended, reason) }
         },
         isPendingUsageSync = isPendingUsageSync,
         nowMillis = nowMillis

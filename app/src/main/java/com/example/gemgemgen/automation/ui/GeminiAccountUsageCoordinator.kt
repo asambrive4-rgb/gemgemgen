@@ -117,8 +117,8 @@ internal class GeminiAccountUsageCoordinator(
         multiGeminiUsageRepository?.triggerSetAccountManuallyExhausted(accountId, isExhausted)
     }
 
-    fun toggleGeminiAccountSuspension(accountId: String, isSuspended: Boolean) {
-        multiGeminiUsageRepository?.triggerSetAccountSuspended(accountId, isSuspended)
+    fun toggleGeminiAccountSuspension(accountId: String, isSuspended: Boolean, reason: String = "") {
+        multiGeminiUsageRepository?.triggerSetAccountSuspended(accountId, isSuspended, reason)
     }
 
     fun switchGeminiAccount(accountId: String) {

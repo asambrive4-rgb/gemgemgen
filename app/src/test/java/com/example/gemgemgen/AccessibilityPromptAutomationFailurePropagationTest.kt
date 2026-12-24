@@ -1,4 +1,4 @@
-// 역할: AccessibilityPromptAutomation에서 전송·붙여넣기 플로우 실패 전파 및 실행 중 대상 앱 이탈(비정상 종료) 조기 감지 정책을 검증하는 단위 테스트
+// 역할: AccessibilityPromptAutomation에서 전송·붙여넣기 플로우 실패 전파, 실패 진단 로그 콜백 1회 호출 보장, 취소 시 Stopped 상태 전달 및 실행 중 대상 앱 이탈(비정상 종료) 조기 감지 정책을 검증하는 단위 테스트
 package com.example.gemgemgen
 
 import android.view.accessibility.AccessibilityNodeInfo
@@ -259,6 +259,123 @@ class AccessibilityPromptAutomationFailurePropagationTest {
         assertTrue(states.none { it is AutomationRunState.Failure })
     }
 
+    @Test
+    fun sendPrompt_onExplicitFailure_recordsFailureOnceWithFlowAndLastStep() = runBlocking {
+        val failureDeferred = CompletableDeferred<AutomationRunState.Failure>()
+        val recordedFailures = mutableListOf<Pair<String?, String>>()
+        val specificError = "Gemini 사이드바 새 채팅 못 찾음"
+
+        val automation = FakeAccessibilityPromptAutomation(
+            coroutineScope = this,
+            targetAppName = "Gemini",
+            onOpenNewChat = { _, notifyState ->
+                notifyState(AutomationRunState.Running("사이드바 새 채팅 찾는 중 (#3)"))
+                notifyState(AutomationRunState.Failure(specificError))
+                notifyState(AutomationRunState.Failure("중복 실패 무시"))
+                false
+            },
+            onFailureRecorded = { step, message ->
+                recordedFailures += step to message
+            }
+        )
+
+        automation.sendPrompt(
+            prompt = "test prompt",
+            newChatMode = NewChatMode.Subsequent,
+            onStateChange = { state ->
+                if (state is AutomationRunState.Failure) {
+                    failureDeferred.complete(state)
+                }
+            },
+            onDone = {}
+        )
+
+        val failure = withTimeout(3000) { failureDeferred.await() }
+        assertEquals(specificError, failure.message)
+        assertEquals(1, recordedFailures.size)
+        assertEquals("[Subsequent] 사이드바 새 채팅 찾는 중 (#3)", recordedFailures.first().first)
+        assertEquals(specificError, recordedFailures.first().second)
+    }
+
+    @Test
+    fun sendPrompt_onUnexpectedException_recordsFailureOnce() = runBlocking {
+        val failureDeferred = CompletableDeferred<AutomationRunState.Failure>()
+        val recordedFailures = mutableListOf<Pair<String?, String>>()
+
+        val automation = FakeAccessibilityPromptAutomation(
+            coroutineScope = this,
+            targetAppName = "Gemini",
+            onOpenNewChat = { _, notifyState ->
+                notifyState(AutomationRunState.Running("사이드바 여는 중"))
+                throw IllegalStateException("트리 조회 예외")
+            },
+            onFailureRecorded = { step, message ->
+                recordedFailures += step to message
+            }
+        )
+
+        automation.sendPrompt(
+            prompt = "test prompt",
+            newChatMode = NewChatMode.Initial,
+            onStateChange = { state ->
+                if (state is AutomationRunState.Failure) {
+                    failureDeferred.complete(state)
+                }
+            },
+            onDone = {}
+        )
+
+        val failure = withTimeout(3000) { failureDeferred.await() }
+        assertTrue(failure.message.contains("트리 조회 예외"))
+        assertEquals(1, recordedFailures.size)
+        assertEquals("[Initial] 사이드바 여는 중", recordedFailures.first().first)
+        assertEquals(failure.message, recordedFailures.first().second)
+    }
+
+    @Test
+    fun pastePromptOnly_whenCancelled_emitsStoppedAndDoesNotRecordFailure() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val stopped = CompletableDeferred<Unit>()
+        val recordedFailures = mutableListOf<Pair<String?, String>>()
+        val observedStates = mutableListOf<AutomationRunState>()
+
+        val automation = FakeAccessibilityPromptAutomation(
+            coroutineScope = this,
+            targetAppName = "Gemini",
+            onOpenNewChat = { _, _ ->
+                started.complete(Unit)
+                try {
+                    CompletableDeferred<Boolean>().await()
+                } finally {
+                    cancelled.complete(Unit)
+                }
+            },
+            onFailureRecorded = { step, message ->
+                recordedFailures += step to message
+            }
+        )
+
+        automation.pastePromptOnly(
+            prompt = "test prompt",
+            onStateChange = { state ->
+                observedStates += state
+                if (state == AutomationRunState.Stopped) {
+                    stopped.complete(Unit)
+                }
+            },
+            onDone = {}
+        )
+
+        withTimeout(3000) { started.await() }
+        automation.cancelCurrentRun()
+        withTimeout(3000) { cancelled.await() }
+        withTimeout(3000) { stopped.await() }
+        assertTrue(recordedFailures.isEmpty())
+        assertTrue(observedStates.contains(AutomationRunState.Stopped))
+        assertTrue(observedStates.none { it is AutomationRunState.Failure })
+    }
+
     private class FakeAccessibilityPromptAutomation(
         coroutineScope: CoroutineScope,
         targetAppName: String = "TestTarget",
@@ -266,7 +383,8 @@ class AccessibilityPromptAutomationFailurePropagationTest {
         isTargetAppForeground: (() -> Boolean)? = null,
         relaunchTargetApp: (() -> Boolean)? = null,
         uptimeMillisProvider: () -> Long = { System.currentTimeMillis() },
-        waitForRetry: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) }
+        waitForRetry: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+        onFailureRecorded: ((String?, String) -> Unit)? = null
     ) : AccessibilityPromptAutomation(
         coroutineScope = coroutineScope,
         dispatcher = Dispatchers.Unconfined,
@@ -275,7 +393,8 @@ class AccessibilityPromptAutomationFailurePropagationTest {
         waitForRetry = waitForRetry,
         isTargetAppForeground = isTargetAppForeground,
         relaunchTargetApp = relaunchTargetApp,
-        uptimeMillisProvider = uptimeMillisProvider
+        uptimeMillisProvider = uptimeMillisProvider,
+        onFailureRecorded = onFailureRecorded
     ) {
         suspend fun <T> runRetryUntilFound(
             allowTargetRelaunch: Boolean,

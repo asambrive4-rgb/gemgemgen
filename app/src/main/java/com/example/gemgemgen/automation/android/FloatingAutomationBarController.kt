@@ -1,10 +1,11 @@
-// 역할: 비동기로 위치를 복원·저장하고 화면 위 플로팅 제어 바의 표시·부착 실패 예외 감지 및 안전 취소를 제어합니다.
+// 역할: 비동기로 위치를 복원·저장하고 화면 위 플로팅 제어 바의 표시·부착 실패 예외 감지·안전한 동기 윈도우 분리 및 뷰 트리 정리를 제어합니다.
 package com.example.gemgemgen.automation.android
 
 import android.graphics.PixelFormat
 import android.util.Log
 import android.view.Choreographer
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.platform.ComposeView
@@ -148,28 +149,56 @@ internal class FloatingAutomationBarController(
         attachJob = null
         pendingAttachFrameCallback?.let(choreographer::removeFrameCallback)
         pendingAttachFrameCallback = null
-        val view = overlayView
-        if (view != null && isAttached) {
-            try {
-                windowManager?.removeView(view)
-            } catch (_: Exception) {
-            }
-            isAttached = false
-        }
-        if (view != null) {
-            runCatching { view.disposeComposition() }
-            view.setViewTreeLifecycleOwner(null)
-            view.setViewTreeViewModelStoreOwner(null)
-            view.setViewTreeSavedStateRegistryOwner(null)
-        }
-        overlayView = null
-        layoutParams = null
         choreographer.removeFrameCallback(dragFrameCallback)
         isDragFrameScheduled = false
         pendingDragX = 0f
         pendingDragY = 0f
-        overlayLifecycleOwner?.destroy()
+
+        val view = overlayView
+        val lifecycleOwner = overlayLifecycleOwner
+        val wasAttached = isAttached
+        overlayView = null
         overlayLifecycleOwner = null
+        layoutParams = null
+        isAttached = false
+
+        if (view == null) {
+            lifecycleOwner?.destroy()
+            return
+        }
+
+        FloatingOverlayTeardownCoordinator.teardown(
+            wasAttached = wasAttached,
+            isAttachedToWindow = { view.isAttachedToWindow },
+            removeViewImmediate = { windowManager?.removeViewImmediate(view) },
+            removeViewAsync = { windowManager?.removeView(view) },
+            deferUntilDetached = { onDetached ->
+                view.addOnAttachStateChangeListener(
+                    object : View.OnAttachStateChangeListener {
+                        override fun onViewAttachedToWindow(v: View) = Unit
+
+                        override fun onViewDetachedFromWindow(v: View) {
+                            v.removeOnAttachStateChangeListener(this)
+                            onDetached()
+                        }
+                    }
+                )
+            },
+            disposeViewTree = {
+                disposeOverlayViewTree(view, lifecycleOwner)
+            }
+        )
+    }
+
+    private fun disposeOverlayViewTree(
+        view: ComposeView,
+        lifecycleOwner: FloatingBarLifecycleOwner?
+    ) {
+        runCatching { view.disposeComposition() }
+        view.setViewTreeLifecycleOwner(null)
+        view.setViewTreeViewModelStoreOwner(null)
+        view.setViewTreeSavedStateRegistryOwner(null)
+        lifecycleOwner?.destroy()
     }
 
     private fun createLayoutParams(): WindowManager.LayoutParams {
@@ -241,6 +270,30 @@ internal class FloatingAutomationBarController(
         val screenHeight = positionStore.screenHeightPx()
         val minVisibleHeight = positionStore.minVisibleHeightPx()
         return min(max(value, 0), max(screenHeight - minVisibleHeight, 0))
+    }
+}
+
+internal object FloatingOverlayTeardownCoordinator {
+    fun teardown(
+        wasAttached: Boolean,
+        isAttachedToWindow: () -> Boolean,
+        removeViewImmediate: () -> Unit,
+        removeViewAsync: () -> Unit,
+        deferUntilDetached: (onDetached: () -> Unit) -> Unit,
+        disposeViewTree: () -> Unit
+    ) {
+        if (wasAttached || isAttachedToWindow()) {
+            try {
+                removeViewImmediate()
+            } catch (_: Exception) {
+                runCatching { removeViewAsync() }
+            }
+        }
+        if (isAttachedToWindow()) {
+            deferUntilDetached(disposeViewTree)
+        } else {
+            disposeViewTree()
+        }
     }
 }
 

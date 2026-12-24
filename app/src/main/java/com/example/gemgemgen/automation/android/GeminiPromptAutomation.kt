@@ -20,7 +20,8 @@ internal class GeminiPromptAutomation(
     waitForRetry: suspend (Long) -> Unit = { delay(it) },
     onActiveStateChanged: ((Boolean) -> Unit)? = null,
     isTargetAppForeground: (() -> Boolean)? = null,
-    relaunchTargetApp: (() -> Boolean)? = null
+    relaunchTargetApp: (() -> Boolean)? = null,
+    onFailureRecorded: ((step: String?, message: String) -> Unit)? = null
 ) : AccessibilityPromptAutomation(
     coroutineScope = coroutineScope,
     dispatcher = dispatcher,
@@ -30,7 +31,8 @@ internal class GeminiPromptAutomation(
     waitForRetry = waitForRetry,
     onActiveStateChanged = onActiveStateChanged,
     isTargetAppForeground = isTargetAppForeground,
-    relaunchTargetApp = relaunchTargetApp
+    relaunchTargetApp = relaunchTargetApp,
+    onFailureRecorded = onFailureRecorded
 ) {
     private val nodeFinder = GeminiAccessibilityNodeFinder(
         rootProvider = rootProvider,

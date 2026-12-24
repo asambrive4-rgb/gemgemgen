@@ -113,7 +113,7 @@ interface AutomationScreenActions {
     fun dismissPendingSenderAccountSwitch() {}
     fun consumeSnackbarMessage(id: Long) {}
     fun toggleGeminiAccountManualExhaustion(accountId: String, isExhausted: Boolean) {}
-    fun toggleGeminiAccountSuspension(accountId: String, isSuspended: Boolean) {}
+    fun toggleGeminiAccountSuspension(accountId: String, isSuspended: Boolean, reason: String = "") {}
     fun refreshGeminiAccountUsage(accountId: String) {}
     fun refreshRepresentativeGeminiUsage() {}
     fun refreshAllGeminiUsage(prioritizedGroup: GeminiAccountGroup? = null) {}

@@ -2,15 +2,16 @@
 name: update-accessibility-nodes
 description: >-
   Gemini 앱(기본값, Google 앱 googlequicksearchbox 포함)이 업데이트되거나 자동화/계정 전환이
-  실패할 때, 연결된 Android 기기(ADB)에서 새 채팅(Idle)·사이드바 열림·입력 중·전송 직후/기존 대화방·
-  계정 전환 메뉴(Bento)·예외/태블릿 상태까지 전 시나리오를 한 번에 A to Z 전수조사(uiautomator dump)하고,
-  코드베이스(NodeDescriptors·NodeFinder·PromptAutomation·AccountSwitch)의 Fallback 체계와 오클릭 방어 규칙을
+  실패할 때, 연결된 Android 기기(ADB)에서 앱 내 자동화 실패 진단 로그(automation_failure_logs.jsonl)와
+  시스템 logcat/events를 먼저 수집·분석한 뒤, 새 채팅(Idle)·사이드바 열림·입력 중·전송 직후/기존 대화방·
+  계정 전환 메뉴(Bento)·예외/태블릿 상태까지 전 시나리오를 A to Z 전수조사(uiautomator dump)하고,
+  코드베이스(NodeDescriptors·NodeFinder·PromptAutomation·AccountSwitch·CoT)의 Fallback 체계와 오클릭 방어 규칙을
   일괄 패치·검증하는 워크플로우 스킬. (ChatGPT/Flow는 명시 요청 시에만 예외적으로 처리)
 ---
 
 # Gemini '접근성' 노드 A to Z 전수조사·업데이트 스킬
 
-이 스킬은 사용자가 *"접근성 노드 업데이트해줘"*, *"제미나이 UI 바뀐 것 같아"*, *"새 채팅/보내기/계정 전환 안 돼"*처럼 짧게 요청하더라도 **세부 화면을 일일이 되묻지 않고**, 실제 Android 기기에서 Gemini의 **모든 핵심 화면 상태를 한 번에 순회·실측(dump)하여 Fallback과 오클릭 방어 규칙까지 일괄 갱신·검증하는 A to Z 자동화 런북**입니다.
+이 스킬은 사용자가 *"접근성 노드 업데이트해줘"*, *"제미나이 UI 바뀐 것 같아"*, *"새 채팅/보내기/계정 전환 안 돼"*처럼 짧게 요청하더라도 **세부 화면을 일일이 되묻지 않고**, 연결된 Android 기기에서 **① 과거 자동화 실패 진단 로그(`automation_failure_logs.jsonl`) 및 시스템 `logcat`/`events`를 먼저 수집·분류**하고, **② Gemini의 모든 핵심 화면 상태를 한 번에 순회·실측(dump)**하여 **③ 실패 증거 + Live 실측 교차 검증으로 Fallback과 오클릭 방어 규칙까지 일괄 갱신·검증하는 A to Z 자동화 런북**입니다.
 
 ---
 
@@ -40,6 +41,10 @@ description: >-
    - 주 실행 기기(`RECEIVER`): 보통 스마트폰(예: 갤럭시 S25 FE, 세로/사이드바 닫힘 기본)
    - 보조/송신 기기(`SENDER`): 보통 태블릿(예: 갤럭시 탭 S7 FE, **세로 분할 창** 또는 사이드바 상시 열림 모드 가능)
    - 두 기기가 모두 연결되어 있으면 **수신 기기(스마트폰)를 기본 타깃**으로 삼되, 태블릿이 함께 있거나 사용자가 태블릿을 지정하면 S6(태블릿 분할 창/사이드바 변형/상시 열림)도 추가 실측합니다.
+6. **실패 로그 우선 수집 & 증거 기반 진단**
+   - Live `uiautomator dump`만으로는 간헐적 실패(특정 A/B UI, 한도 배너, 팝업 가림, OS 킬, 비정상 이탈)의 당시 화면을 재현하기 어렵습니다.
+   - 반드시 연결된 기기의 앱 내 실패 진단 로그(`files/automation_failure_logs.jsonl`)와 시스템 `logcat`/`events`를 먼저 읽어 실패 원인을 **① UI 노드/식별자 변경형**, **② 타이밍/상태/복구 결함형**, **③ OS 킬/환경 요인형**으로 분류한 뒤 실측·패치합니다.
+   - **OS 킬(`am_kill`, `Too many Binders`)이나 접근성 서비스 중단으로 발생한 실패는 노드 패치로 우회하려 들지 않고** 환경/메모리 정리 문제로 정확히 분리 보고합니다.
 
 ---
 
@@ -63,6 +68,9 @@ description: >-
 | **새 채팅/입력/복구 흐름** | `app/src/main/java/com/example/gemgemgen/automation/android/GeminiPromptAutomation.kt` | `AccessibilityPromptAutomationFailurePropagationTest.kt` |
 | **계정 전환 라벨/좌표 계산** | `app/src/main/java/com/example/gemgemgen/automation/android/GeminiAccountSwitchPlanner.kt` | `GeminiAccountSwitchAutomationTest.kt` |
 | **계정 전환 노드 탐색** | `app/src/main/java/com/example/gemgemgen/automation/android/GeminiAccountSwitchNodeFinder.kt` | `GeminiAccountSwitchAutomationTest.kt` |
+| **실패 진단 로그 모델/저장소** | `app/src/main/java/com/example/gemgemgen/automation/domain/AutomationFailureDiagnosticLog.kt` | `AutomationFailureDiagnosticLogTest.kt` |
+| **실패 스냅샷 수집기/로거** | `app/src/main/java/com/example/gemgemgen/automation/android/AndroidAutomationFailureLogger.kt` | `AccessibilityPromptAutomationFailurePropagationTest.kt` |
+| *(CoT 실패 시)* 사고 단계 추출 | `GeminiCotNodeFinder.kt`, `GeminiCotExtractorAutomation.kt` | 관련 CoT 단위 테스트 |
 | *(변경 시에만)* 강제 중지/최근 앱 | `GeminiAccessibilityService.kt`, `GoogleAppForceStopAutomation.kt` | `GoogleAppForceStopAutomationTest.kt` |
 
 ---
@@ -93,12 +101,109 @@ $dev = "<DEVICE_ID>"
 ```
 
 - 기기가 오프라인/잠금 상태라면 즉시 사용자에게 알리고 멈춥니다.
-- 정상 연결 시 *"연결 기기(모델명) / Gemini·Google 앱 버전 확인 완료. 지금부터 S1~S6 화면 상태를 자동 순회하며 덤프를 뜨겠습니다(테스트 프롬프트 1회 전송 포함, 계정은 변경하지 않음)."*라고 짧게 안내 후 **바로 2단계로 진입**합니다.
+- 정상 연결 시 *"연결 기기(모델명) / Gemini·Google 앱 버전 확인 완료. 먼저 기기의 자동화 실패 진단 로그·시스템 로그를 수집·분석한 뒤, S1~S6 화면 상태를 자동 순회하며 덤프를 뜨겠습니다(테스트 프롬프트 1회 전송 포함, 계정은 변경하지 않음)."*라고 짧게 안내 후 **바로 2단계로 진입**합니다.
   - 단, 실제 사용자가 기기 화면을 조작 중이거나 민감 화면이 떠 있으면 동의를 구한 뒤 시작합니다.
 
 ---
 
-### 2단계: Gemini 전 시나리오 자동 순회 & XML 덤프 (S1 ~ S6)
+### 2단계: 연결 기기 자동화 실패 진단 로그 & 시스템 `logcat` 수집·분석
+
+연결된 기기(다중 기기면 수신 기기 + 타깃 기기 모두 권장)에서 **영구 저장된 실패 스냅샷 로그**와 **시스템 런타임/이벤트 로그**를 먼저 수집합니다.
+
+```powershell
+# 1) 앱 내 영구 실패 진단 로그(JSONL, 최근 최대 30건) 수집
+$targetDevices = @($dev) # 다중 기기 점검 시 @($dev1, $dev2)
+foreach ($d in $targetDevices) {
+    $safeName = $d -replace '[^A-Za-z0-9_.-]', '_'
+    $outJsonl = Join-Path $dumpDir "failure_logs_$safeName.jsonl"
+    $raw = & $adb -s $d shell "run-as com.example.gemgemgen cat files/automation_failure_logs.jsonl 2>/dev/null"
+    if ($LASTEXITCODE -eq 0 -and $raw) {
+        $raw | Set-Content -Path $outJsonl -Encoding UTF8
+        Write-Host "[OK] failure_logs -> $outJsonl"
+    } else {
+        Write-Host "[INFO] $d : 실패 진단 로그 없음 (0건 또는 로거 미포함 구버전 앱)"
+    }
+
+    # 2) 시스템 logcat 보조 수집 (앱 실패 태그 + OS 킬/크래시 이벤트)
+    $outLogcat = Join-Path $dumpDir "logcat_app_$safeName.txt"
+    & $adb -s $d logcat -d -v threadtime -s GemGemGenFailureLog:V FloatingBarController:V AndroidRuntime:E |
+        Set-Content -Path $outLogcat -Encoding UTF8
+
+    $outEvents = Join-Path $dumpDir "logcat_events_$safeName.txt"
+    & $adb -s $d logcat -d -b events -v threadtime |
+        Select-String -Pattern "am_kill|am_crash|am_proc_died|am_anr" |
+        Select-String -Pattern "googlequicksearchbox|bard|gemgemgen" |
+        Set-Content -Path $outEvents -Encoding UTF8
+
+    $outBinder = Join-Path $dumpDir "logcat_binder_$safeName.txt"
+    & $adb -s $d logcat -d -v threadtime |
+        Select-String -Pattern "Too many Binders|TransactionTooLargeException|OutOfMemoryError" |
+        Select-Object -Last 50 |
+        Set-Content -Path $outBinder -Encoding UTF8
+}
+```
+
+#### 실패 진단 로그(`failure_logs_*.jsonl`) 원스톱 파서
+
+JSONL 스키마 필드: `timestampIso`, `category`, `step`, `message`, `deviceModel`, `androidRelease`, `appVersions` (`bard`, `gsa`, `gemgemgen`), `activePackage`, `windows[]` (`pkg`, `nodeCount`, `nodes[]`: `cls`, `id`, `text`, `desc`, `flags`, `bounds`).
+
+> [!NOTE]
+> 프롬프트 원문은 `<editable len=N>`, `<equals_hint>`, `<empty>`로, 이메일은 `jo***@gmail.com` 형태로 자동 마스킹되어 저장됩니다.
+
+```powershell
+Get-ChildItem -Path $dumpDir -Filter "failure_logs_*.jsonl" | ForEach-Object {
+    Write-Host "`n==================== $($_.Name) ====================" -ForegroundColor Yellow
+    $entries = Get-Content $_.FullName -Encoding UTF8 |
+        Where-Object { $_.Trim() -ne '' } |
+        ForEach-Object {
+            try { $_ | ConvertFrom-Json } catch { $null }
+        } | Where-Object { $_ -ne $null }
+
+    Write-Host "총 실패 건수: $($entries.Count)"
+    if ($entries.Count -eq 0) { return }
+
+    Write-Host "`n[1] 카테고리 / 단계 / 메시지 빈도 집계" -ForegroundColor Cyan
+    $entries | Group-Object category, step, message | Sort-Object Count -Descending |
+        Select-Object Count, Name | Format-Table -AutoSize
+
+    Write-Host "[2] 실패 당시 activePackage 분포" -ForegroundColor Cyan
+    $entries | Group-Object activePackage | Sort-Object Count -Descending |
+        Select-Object Count, Name | Format-Table -AutoSize
+
+    Write-Host "[3] 최근 실패 5건 상세 (버전 비교 + 핵심 노드 스냅샷)" -ForegroundColor Cyan
+    $entries | Select-Object -Last 5 | ForEach-Object {
+        $ver = if ($_.appVersions) {
+            ($_.appVersions.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ', '
+        } else { '-' }
+        Write-Host "--- $($_.timestampIso) | $($_.category) | step=$($_.step) | pkg=$($_.activePackage) | [$ver]" -ForegroundColor Magenta
+        Write-Host "    msg=$($_.message)"
+        foreach ($w in @($_.windows)) {
+            Write-Host "    [window pkg=$($w.pkg) traversed=$($w.nodeCount) captured=$(@($w.nodes).Count)]"
+            foreach ($n in @($w.nodes)) {
+                Write-Host "      $($n.cls) | id='$($n.id)' | text='$($n.text)' | desc='$($n.desc)' | [$($n.flags)] | $($n.bounds)"
+            }
+        }
+    }
+}
+```
+
+#### 실패 원인 3분류 판정표 (패치 방향 결정용)
+
+| 분류 | 판별 신호 | 대응 원칙 |
+| :--- | :--- | :--- |
+| **A. UI 노드/식별자 변경형** | `activePackage`가 Gemini/Google/Settings이고, `windows[].nodes`에 신규 `resource-id`, 바뀐 `text`/`desc`, 계층 구조 변화 또는 미매칭 버튼 노출 | **노드 개선 후보 목록 작성** → 3단계에서 해당 시나리오를 우선 집중 실측하여 다중 Fallback 반영 |
+| **B. 타이밍/상태/복구 결함형** | 입력창 `<equals_hint>` 또는 `<editable len=N>` 잔류, 사이드바 미닫힘, 음수 `bounds`(화면 밖 노드), 팝업/배너 가림 | 대기(`settle`/폴링), 상태 판별, 예외 복구, 배경/팝업 제외 가드 점검 |
+| **C. OS 킬/환경 요인형** | `activePackage`가 런처/GemGemGen 등으로 이탈 + `logcat_events`의 `am_kill`/`am_proc_died`/`am_crash` 또는 `Too many Binders` 확인, 접근성 서비스 중단 | **노드 오패치 금지** — 환경/메모리 정리 임계치/OS 제약 문제로 분리 보고 |
+
+- 실패 로그가 **0건**이거나 구버전 앱이라 파일이 없으면 경고로 멈추지 않고 **바로 3단계 Live S0~S6 전수조사**로 진입합니다.
+- 실패 당시 `appVersions`(`bard`, `gsa`)와 현재 기기 버전이 다르면 *"업데이트 이전 로그 포함"*으로 구분해서 해석합니다.
+
+---
+
+### 3단계: Gemini 전 시나리오 자동 순회 & XML 덤프 (S1 ~ S6)
+
+> [!TIP]
+> 2단계 실패 로그에서 특정된 실패 시나리오(예: `Subsequent` 상단 툴바, `ACCOUNT_SWITCH`, `COT_EXTRACT`, `MEMORY_CLEANUP`, 특정 배너/팝업)가 있다면 **반드시 해당 상태 재현·실측을 최우선으로 포함**합니다.
 
 공통 덤프 헬퍼 함수를 세션에 선언해 실패 시 재시도(애니메이션 대기)하도록 합니다:
 
@@ -145,7 +250,7 @@ function Dump-UiState {
 
 ---
 
-### 3단계: 전체 덤프 일괄 파싱 & 코드베이스 전수 대조
+### 4단계: 전체 덤프 일괄 파싱 & 코드베이스 전수 대조
 
 수집한 **모든 XML 파일**을 한 번에 파싱해 핵심 속성을 표/텍스트로 추출합니다:
 
@@ -176,6 +281,10 @@ Get-ChildItem -Path $dumpDir -Filter "*.xml" | Sort-Object Name | ForEach-Object
 
 #### 시나리오별 필수 대조 체크리스트
 
+- [ ] **실패 로그 스냅샷 vs Live 덤프 교차 대조** *(2단계 로그 수집 시 필수)*
+  - 2단계 `failure_logs_*.jsonl`에서 발견된 실패 건의 `windows[].nodes`(예: 한도 배너, 안전경고, A/B 사이드바 변형, CoT 시트, Bento 예외 상태)가 3단계 Live 덤프에 나타나지 않았더라도 누락 없이 코드베이스와 대조했는가?
+  - 실패 당시 `activePackage`·`step`·`appVersions` 기준으로 **A(노드 변경) / B(타이밍·상태) / C(OS 킬·환경)** 3분류가 완료되었는가?
+  - C(OS 킬·환경)로 판정된 실패를 잘못된 노드 Fallback 추가로 우회하지 않았는가?
 - [ ] **S1 (새 채팅 Idle)**
   - `TOOLBAR_COMPOSE` / `TOOLBAR_HEADER_CONTAINER` 외 신규 툴바 컨테이너 ID가 생겼는가?
   - `임시 채팅`, `업그레이드` 등 우측 버튼 배치로 **Zero State 프로필 아바타 좌표 계산**이 어긋나지 않는가?
@@ -225,7 +334,7 @@ Get-ChildItem -Path $dumpDir -Filter "*.xml" | Sort-Object Name | ForEach-Object
 
 ---
 
-### 4단계: 최소·안전 패치 & 회귀 테스트 보강
+### 5단계: 최소·안전 패치 & 회귀 테스트 보강
 
 1. **파일 역할별 반영**
    - 새/변경 View ID → `GeminiNodeDescriptors.kt`에 상수 추가 및 리스트에 **신규 1순위 / 구형 2순위** 순서로 반영
@@ -235,7 +344,7 @@ Get-ChildItem -Path $dumpDir -Filter "*.xml" | Sort-Object Name | ForEach-Object
    - 이번에 실측되지 않은 구형 ID/라벨이라도 **충돌(오클릭) 위험이 없으면 유지**합니다. (A/B 롤아웃·기기별 지연 업데이트 대응)
    - 단, 오클릭을 유발하는 ID/라벨/조건은 반드시 제거하거나 제외 가드를 추가합니다.
 3. **테스트 동시 갱신**
-   - 이번에 실제로 달라졌던 UI 시나리오(예: S4 기존 대화방 툴바, S3 Compose 전송 버튼, S2 FAB, S5 Bento)를 **단위 테스트 케이스로 반드시 추가**하여 재발을 막습니다.
+   - 이번에 실제로 달라졌던 UI 시나리오(예: S4 기존 대화방 툴바, S3 Compose 전송 버튼, S2 FAB, S5 Bento)와 **2단계 실패 로그에서 포착된 실제 실패 케이스(A/B 분류)**를 **단위 테스트 케이스로 반드시 추가**하여 재발을 막습니다.
 4. **관련 문서 동기화 (변경점이 있을 때만)**
    - 해당 사양 문서가 있으면 확인된 앱 버전과 식별자 변경 내역을 갱신합니다.
 5. **변경점이 없는 경우**
@@ -243,7 +352,7 @@ Get-ChildItem -Path $dumpDir -Filter "*.xml" | Sort-Object Name | ForEach-Object
 
 ---
 
-### 5단계: 국소 검증, 임시 파일 정리, 결과 보고
+### 6단계: 국소 검증, 임시 파일 정리, 결과 보고
 
 1. **국소 단위 테스트 1회 순차 실행** (`AGENTS.md` 원칙 — 전체 테스트 남발 금지, 병렬 실행 금지)
    ```powershell
@@ -251,7 +360,8 @@ Get-ChildItem -Path $dumpDir -Filter "*.xml" | Sort-Object Name | ForEach-Object
      --tests "com.example.gemgemgen.GeminiAccessibilityNodeFinderTest" `
      --tests "com.example.gemgemgen.GeminiNodeDescriptorsTest" `
      --tests "com.example.gemgemgen.GeminiAccountSwitchAutomationTest" `
-     --tests "com.example.gemgemgen.AccessibilityPromptAutomationFailurePropagationTest"
+     --tests "com.example.gemgemgen.AccessibilityPromptAutomationFailurePropagationTest" `
+     --tests "com.example.gemgemgen.AutomationFailureDiagnosticLogTest"
    ```
    *(강제 중지/최근 앱 코드를 수정한 경우 `--tests "com.example.gemgemgen.GoogleAppForceStopAutomationTest"` 추가)*
 
@@ -271,10 +381,15 @@ Get-ChildItem -Path $dumpDir -Filter "*.xml" | Sort-Object Name | ForEach-Object
 
 4. **최종 보고 필수 항목**
    - **환경 정보**: 실측 기기(모델명), `com.google.android.apps.bard` 및 `com.google.android.googlequicksearchbox` 버전
+   - **실패 로그 분석 요약표**: 수집 건수(기기별), 실패 당시 버전 일치 여부, 카테고리/단계/원인 3분류(`A. 노드 변경` / `B. 타이밍·상태` / `C. OS 킬·환경`), 노드 개선 반영 내역 *(로그 0건 또는 미포함 구버전 시 사유 명시)*
    - **시나리오 매트릭스 결과표 (S0~S6)**: 상태(`실측 완료` / `변경 발견` / `패치 완료` / `이상 없음` / `실측 불가(사유)`)
    - **식별자 전후 대조표**: 시나리오 / 항목 / 기존 값 / 실측 신값 / 적용된 Fallback 우선순위 및 오클릭 가드
    - **파일 증감표** (`AGENTS.md` 형식: 프로덕션·테스트 분리, 파일 링크, +/-/순증감, 요약)
    - **사용자 직접 확인 체크리스트** (실제 송신/수신 환경에서 1~2분 안에 확인할 항목)
+   - *(선택 안내)* 패치 검증 후 과거 실패 로그를 비우고 싶을 때 복사할 명령어 (에이전트가 임의 삭제하지 않고 사용자 선택으로만 안내):
+     ```powershell
+     & $adb -s $dev shell "run-as com.example.gemgemgen rm -f files/automation_failure_logs.jsonl"
+     ```
 
 ---
 
