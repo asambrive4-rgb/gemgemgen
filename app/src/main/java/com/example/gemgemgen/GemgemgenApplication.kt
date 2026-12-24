@@ -1,4 +1,4 @@
-// 역할: 앱 프로세스 단위로 단일 AndroidAppContainer를 보유하고 현재 활성 Activity 참조를 생명주기 콜백으로 안전하게 추적합니다.
+// 역할: 앱 프로세스 단위로 단일 AndroidAppContainer를 보유하고 활성 Activity 추적 및 OS 메모리 회수(onTrimMemory) 신호를 전달합니다.
 package com.example.gemgemgen
 
 import android.app.Activity
@@ -11,12 +11,15 @@ class GemgemgenApplication : Application() {
     @Volatile
     private var activeActivityRef: WeakReference<Activity>? = null
 
-    val appContainer: AndroidAppContainer by lazy {
+    private val appContainerLazy: Lazy<AndroidAppContainer> = lazy {
         AndroidAppContainer(
             context = this,
             activeActivityProvider = { activeActivityRef?.get() }
         )
     }
+
+    val appContainer: AndroidAppContainer
+        get() = appContainerLazy.value
 
     override fun onCreate() {
         super.onCreate()
@@ -45,5 +48,12 @@ class GemgemgenApplication : Application() {
                 }
             }
         })
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (appContainerLazy.isInitialized()) {
+            appContainerLazy.value.onTrimMemory(level)
+        }
     }
 }

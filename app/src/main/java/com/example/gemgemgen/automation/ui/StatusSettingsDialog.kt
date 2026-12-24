@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.gemgemgen.automation.domain.AutomationRunState
+import com.example.gemgemgen.automation.domain.GeminiAutoMemoryCleanupPolicy
 import com.example.gemgemgen.environment.domain.EnvironmentSetupInfo
 import com.example.gemgemgen.environment.domain.EnvironmentStatus
 import com.example.gemgemgen.automation.domain.AutomationMode
@@ -231,7 +232,7 @@ private fun StatusSettingsDialogContent(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "누적 생성 횟수가 임계치 이상이면 다음 Gemini 자동화 시작 직전에 Google 앱 메모리를 정리합니다. (송신 모드에서는 수신 기기가 수행)",
+                                text = "누적 생성 횟수가 임계치 이상이거나 예상 누적이 안전 상한(${GeminiAutoMemoryCleanupPolicy.LOOKAHEAD_SAFETY_CEILING}회)에 도달할 때, 또는 직전 자동화가 실패한 경우 다음 Gemini 시작 직전에 Google 앱 메모리를 정리합니다. (송신 모드에서는 수신 기기가 수행)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = AppTheme.colors.textSecondary
                             )
@@ -268,9 +269,17 @@ private fun StatusSettingsDialogContent(
                                     color = AppTheme.colors.textPrimary
                                 )
                                 Text(
-                                    text = "현재 누적 생성: ${uiState.cumulativeGeminiGenerationCount}회",
+                                    text = if (uiState.requiresGeminiMemoryCleanupAfterFailure) {
+                                        "현재 누적 생성: ${uiState.cumulativeGeminiGenerationCount}회 · 직전 실패로 다음 시작 전 정리 예정"
+                                    } else {
+                                        "현재 누적 생성: ${uiState.cumulativeGeminiGenerationCount}회"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = AppTheme.colors.textSecondary
+                                    color = if (uiState.requiresGeminiMemoryCleanupAfterFailure) {
+                                        AppTheme.colors.primary
+                                    } else {
+                                        AppTheme.colors.textSecondary
+                                    }
                                 )
                             }
                             RepeatCountStepper(

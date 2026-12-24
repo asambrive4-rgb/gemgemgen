@@ -38,8 +38,8 @@ internal object ProcessAutomationHolder {
 object AndroidAutomationRuntimeProvider {
     fun get(context: Context): ExecuteAutomationLoopUseCase {
         val appContext = context.applicationContext
-        val settingsStore = AutomationSettingsStore(appContext)
         return ProcessAutomationHolder.getOrCreate {
+            val settingsStore = AutomationSettingsStore.getInstance(appContext)
             ExecuteAutomationLoopUseCase(
                 manageImeUseCase = ManageImeUseCase(AndroidImeSettings(appContext)),
                 wildcardSetRepository = WildcardSetRepository {

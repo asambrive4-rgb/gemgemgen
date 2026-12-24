@@ -2246,14 +2246,14 @@ class AutomationViewModelTest {
         val viewModel = viewModel(manageRemoteAutomation = manageRemote)
         viewModel.onAutomationModeSelected(AutomationMode.SENDER)
         viewModel.promptEditor.onPromptTemplateChange("remote gemini prompt")
-        viewModel.onRepeatCountChange("25")
+        viewModel.onRepeatCountChange("60")
 
-        // 1세션(25회): 완료 직후에는 원격 메모리 정리를 수행하지 않음 (누적 25회)
+        // 1세션(60회): 완료 직후에는 원격 메모리 정리를 수행하지 않음 (누적 60회)
         assertEquals(AutomationStartDecision.RemoteStarted, viewModel.runAutomation())
-        assertEquals(25, viewModel.uiState.value.cumulativeGeminiGenerationCount)
+        assertEquals(60, viewModel.uiState.value.cumulativeGeminiGenerationCount)
         assertEquals(0, remoteGateway.cleanCount)
 
-        // 2세션(10회): 누적 25회(>=25) 상태에서 시작 시 수신 기기에 메모리 정리 명령을 먼저 보낸 뒤 원격 실행 시작
+        // 2세션(10회): 누적 60회(>=60) 상태에서 시작 시 수신 기기에 메모리 정리 명령을 먼저 보낸 뒤 원격 실행 시작
         callOrder.clear()
         remoteGateway.status.value = remoteGateway.status.value.copy(automationState = AutomationRunState.Idle)
         viewModel.onRepeatCountChange("10")
@@ -2269,7 +2269,7 @@ class AutomationViewModelTest {
         val memoryGateway = FakeMemoryCleanupGateway(MemoryCleanupResult.Success)
         val viewModel = viewModel(cleanMemoryGateway = memoryGateway)
         viewModel.promptEditor.onPromptTemplateChange("prompt")
-        viewModel.onRepeatCountChange("30")
+        viewModel.onRepeatCountChange("65")
 
         // CHATGPT 대상일 때는 누적 카운트 증가 및 자동 메모리 정리 미수행
         viewModel.onTargetAppSelected(AutomationTargetApp.CHATGPT)
@@ -2277,16 +2277,201 @@ class AutomationViewModelTest {
         waitUntil { viewModel.uiState.value.automationState == AutomationRunState.Success }
         assertEquals(0, viewModel.uiState.value.cumulativeGeminiGenerationCount)
 
-        // GEMINI로 30회 실행해 누적 30회 도달 후, 자동 메모리 정리 토글 OFF 상태에서 다음 세션 실행 시 미수행
+        // GEMINI로 65회 실행해 누적 65회(기본 임계치 60 초과) 도달 후, 자동 메모리 정리 토글 OFF 상태에서 다음 세션 실행 시 미수행
         viewModel.onTargetAppSelected(AutomationTargetApp.GEMINI)
         viewModel.runAutomation()
         waitUntil { viewModel.uiState.value.automationState == AutomationRunState.Success }
-        assertEquals(30, viewModel.uiState.value.cumulativeGeminiGenerationCount)
+        assertEquals(65, viewModel.uiState.value.cumulativeGeminiGenerationCount)
 
         viewModel.onToggleAutoMemoryCleanup(false)
         viewModel.runAutomation()
         waitUntil { viewModel.uiState.value.automationState == AutomationRunState.Success }
         assertEquals(0, memoryGateway.cleanCount)
+    }
+
+    @Test
+    fun runAutomation_lookaheadSafetyCeiling_cleansMemoryBeforeStartEvenBelowThreshold() {
+        val callOrder = mutableListOf<String>()
+        val memoryGateway = object : MemoryCleanupGateway {
+            var cleanCount = 0
+            override suspend fun cleanMemory(): MemoryCleanupResult {
+                cleanCount += 1
+                callOrder += "cleanMemory"
+                return MemoryCleanupResult.Success
+            }
+        }
+        val promptService = object : PromptAutomationGateway {
+            override fun sendPrompt(
+                prompt: String,
+                newChatMode: NewChatMode,
+                onStateChange: (AutomationRunState) -> Unit,
+                onDone: () -> Unit
+            ) {
+                if (prompt != ExecuteAutomationLoopUseCase.MARKER_PROMPT) {
+                    callOrder += "sendPrompt"
+                }
+                onDone()
+            }
+            override fun cancelCurrentRun() = Unit
+        }
+        val viewModel = viewModel(
+            automationRunner = automation(service = promptService),
+            cleanMemoryGateway = memoryGateway
+        )
+        viewModel.promptEditor.onPromptTemplateChange("gemini prompt")
+        viewModel.onRepeatCountChange("50")
+
+        // 1세션: 50회 생성 (누적 50 < 기본 임계치 60)
+        assertEquals(AutomationStartDecision.Started, viewModel.runAutomation())
+        waitUntil { viewModel.uiState.value.automationState == AutomationRunState.Success }
+        assertEquals(50, viewModel.uiState.value.cumulativeGeminiGenerationCount)
+        assertEquals(0, memoryGateway.cleanCount)
+
+        // 2세션: 60회 실행 -> 누적 50 + 60 = 110 (>= 안전 상한 110)이므로 임계치(60) 미만이어도 시작 전 정리 수행
+        callOrder.clear()
+        viewModel.onRepeatCountChange("60")
+        assertTrue(viewModel.uiState.value.shouldAutoCleanMemoryBeforeStart)
+        assertEquals(AutomationStartDecision.Started, viewModel.runAutomation())
+        waitUntil { viewModel.uiState.value.automationState == AutomationRunState.Success }
+
+        assertEquals(1, memoryGateway.cleanCount)
+        assertEquals("cleanMemory", callOrder.first())
+        assertEquals(60, viewModel.uiState.value.cumulativeGeminiGenerationCount)
+    }
+
+    @Test
+    fun runAutomation_geminiFailure_marksCleanupRequiredAfterFailureAndClearsAfterCleanup() {
+        val callOrder = mutableListOf<String>()
+        var shouldFailNext = true
+        val memoryGateway = object : MemoryCleanupGateway {
+            var cleanCount = 0
+            override suspend fun cleanMemory(): MemoryCleanupResult {
+                cleanCount += 1
+                callOrder += "cleanMemory"
+                return MemoryCleanupResult.Success
+            }
+        }
+        val promptService = object : PromptAutomationGateway {
+            override fun sendPrompt(
+                prompt: String,
+                newChatMode: NewChatMode,
+                onStateChange: (AutomationRunState) -> Unit,
+                onDone: () -> Unit
+            ) {
+                if (prompt == ExecuteAutomationLoopUseCase.MARKER_PROMPT) {
+                    onDone()
+                    return
+                }
+                callOrder += "sendPrompt"
+                if (shouldFailNext) {
+                    onStateChange(AutomationRunState.Failure("Gemini 보내기 클릭 후 전송 완료를 확인하지 못함"))
+                } else {
+                    onDone()
+                }
+            }
+            override fun cancelCurrentRun() = Unit
+        }
+        val viewModel = viewModel(
+            automationRunner = automation(service = promptService),
+            cleanMemoryGateway = memoryGateway
+        )
+        viewModel.promptEditor.onPromptTemplateChange("gemini prompt")
+        viewModel.onRepeatCountChange("5")
+
+        assertEquals(AutomationStartDecision.Started, viewModel.runAutomation())
+        waitUntil { viewModel.uiState.value.automationState is AutomationRunState.Failure }
+        assertTrue(viewModel.uiState.value.requiresGeminiMemoryCleanupAfterFailure)
+        assertTrue(viewModel.uiState.value.shouldAutoCleanMemoryBeforeStart)
+        assertEquals(0, memoryGateway.cleanCount)
+
+        shouldFailNext = false
+        callOrder.clear()
+        viewModel.onRepeatCountChange("1")
+        assertEquals(AutomationStartDecision.Started, viewModel.runAutomation())
+        waitUntil { viewModel.uiState.value.automationState == AutomationRunState.Success }
+
+        assertEquals(1, memoryGateway.cleanCount)
+        assertEquals("cleanMemory", callOrder.first())
+        assertFalse(viewModel.uiState.value.requiresGeminiMemoryCleanupAfterFailure)
+        assertEquals(1, viewModel.uiState.value.cumulativeGeminiGenerationCount)
+    }
+
+    @Test
+    fun runAutomation_manualStop_doesNotMarkCleanupRequiredAfterFailure_andManualCleanClearsFlag() {
+        var shouldFailNext = false
+        val memoryGateway = FakeMemoryCleanupGateway(MemoryCleanupResult.Success)
+        val runner = object : PromptAutomationGateway {
+            var onState: ((AutomationRunState) -> Unit)? = null
+            override fun sendPrompt(
+                prompt: String,
+                newChatMode: NewChatMode,
+                onStateChange: (AutomationRunState) -> Unit,
+                onDone: () -> Unit
+            ) {
+                onState = onStateChange
+                if (prompt == ExecuteAutomationLoopUseCase.MARKER_PROMPT) {
+                    onDone()
+                } else if (shouldFailNext) {
+                    onStateChange(AutomationRunState.Failure("Gemini 앱이 비정상 종료(또는 이탈)되어 자동화를 중단했습니다."))
+                }
+            }
+            override fun cancelCurrentRun() = Unit
+        }
+        val viewModel = viewModel(
+            automationRunner = automation(service = runner),
+            cleanMemoryGateway = memoryGateway
+        )
+        viewModel.promptEditor.onPromptTemplateChange("gemini prompt")
+        viewModel.onRepeatCountChange("3")
+
+        assertEquals(AutomationStartDecision.Started, viewModel.runAutomation())
+        waitUntil { viewModel.uiState.value.isRunning }
+        viewModel.cancelAutomation()
+        waitUntil { viewModel.uiState.value.automationState == AutomationRunState.Stopped }
+        assertFalse(viewModel.uiState.value.requiresGeminiMemoryCleanupAfterFailure)
+
+        shouldFailNext = true
+        assertEquals(AutomationStartDecision.Started, viewModel.runAutomation())
+        waitUntil { viewModel.uiState.value.automationState is AutomationRunState.Failure }
+        assertTrue(viewModel.uiState.value.requiresGeminiMemoryCleanupAfterFailure)
+
+        viewModel.cleanDeviceMemory()
+        waitUntil { !viewModel.uiState.value.isMaintenanceBusy }
+        assertEquals(1, memoryGateway.cleanCount)
+        assertFalse(viewModel.uiState.value.requiresGeminiMemoryCleanupAfterFailure)
+    }
+
+    @Test
+    fun runAutomation_remotePreDispatchFailure_doesNotMarkCleanupRequiredAfterFailure() {
+        val remoteGateway = object : RemoteAutomationGateway {
+            override val status = MutableStateFlow(
+                RemoteAutomationStatus(
+                    mode = AutomationMode.SENDER,
+                    discoveredDeviceName = "S25 FE",
+                    isPaired = true
+                )
+            )
+            override fun selectMode(mode: AutomationMode) {
+                status.value = status.value.copy(mode = mode)
+            }
+            override suspend fun disconnect(): RemoteActionResult = RemoteActionResult.Success
+            override suspend fun send(request: RemoteAutomationRequest) = Unit
+            override fun updateRepeatCount(requestId: String, repeatCount: Int) = Unit
+            override fun forceStop(requestId: String?) = Unit
+            override suspend fun cleanMemory(): RemoteActionResult = RemoteActionResult.Success
+        }
+        val manageRemote = ManageRemoteAutomationUseCase(
+            gateway = remoteGateway,
+            automationHistoryRecorder = { throw IllegalStateException("저장 실패") }
+        )
+        val viewModel = viewModel(manageRemoteAutomation = manageRemote)
+        viewModel.onAutomationModeSelected(AutomationMode.SENDER)
+        viewModel.promptEditor.onPromptTemplateChange("remote gemini prompt")
+        viewModel.onRepeatCountChange("5")
+
+        assertEquals(AutomationStartDecision.RemoteStarted, viewModel.runAutomation())
+        waitUntil { viewModel.uiState.value.automationState is AutomationRunState.Failure }
+        assertFalse(viewModel.uiState.value.requiresGeminiMemoryCleanupAfterFailure)
     }
 
     @Test

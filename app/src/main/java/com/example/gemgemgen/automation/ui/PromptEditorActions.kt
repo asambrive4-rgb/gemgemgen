@@ -92,7 +92,8 @@ internal fun PromptActionRow(
     showCotCopyButton: Boolean = true,
     isCotCopyButtonEnabled: Boolean = true,
     isCopyingCot: Boolean = false,
-    onCopyGeminiCot: () -> Unit = {},
+    onRunGeminiCotDebug: () -> Unit = {},
+    onOpenCotDebugPromptConfigDialog: () -> Unit = {},
     showVariationButton: Boolean = true,
     isVariationButtonEnabled: Boolean = true,
     variationAutomationState: AutomationRunState = AutomationRunState.Idle,
@@ -118,7 +119,8 @@ internal fun PromptActionRow(
             showCotCopyButton = showCotCopyButton,
             isCotCopyButtonEnabled = isCotCopyButtonEnabled,
             isCopyingCot = isCopyingCot,
-            onCopyGeminiCot = onCopyGeminiCot,
+            onRunGeminiCotDebug = onRunGeminiCotDebug,
+            onOpenCotDebugPromptConfigDialog = onOpenCotDebugPromptConfigDialog,
             showVariationButton = showVariationButton,
             isVariationButtonEnabled = isVariationButtonEnabled,
             variationAutomationState = variationAutomationState,
@@ -168,7 +170,8 @@ internal fun PromptSystemDeviceBar(
     showCotCopyButton: Boolean = true,
     isCotCopyButtonEnabled: Boolean = true,
     isCopyingCot: Boolean = false,
-    onCopyGeminiCot: () -> Unit = {},
+    onRunGeminiCotDebug: () -> Unit = {},
+    onOpenCotDebugPromptConfigDialog: () -> Unit = {},
     showVariationButton: Boolean = true,
     isVariationButtonEnabled: Boolean = true,
     variationAutomationState: AutomationRunState = AutomationRunState.Idle,
@@ -234,7 +237,8 @@ internal fun PromptSystemDeviceBar(
                 CotCopyButton(
                     isCopyingCot = isCopyingCot,
                     enabled = isCotCopyButtonEnabled,
-                    onClick = onCopyGeminiCot
+                    onClick = onRunGeminiCotDebug,
+                    onLongClick = onOpenCotDebugPromptConfigDialog
                 )
             }
 
@@ -530,16 +534,18 @@ internal fun CotCopyButton(
     isCopyingCot: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     PebbleButton(
         onClick = onClick,
+        onLongClick = onLongClick,
         enabled = enabled,
         isHighlighted = isCopyingCot,
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
         modifier = modifier.semantics {
             role = Role.Button
-            contentDescription = "Gemini 사고 단계 복사"
+            contentDescription = "CoT 디버깅 프롬프트 붙여넣기 (길게 눌러 설정)"
         }
     ) {
         Row(
@@ -554,7 +560,7 @@ internal fun CotCopyButton(
                 tint = baseContentColor.copy(alpha = baseContentColor.alpha * 0.6f)
             )
             Text(
-                text = if (isCopyingCot) "CoT 중" else "CoT",
+                text = "CoT",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,

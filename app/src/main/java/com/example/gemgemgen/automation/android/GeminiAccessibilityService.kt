@@ -18,6 +18,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.domain.AutomationTargetApp
 import com.example.gemgemgen.automation.usecase.GeminiCotCopyResult
+import com.example.gemgemgen.automation.usecase.GeminiCotDebugPasteResult
 import com.example.gemgemgen.automation.usecase.MemoryCleanupResult
 import com.example.gemgemgen.automation.usecase.NewChatMode
 import com.example.gemgemgen.automation.usecase.PromptAutomationGateway
@@ -57,7 +58,7 @@ class GeminiAccessibilityService : AccessibilityService() {
     private var accountSwitchTearDownReason: String? = null
     private var cotExtractJob: Job? = null
     private var cotExtractTearDownReason: String? = null
-    private val settingsStore by lazy { AutomationSettingsStore(applicationContext) }
+    private val settingsStore by lazy { AutomationSettingsStore.getInstance(applicationContext) }
 
     private fun freshActiveRoot(): AccessibilityNodeInfo? {
         runCatching { clearCache() }
@@ -335,10 +336,30 @@ class GeminiAccessibilityService : AccessibilityService() {
         }
     }
 
-    internal suspend fun extractGeminiCot(): GeminiCotCopyResult {
+    internal suspend fun extractGeminiCot(): GeminiCotCopyResult = runCotJob(
+        busyResult = GeminiCotCopyResult.InProgress,
+        tearDownResult = { GeminiCotCopyResult.Failure(it) }
+    ) { automation ->
+        automation.execute()
+    }
+
+    internal suspend fun extractAndPasteGeminiCotDebugPrompt(
+        promptBuilder: (String) -> String
+    ): GeminiCotDebugPasteResult = runCotJob(
+        busyResult = GeminiCotDebugPasteResult.InProgress,
+        tearDownResult = { GeminiCotDebugPasteResult.Failure(it) }
+    ) { automation ->
+        automation.executeAndPasteDebugPrompt(promptBuilder)
+    }
+
+    private suspend fun <T> runCotJob(
+        busyResult: T,
+        tearDownResult: (String) -> T,
+        block: suspend (GeminiCotExtractorAutomation) -> T
+    ): T {
         return withContext(Dispatchers.Main.immediate) {
             if (isAnyAutomationJobActive()) {
-                return@withContext GeminiCotCopyResult.InProgress
+                return@withContext busyResult
             }
 
             cotExtractTearDownReason = null
@@ -351,13 +372,15 @@ class GeminiAccessibilityService : AccessibilityService() {
                         }
                     },
                     tapCoordinates = ::tapCoordinatesSuspend,
-                    swipeCoordinates = ::swipeCoordinates
+                    swipeCoordinates = ::swipeCoordinates,
+                    copyToClipboard = ::copyTextToClipboard
                 )
-                GeminiCotExtractorAutomation(
+                val automation = GeminiCotExtractorAutomation(
                     screen = screenAdapter,
                     currentEventSeq = { windowEventSeq },
                     waitForWindowChangeSince = ::awaitWindowChangeSince
-                ).execute()
+                )
+                block(automation)
             }
             cotExtractJob = deferred
 
@@ -366,7 +389,7 @@ class GeminiAccessibilityService : AccessibilityService() {
             } catch (e: CancellationException) {
                 val tearDownReason = cotExtractTearDownReason
                 if (tearDownReason != null) {
-                    GeminiCotCopyResult.Failure(tearDownReason)
+                    tearDownResult(tearDownReason)
                 } else {
                     deferred.cancel()
                     throw e

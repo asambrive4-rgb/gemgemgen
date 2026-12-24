@@ -223,6 +223,22 @@ class PromptEditorCoordinatorTest {
         assertTrue(emptyNotified)
         assertEquals("keep me", coordinator.currentPromptTemplateText())
         assertEquals("keep me", coordinator.textFieldState.text.toString())
+        assertEquals(0, coordinator.editorUiState.value.scrollToBottomTrigger)
+    }
+
+    @Test
+    fun importPromptFromClipboard_inWholeMode_requestsScrollToBottomEvenWhenSameText() {
+        val coordinator = createCoordinator(
+            initialPrompt = "same prompt",
+            clipboardText = "same prompt"
+        )
+        assertEquals(0, coordinator.editorUiState.value.scrollToBottomTrigger)
+
+        coordinator.importPromptFromClipboard()
+        assertEquals(1, coordinator.editorUiState.value.scrollToBottomTrigger)
+
+        coordinator.importPromptFromClipboard()
+        assertEquals(2, coordinator.editorUiState.value.scrollToBottomTrigger)
     }
 
     @Test
@@ -274,5 +290,6 @@ class PromptEditorCoordinatorTest {
         assertEquals("첫째\n붙여넣기\n셋째", coordinator.textFieldState.text.toString())
         assertEquals(TextRange(7), coordinator.textFieldState.selection)
         assertFalse(coordinator.editorUiState.value.isParagraphSelectionMode)
+        assertEquals(0, coordinator.editorUiState.value.scrollToBottomTrigger)
     }
 }

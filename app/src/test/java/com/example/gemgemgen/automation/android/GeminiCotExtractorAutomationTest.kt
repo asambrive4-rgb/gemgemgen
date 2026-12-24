@@ -1,9 +1,11 @@
-// 역할: GeminiCotExtractorAutomation의 조기 종료, DeX 탭 폴백, 반펼침 확장, 9:16 스크롤 탐색, 기펼침 역감기 및 무CoT 팝업 닫기 로직을 검증하는 단위 테스트입니다.
+// 역할: GeminiCotExtractorAutomation의 조기 종료, DeX 탭 폴백, 반펼침 확장, 9:16 스크롤 탐색, 기펼침 역감기, 무CoT 팝업 닫기 및 현재 채팅방 디버깅 프롬프트 교체 붙여넣기 로직을 검증하는 단위 테스트입니다.
 package com.example.gemgemgen.automation.android
 
 import com.example.gemgemgen.automation.usecase.GeminiCotCopyResult
+import com.example.gemgemgen.automation.usecase.GeminiCotDebugPasteResult
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -21,6 +23,11 @@ class GeminiCotExtractorAutomationTest {
         var requireCoordinateFallbackForMenuItem: Boolean = false,
         var scrollForwardWorks: Boolean = true,
         var swipeUpWorks: Boolean = true,
+        var hasInputNode: Boolean = true,
+        var inputEditableAndFocused: Boolean = true,
+        var requireCoordinateTapForInputFocus: Boolean = false,
+        var replaceTextWorks: Boolean = true,
+        var fallbackPasteWorks: Boolean = true,
         var onChatScroll: (() -> Unit)? = null
     ) : GeminiCotScreenAdapter {
         var index: Int = startIndex
@@ -36,6 +43,13 @@ class GeminiCotExtractorAutomationTest {
         var scrollForwardCount = 0
         var swipeUpCount = 0
         var dismissSheetCount = 0
+        var inputActionClickCount = 0
+        var inputTapFallbackCount = 0
+        var replaceTextCount = 0
+        var fallbackPasteCount = 0
+        var cursorEndCount = 0
+        var lastPastedText: String? = null
+        var cursorMovedExpectedLength: Int? = null
 
         override fun hasGeminiWindow(): Boolean = hasWindow
 
@@ -118,6 +132,40 @@ class GeminiCotExtractorAutomationTest {
             dismissSheetCount += 1
             sheetOpen = false
             eventSeq += 1L
+            return true
+        }
+
+        override fun hasChatInputNode(): Boolean = hasInputNode
+
+        override fun isChatInputEditableAndFocused(): Boolean = inputEditableAndFocused
+
+        override suspend fun clickChatInputNode(useCoordinateFallback: Boolean): Boolean {
+            if (!hasInputNode) return false
+            if (useCoordinateFallback) inputTapFallbackCount += 1 else inputActionClickCount += 1
+            if (!requireCoordinateTapForInputFocus || useCoordinateFallback) {
+                inputEditableAndFocused = true
+            }
+            eventSeq += 1L
+            return true
+        }
+
+        override fun replaceChatInputText(text: String): Boolean {
+            replaceTextCount += 1
+            if (!replaceTextWorks) return false
+            lastPastedText = text
+            return true
+        }
+
+        override suspend fun fallbackClearAndPasteChatInputText(text: String): Boolean {
+            fallbackPasteCount += 1
+            if (!fallbackPasteWorks) return false
+            lastPastedText = text
+            return true
+        }
+
+        override fun focusChatInputAndMoveCursorToEnd(expectedLength: Int): Boolean {
+            cursorEndCount += 1
+            cursorMovedExpectedLength = expectedLength
             return true
         }
     }
@@ -277,5 +325,122 @@ class GeminiCotExtractorAutomationTest {
         assertEquals(GeminiCotCopyResult.CotNotFound, result)
         assertEquals(1, adapter.popupDismissCount)
         assertEquals(0, adapter.dismissSheetCount)
+    }
+
+    @Test
+    fun executeAndPasteDebugPrompt_extractsClosesSheetReplacesInputAndMovesCursorToEnd() = runBlocking {
+        val adapter = FakeGeminiCotScreenAdapter(
+            snapshots = listOf(
+                ThinkingSheetSnapshot(
+                    texts = listOf("Step 1", "Body one.", "Nano Banana 3 모델 사용됨"),
+                    containerTop = 900
+                )
+            )
+        )
+
+        val result = automationFor(adapter).executeAndPasteDebugPrompt { cot ->
+            "PROMPT\n$cot\n- "
+        }
+
+        val expected = "PROMPT\n**Step 1**\nBody one.\n- "
+        assertEquals(GeminiCotDebugPasteResult.Success(1), result)
+        assertEquals(1, adapter.dismissSheetCount)
+        assertFalse(adapter.sheetOpen)
+        assertEquals(expected, adapter.lastPastedText)
+        assertEquals(1, adapter.replaceTextCount)
+        assertEquals(0, adapter.fallbackPasteCount)
+        assertEquals(1, adapter.cursorEndCount)
+        assertEquals(expected.length, adapter.cursorMovedExpectedLength)
+    }
+
+    @Test
+    fun executeAndPasteDebugPrompt_whenSheetWasAlreadyOpen_closesSheetBeforePasting() = runBlocking {
+        val adapter = FakeGeminiCotScreenAdapter(
+            sheetOpen = true,
+            startIndex = 1,
+            snapshots = listOf(
+                ThinkingSheetSnapshot(
+                    texts = listOf("Step 1", "First body."),
+                    containerTop = 175
+                ),
+                ThinkingSheetSnapshot(
+                    texts = listOf("Step 2", "Second body.", "헬륨 모델 사용됨"),
+                    containerTop = 175
+                )
+            )
+        )
+
+        val result = automationFor(adapter).executeAndPasteDebugPrompt { cot ->
+            "DEBUG\n$cot"
+        }
+
+        assertEquals(GeminiCotDebugPasteResult.Success(2), result)
+        assertEquals(1, adapter.rewindCount)
+        assertEquals(1, adapter.dismissSheetCount)
+        assertFalse(adapter.sheetOpen)
+        assertEquals("DEBUG\n**Step 1**\nFirst body.\n\n**Step 2**\nSecond body.", adapter.lastPastedText)
+        assertEquals(1, adapter.cursorEndCount)
+    }
+
+    @Test
+    fun executeAndPasteDebugPrompt_whenCotNotFound_doesNotTouchChatInput() = runBlocking {
+        val adapter = FakeGeminiCotScreenAdapter(
+            popupHasThinkingItem = false
+        )
+
+        val result = automationFor(adapter).executeAndPasteDebugPrompt { cot ->
+            "DEBUG\n$cot"
+        }
+
+        assertEquals(GeminiCotDebugPasteResult.CotNotFound, result)
+        assertEquals(0, adapter.inputActionClickCount)
+        assertEquals(0, adapter.inputTapFallbackCount)
+        assertEquals(0, adapter.replaceTextCount)
+        assertEquals(0, adapter.fallbackPasteCount)
+        assertEquals(0, adapter.cursorEndCount)
+    }
+
+    @Test
+    fun executeAndPasteDebugPrompt_unfocusedDexInput_usesCoordinateTapFallbackAndPastes() = runBlocking {
+        val adapter = FakeGeminiCotScreenAdapter(
+            inputEditableAndFocused = false,
+            requireCoordinateTapForInputFocus = true,
+            snapshots = listOf(
+                ThinkingSheetSnapshot(
+                    texts = listOf("Step 1", "Body text.", "헬륨 모델 사용됨"),
+                    containerTop = 900
+                )
+            )
+        )
+
+        val result = automationFor(adapter).executeAndPasteDebugPrompt { cot -> "DBG:$cot" }
+
+        assertEquals(GeminiCotDebugPasteResult.Success(1), result)
+        assertEquals(1, adapter.inputActionClickCount)
+        assertEquals(1, adapter.inputTapFallbackCount)
+        assertEquals(1, adapter.replaceTextCount)
+        assertEquals("DBG:**Step 1**\nBody text.", adapter.lastPastedText)
+        assertEquals(1, adapter.cursorEndCount)
+    }
+
+    @Test
+    fun executeAndPasteDebugPrompt_whenSetTextFails_usesClearAndPasteFallback() = runBlocking {
+        val adapter = FakeGeminiCotScreenAdapter(
+            replaceTextWorks = false,
+            snapshots = listOf(
+                ThinkingSheetSnapshot(
+                    texts = listOf("Step 1", "Body text.", "헬륨 모델 사용됨"),
+                    containerTop = 900
+                )
+            )
+        )
+
+        val result = automationFor(adapter).executeAndPasteDebugPrompt { cot -> "FALLBACK:$cot" }
+
+        assertEquals(GeminiCotDebugPasteResult.Success(1), result)
+        assertEquals(2, adapter.replaceTextCount)
+        assertEquals(1, adapter.fallbackPasteCount)
+        assertEquals("FALLBACK:**Step 1**\nBody text.", adapter.lastPastedText)
+        assertEquals(1, adapter.cursorEndCount)
     }
 }

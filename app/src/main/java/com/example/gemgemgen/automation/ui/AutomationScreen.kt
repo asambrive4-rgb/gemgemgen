@@ -201,6 +201,15 @@ internal fun AutomationScreen(
                     onDismiss = actions::closeVariationPromptConfigDialog
                 )
             }
+            if (uiState.showCotDebugPromptConfigDialog) {
+                CotDebugPromptDialog(
+                    config = uiState.cotDebugPromptConfig,
+                    canCopyCotOnly = uiState.canCopyCot,
+                    onSave = actions::saveCotDebugPromptConfig,
+                    onCopyCotOnly = actions::onCopyGeminiCotOnly,
+                    onDismiss = actions::closeCotDebugPromptConfigDialog
+                )
+            }
 
             if (uiState.showExperimentDialog) {
                 PromptExperimentDialog(

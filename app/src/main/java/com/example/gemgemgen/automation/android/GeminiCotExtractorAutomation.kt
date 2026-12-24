@@ -1,8 +1,9 @@
-// 역할: Gemini 모바일 앱 사고 단계(CoT) 시트 자동 열기·조기 종료 스크롤 수집·폴백 재시도·원상 복구를 조율하는 접근성 자동화 엔진입니다.
+// 역할: Gemini 모바일 앱 사고 단계(CoT) 시트 자동 열기·수집·정제와 현재 채팅방 입력창 교체 붙여넣기·커서 끝 이동을 조율하는 접근성 자동화 엔진입니다.
 package com.example.gemgemgen.automation.android
 
 import com.example.gemgemgen.automation.domain.GeminiCotTextFormatter
 import com.example.gemgemgen.automation.usecase.GeminiCotCopyResult
+import com.example.gemgemgen.automation.usecase.GeminiCotDebugPasteResult
 import kotlinx.coroutines.delay
 
 internal class GeminiCotExtractorAutomation(
@@ -11,7 +12,80 @@ internal class GeminiCotExtractorAutomation(
     private val waitForWindowChangeSince: suspend (Long, Long) -> Unit,
     private val settleDelay: suspend (Long) -> Unit = { delay(it) }
 ) {
-    suspend fun execute(): GeminiCotCopyResult {
+    suspend fun execute(): GeminiCotCopyResult =
+        extractCotInternal(alwaysDismissSheetOnSuccess = false)
+
+    suspend fun executeAndPasteDebugPrompt(
+        promptBuilder: (String) -> String
+    ): GeminiCotDebugPasteResult {
+        val extractResult = extractCotInternal(alwaysDismissSheetOnSuccess = true)
+        if (extractResult !is GeminiCotCopyResult.Success) {
+            return when (extractResult) {
+                GeminiCotCopyResult.AccessibilityUnavailable -> GeminiCotDebugPasteResult.AccessibilityUnavailable
+                GeminiCotCopyResult.GeminiWindowNotFound -> GeminiCotDebugPasteResult.GeminiWindowNotFound
+                GeminiCotCopyResult.CotNotFound -> GeminiCotDebugPasteResult.CotNotFound
+                GeminiCotCopyResult.InProgress -> GeminiCotDebugPasteResult.InProgress
+                is GeminiCotCopyResult.Failure -> GeminiCotDebugPasteResult.Failure(extractResult.message)
+                is GeminiCotCopyResult.Success -> error("unreachable")
+            }
+        }
+
+        if (screen.isThinkingSheetOpen()) {
+            dismissBottomSheetSafely()
+            if (screen.isThinkingSheetOpen()) {
+                return GeminiCotDebugPasteResult.PasteFailed("사고 단계 창을 닫지 못해 입력창에 붙여넣지 못했습니다.")
+            }
+        }
+
+        settleDelay(POST_DISMISS_INPUT_SETTLE_MS)
+
+        val assembledPrompt = promptBuilder(extractResult.formattedText)
+        if (assembledPrompt.isBlank()) {
+            return GeminiCotDebugPasteResult.Failure("CoT 디버깅 프롬프트가 비어 있습니다.")
+        }
+
+        if (!waitForChatInputNode()) {
+            return GeminiCotDebugPasteResult.PasteFailed("현재 Gemini 채팅 입력창을 찾지 못했습니다.")
+        }
+
+        if (!screen.isChatInputEditableAndFocused()) {
+            val focusSeq = currentEventSeq()
+            screen.clickChatInputNode(useCoordinateFallback = false)
+            waitForWindowChangeSince(focusSeq, INPUT_FOCUS_WAIT_MS)
+            settleDelay(INPUT_FOCUS_SETTLE_MS)
+
+            if (!screen.isChatInputEditableAndFocused()) {
+                val tapSeq = currentEventSeq()
+                screen.clickChatInputNode(useCoordinateFallback = true)
+                waitForWindowChangeSince(tapSeq, INPUT_FOCUS_WAIT_MS)
+                settleDelay(INPUT_FOCUS_SETTLE_MS)
+            }
+        }
+
+        var pasted = screen.replaceChatInputText(assembledPrompt)
+        if (!pasted) {
+            val tapSeq = currentEventSeq()
+            screen.clickChatInputNode(useCoordinateFallback = true)
+            waitForWindowChangeSince(tapSeq, INPUT_FOCUS_WAIT_MS)
+            settleDelay(INPUT_FOCUS_SETTLE_MS)
+            pasted = screen.replaceChatInputText(assembledPrompt)
+        }
+        if (!pasted) {
+            pasted = screen.fallbackClearAndPasteChatInputText(assembledPrompt)
+        }
+        if (!pasted) {
+            return GeminiCotDebugPasteResult.PasteFailed("현재 Gemini 채팅 입력창에 붙여넣지 못했습니다.")
+        }
+
+        settleDelay(CURSOR_SETTLE_DELAY_MS)
+        screen.focusChatInputAndMoveCursorToEnd(assembledPrompt.length)
+
+        return GeminiCotDebugPasteResult.Success(stepCount = extractResult.stepCount)
+    }
+
+    private suspend fun extractCotInternal(
+        alwaysDismissSheetOnSuccess: Boolean
+    ): GeminiCotCopyResult {
         if (!screen.hasGeminiWindow()) {
             return GeminiCotCopyResult.GeminiWindowNotFound
         }
@@ -28,6 +102,8 @@ internal class GeminiCotExtractorAutomation(
         }
 
         val snapshots = mutableListOf<List<String>>()
+        var formattedText = ""
+        var stepCount = 0
         try {
             var current = screen.readThinkingSheetSnapshot()
             if (current == null || current.texts.isEmpty()) {
@@ -85,21 +161,34 @@ internal class GeminiCotExtractorAutomation(
                     current = next
                 }
             }
+
+            val formatted = GeminiCotTextFormatter.formatFromScrollSnapshots(snapshots)
+            formattedText = formatted.formattedText
+            stepCount = formatted.stepCount
         } finally {
-            if (didAutoOpen) {
+            if (didAutoOpen || (alwaysDismissSheetOnSuccess && formattedText.isNotBlank())) {
                 dismissBottomSheetSafely()
             }
         }
 
-        val formatted = GeminiCotTextFormatter.formatFromScrollSnapshots(snapshots)
-        return if (formatted.formattedText.isBlank()) {
+        return if (formattedText.isBlank()) {
             GeminiCotCopyResult.CotNotFound
         } else {
             GeminiCotCopyResult.Success(
-                formattedText = formatted.formattedText,
-                stepCount = formatted.stepCount
+                formattedText = formattedText,
+                stepCount = stepCount
             )
         }
+    }
+
+    private suspend fun waitForChatInputNode(): Boolean {
+        if (screen.hasChatInputNode()) return true
+        repeat(INPUT_SEARCH_MAX_POLLS) {
+            val seq = currentEventSeq()
+            waitForWindowChangeSince(seq, INPUT_SEARCH_POLL_WAIT_MS)
+            if (screen.hasChatInputNode()) return true
+        }
+        return false
     }
 
     private suspend fun openThinkingStepsSheet(): Boolean {
@@ -254,5 +343,12 @@ internal class GeminiCotExtractorAutomation(
 
         const val DISMISS_POLL_ATTEMPTS = 4
         const val DISMISS_POLL_WAIT_MS = 90L
+
+        const val POST_DISMISS_INPUT_SETTLE_MS = 120L
+        const val INPUT_SEARCH_MAX_POLLS = 6
+        const val INPUT_SEARCH_POLL_WAIT_MS = 120L
+        const val INPUT_FOCUS_WAIT_MS = 140L
+        const val INPUT_FOCUS_SETTLE_MS = 80L
+        const val CURSOR_SETTLE_DELAY_MS = 60L
     }
 }

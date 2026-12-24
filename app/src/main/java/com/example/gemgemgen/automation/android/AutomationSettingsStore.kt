@@ -1,4 +1,4 @@
-// 역할: Jetpack DataStore를 통해 자동화 설정(클립보드 복사, 사이드바 열림 모드, 인스트럭션, 변주 프롬프트, 자동 메모리 정리 및 누적 횟수)을 영구 저장하고 AutomationSettingsRepository 인터페이스를 구현합니다.
+// 역할: Jetpack DataStore를 통해 자동화 설정(클립보드 복사, 사이드바 열림 모드, 인스트럭션, 변주 프롬프트, CoT 디버깅 프롬프트, 자동 메모리 정리·누적 횟수·실패 후 정리 플래그 및 기본 임계값 마이그레이션)을 영구 저장하고 AutomationSettingsRepository 인터페이스를 구현합니다.
 package com.example.gemgemgen.automation.android
 
 import android.content.Context
@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.gemgemgen.automation.domain.CotDebugPromptConfig
 import com.example.gemgemgen.automation.domain.PromptInstructionConfig
 import com.example.gemgemgen.automation.domain.SystemInstructionPrompt
 import com.example.gemgemgen.automation.domain.VariationPromptConfig
@@ -40,7 +41,8 @@ private val Context.automationDataStore: DataStore<Preferences> by preferencesDa
  * =========================================================================================
  */
 class AutomationSettingsStore(
-    private val dataStore: DataStore<Preferences>
+    private val dataStore: DataStore<Preferences>,
+    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) : AutomationSettingsRepository {
     constructor(context: Context) : this(context.applicationContext.automationDataStore)
 
@@ -54,7 +56,19 @@ class AutomationSettingsStore(
         private set
 
     init {
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        scope.launch {
+            runCatching {
+                dataStore.edit { preferences ->
+                    if (preferences[KEY_AUTO_MEMORY_CLEANUP_THRESHOLD_V2_MIGRATED] != true) {
+                        if (preferences[KEY_AUTO_MEMORY_CLEANUP_THRESHOLD] == LEGACY_AUTO_MEMORY_CLEANUP_THRESHOLD) {
+                            preferences[KEY_AUTO_MEMORY_CLEANUP_THRESHOLD] = DEFAULT_AUTO_MEMORY_CLEANUP_THRESHOLD
+                        }
+                        preferences[KEY_AUTO_MEMORY_CLEANUP_THRESHOLD_V2_MIGRATED] = true
+                    }
+                }
+            }
+        }
+        scope.launch {
             copyPromptOnStart.collect { isCopyPromptOnStartCached = it }
         }
     }
@@ -89,14 +103,21 @@ class AutomationSettingsStore(
 
     override val autoMemoryCleanupThreshold: Flow<Int> = dataStore.safeData
         .map { preferences ->
-            (preferences[KEY_AUTO_MEMORY_CLEANUP_THRESHOLD] ?: DEFAULT_AUTO_MEMORY_CLEANUP_THRESHOLD)
-                .coerceIn(1, 999)
+            val stored = preferences[KEY_AUTO_MEMORY_CLEANUP_THRESHOLD]
+            val migrated = preferences[KEY_AUTO_MEMORY_CLEANUP_THRESHOLD_V2_MIGRATED] == true
+            val resolved = when {
+                !migrated && stored == LEGACY_AUTO_MEMORY_CLEANUP_THRESHOLD -> DEFAULT_AUTO_MEMORY_CLEANUP_THRESHOLD
+                stored != null -> stored
+                else -> DEFAULT_AUTO_MEMORY_CLEANUP_THRESHOLD
+            }
+            resolved.coerceIn(1, 999)
         }
 
     override suspend fun setAutoMemoryCleanupThreshold(threshold: Int) {
         val coerced = threshold.coerceIn(1, 999)
         dataStore.edit { preferences ->
             preferences[KEY_AUTO_MEMORY_CLEANUP_THRESHOLD] = coerced
+            preferences[KEY_AUTO_MEMORY_CLEANUP_THRESHOLD_V2_MIGRATED] = true
         }
     }
 
@@ -109,6 +130,17 @@ class AutomationSettingsStore(
         val coerced = count.coerceAtLeast(0)
         dataStore.edit { preferences ->
             preferences[KEY_GEMINI_GENERATION_COUNT_SINCE_CLEANUP] = coerced
+        }
+    }
+
+    override val geminiMemoryCleanupRequiredAfterFailure: Flow<Boolean> = dataStore.safeData
+        .map { preferences ->
+            preferences[KEY_GEMINI_CLEANUP_REQUIRED_AFTER_FAILURE] ?: false
+        }
+
+    override suspend fun setGeminiMemoryCleanupRequiredAfterFailure(required: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[KEY_GEMINI_CLEANUP_REQUIRED_AFTER_FAILURE] = required
         }
     }
 
@@ -182,6 +214,18 @@ class AutomationSettingsStore(
         }
     }
 
+    override val cotDebugPromptConfig: Flow<CotDebugPromptConfig> = dataStore.safeData
+        .map { preferences ->
+            val prompt = preferences[KEY_COT_DEBUG_PROMPT] ?: CotDebugPromptConfig.DEFAULT_COT_DEBUG_PROMPT
+            CotDebugPromptConfig(prompt = prompt)
+        }
+
+    override suspend fun setCotDebugPromptConfig(config: CotDebugPromptConfig) {
+        dataStore.edit { preferences ->
+            preferences[KEY_COT_DEBUG_PROMPT] = config.prompt
+        }
+    }
+
     companion object {
         const val DATASTORE_NAME = "automation_settings"
 
@@ -189,14 +233,27 @@ class AutomationSettingsStore(
         val KEY_GEMINI_SIDEBAR_OPEN_MODE = booleanPreferencesKey("gemini_sidebar_open_mode")
         val KEY_AUTO_MEMORY_CLEANUP_ENABLED = booleanPreferencesKey("auto_memory_cleanup_enabled")
         val KEY_AUTO_MEMORY_CLEANUP_THRESHOLD = intPreferencesKey("auto_memory_cleanup_threshold")
+        val KEY_AUTO_MEMORY_CLEANUP_THRESHOLD_V2_MIGRATED = booleanPreferencesKey("auto_memory_cleanup_threshold_v2_migrated")
         val KEY_GEMINI_GENERATION_COUNT_SINCE_CLEANUP = intPreferencesKey("gemini_generation_count_since_cleanup")
+        val KEY_GEMINI_CLEANUP_REQUIRED_AFTER_FAILURE = booleanPreferencesKey("gemini_cleanup_required_after_failure")
         val KEY_TOP_INSTRUCTION = stringPreferencesKey("top_instruction")
         val KEY_BOTTOM_INSTRUCTION = stringPreferencesKey("bottom_instruction")
         val KEY_VARIATION_PROMPT = stringPreferencesKey("variation_prompt")
+        val KEY_COT_DEBUG_PROMPT = stringPreferencesKey("cot_debug_prompt")
 
         const val DEFAULT_COPY_PROMPT_ON_START = true
         const val DEFAULT_GEMINI_SIDEBAR_OPEN_MODE = AppDefaults.DEFAULT_GEMINI_SIDEBAR_OPEN_MODE
         const val DEFAULT_AUTO_MEMORY_CLEANUP_ENABLED = AppDefaults.DEFAULT_AUTO_MEMORY_CLEANUP_ENABLED
         const val DEFAULT_AUTO_MEMORY_CLEANUP_THRESHOLD = AppDefaults.DEFAULT_AUTO_MEMORY_CLEANUP_THRESHOLD
+        const val LEGACY_AUTO_MEMORY_CLEANUP_THRESHOLD = 25
+
+        @Volatile
+        private var instance: AutomationSettingsStore? = null
+
+        fun getInstance(context: Context): AutomationSettingsStore {
+            return instance ?: synchronized(this) {
+                instance ?: AutomationSettingsStore(context.applicationContext).also { instance = it }
+            }
+        }
     }
 }

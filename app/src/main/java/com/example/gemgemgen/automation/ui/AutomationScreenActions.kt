@@ -3,6 +3,7 @@ package com.example.gemgemgen.automation.ui
 
 import androidx.compose.runtime.Stable
 import com.example.gemgemgen.automation.domain.AutomationTargetApp
+import com.example.gemgemgen.automation.domain.CotDebugPromptConfig
 import com.example.gemgemgen.automation.domain.InstructionTab
 import com.example.gemgemgen.automation.domain.PromptInstructionConfig
 import com.example.gemgemgen.automation.domain.VariationPromptConfig
@@ -36,8 +37,12 @@ interface AutomationScreenActions {
     fun closeInstructionConfigDialog() {}
     fun saveInstructionConfig(config: PromptInstructionConfig) {}
 
-    // 변주 (Variation) 자동화
-    fun onCopyGeminiCot() {}
+    // CoT 디버깅 재질문 / 변주 (Variation) 자동화
+    fun onRunGeminiCotDebug() {}
+    fun onCopyGeminiCotOnly() {}
+    fun openCotDebugPromptConfigDialog() {}
+    fun closeCotDebugPromptConfigDialog() {}
+    fun saveCotDebugPromptConfig(config: CotDebugPromptConfig) {}
     fun onRunVariation(selectedText: String? = null) {}
     fun openVariationPromptConfigDialog() {}
     fun closeVariationPromptConfigDialog() {}

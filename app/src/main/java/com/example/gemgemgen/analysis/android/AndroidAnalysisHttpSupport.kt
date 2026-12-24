@@ -27,10 +27,20 @@ internal val analysisJson = Json { ignoreUnknownKeys = true }
 internal val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 internal val FORM_MEDIA_TYPE = "application/x-www-form-urlencoded; charset=utf-8".toMediaType()
 
-internal val sharedAnalysisHttpClient: OkHttpClient by lazy {
+private val sharedAnalysisHttpClientLazy: Lazy<OkHttpClient> = lazy {
     OkHttpClient.Builder()
         .retryOnConnectionFailure(true)
         .build()
+}
+
+internal val sharedAnalysisHttpClient: OkHttpClient
+    get() = sharedAnalysisHttpClientLazy.value
+
+/** 이미 생성된 공용 HTTP 클라이언트가 있을 때만 유휴 커넥션 풀을 정리합니다. */
+internal fun evictIdleAnalysisHttpConnections() {
+    if (sharedAnalysisHttpClientLazy.isInitialized()) {
+        runCatching { sharedAnalysisHttpClientLazy.value.connectionPool.evictAll() }
+    }
 }
 
 internal data class AnalysisHttpResponse(

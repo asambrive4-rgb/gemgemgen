@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.domain.AutomationTargetApp
+import com.example.gemgemgen.automation.domain.CotDebugPromptConfig
 import com.example.gemgemgen.automation.domain.InstructionTab
 import com.example.gemgemgen.automation.domain.PromptExperimentPolicy
 import com.example.gemgemgen.automation.domain.PromptExperimentPreset
@@ -20,6 +21,8 @@ import com.example.gemgemgen.automation.usecase.AutomationRunRequest
 import com.example.gemgemgen.automation.usecase.AutomationSettingsRepository
 import com.example.gemgemgen.automation.usecase.CopyGeminiCotUseCase
 import com.example.gemgemgen.automation.usecase.GeminiCotCopyResult
+import com.example.gemgemgen.automation.usecase.GeminiCotDebugPasteResult
+import com.example.gemgemgen.automation.usecase.PasteGeminiCotDebugPromptUseCase
 import com.example.gemgemgen.automation.domain.AutomationStartDecision
 import com.example.gemgemgen.automation.usecase.CoordinateAutomationExecutionUseCase
 import com.example.gemgemgen.automation.usecase.ExecuteAutomationLoopUseCase
@@ -70,10 +73,12 @@ private data class AutomationInitialState(
     val historyItems: List<PromptHistoryItem>,
     val instructionConfig: PromptInstructionConfig,
     val variationConfig: VariationPromptConfig,
+    val cotDebugPromptConfig: CotDebugPromptConfig = CotDebugPromptConfig.DEFAULT,
     val geminiSidebarOpenMode: Boolean = AppDefaults.DEFAULT_GEMINI_SIDEBAR_OPEN_MODE,
     val autoMemoryCleanupEnabled: Boolean = AppDefaults.DEFAULT_AUTO_MEMORY_CLEANUP_ENABLED,
     val autoMemoryCleanupThreshold: Int = AppDefaults.DEFAULT_AUTO_MEMORY_CLEANUP_THRESHOLD,
     val cumulativeGeminiGenerationCount: Int = 0,
+    val requiresGeminiMemoryCleanupAfterFailure: Boolean = false,
     val experimentPresets: List<PromptExperimentPreset> = listOf(PromptExperimentPolicy.defaultPreset()),
     val activeExperimentPresetId: String = PromptExperimentPolicy.DEFAULT_PRESET_ID
 )
@@ -89,7 +94,15 @@ private data class AutomationSettingsSnapshot(
     val geminiSidebarOpenMode: Boolean,
     val autoMemoryCleanupEnabled: Boolean,
     val autoMemoryCleanupThresholdText: String,
-    val cumulativeGeminiGenerationCount: Int
+    val cumulativeGeminiGenerationCount: Int,
+    val requiresGeminiMemoryCleanupAfterFailure: Boolean
+)
+
+private data class MemoryCleanupSettingsSnapshot(
+    val enabled: Boolean,
+    val threshold: Int,
+    val cumulativeCount: Int,
+    val requiresCleanupAfterFailure: Boolean
 )
 
 private data class PreStartAccountSwitchRequest(
@@ -123,7 +136,8 @@ class AutomationViewModel(
     private val nowProvider: () -> Long = System::currentTimeMillis,
     private val storageSafetyNotifier: StorageSafetyNotifier? = null,
     private val draftAutoSaveDelayMillis: Long = DEFAULT_DRAFT_AUTO_SAVE_DELAY_MS,
-    private val copyGeminiCot: CopyGeminiCotUseCase? = null
+    private val copyGeminiCot: CopyGeminiCotUseCase? = null,
+    private val pasteGeminiCotDebugPrompt: PasteGeminiCotDebugPromptUseCase? = null
 ) : ViewModel(), AutomationScreenActions {
     private val scope = coroutineScope ?: viewModelScope
     private var automationPreparationJob: Job? = null
@@ -280,19 +294,31 @@ class AutomationViewModel(
         }
         automationSettingsStore?.let { store ->
             scope.launch {
+                val cleanupSettingsFlow = combine(
+                    store.autoMemoryCleanupEnabled,
+                    store.autoMemoryCleanupThreshold,
+                    store.geminiGenerationCountSinceCleanup,
+                    store.geminiMemoryCleanupRequiredAfterFailure
+                ) { enabled, threshold, cumulativeCount, requiresCleanupAfterFailure ->
+                    MemoryCleanupSettingsSnapshot(
+                        enabled = enabled,
+                        threshold = threshold,
+                        cumulativeCount = cumulativeCount,
+                        requiresCleanupAfterFailure = requiresCleanupAfterFailure
+                    )
+                }
                 combine(
                     store.copyPromptOnStart,
                     store.geminiSidebarOpenMode,
-                    store.autoMemoryCleanupEnabled,
-                    store.autoMemoryCleanupThreshold,
-                    store.geminiGenerationCountSinceCleanup
-                ) { copyOnStart, sidebarOpenMode, autoCleanupEnabled, autoCleanupThreshold, cumulativeCount ->
+                    cleanupSettingsFlow
+                ) { copyOnStart, sidebarOpenMode, cleanupSettings ->
                     AutomationSettingsSnapshot(
                         copyPromptOnStart = copyOnStart,
                         geminiSidebarOpenMode = sidebarOpenMode,
-                        autoMemoryCleanupEnabled = autoCleanupEnabled,
-                        autoMemoryCleanupThresholdText = autoCleanupThreshold.toString(),
-                        cumulativeGeminiGenerationCount = cumulativeCount
+                        autoMemoryCleanupEnabled = cleanupSettings.enabled,
+                        autoMemoryCleanupThresholdText = cleanupSettings.threshold.toString(),
+                        cumulativeGeminiGenerationCount = cleanupSettings.cumulativeCount,
+                        requiresGeminiMemoryCleanupAfterFailure = cleanupSettings.requiresCleanupAfterFailure
                     )
                 }.distinctUntilChanged().collect { snapshot ->
                     _uiState.update { current ->
@@ -301,7 +327,8 @@ class AutomationViewModel(
                             geminiSidebarOpenMode = snapshot.geminiSidebarOpenMode,
                             autoMemoryCleanupEnabled = snapshot.autoMemoryCleanupEnabled,
                             autoMemoryCleanupThresholdText = snapshot.autoMemoryCleanupThresholdText,
-                            cumulativeGeminiGenerationCount = snapshot.cumulativeGeminiGenerationCount
+                            cumulativeGeminiGenerationCount = snapshot.cumulativeGeminiGenerationCount,
+                            requiresGeminiMemoryCleanupAfterFailure = snapshot.requiresGeminiMemoryCleanupAfterFailure
                         )
                     }
                 }
@@ -341,7 +368,45 @@ class AutomationViewModel(
     }
     override fun onRunVariation(selectedText: String?) { runVariation(selectedText) }
 
-    override fun onCopyGeminiCot() {
+    override fun onRunGeminiCotDebug() {
+        if (_uiState.value.isCopyingCot) return
+        val useCase = pasteGeminiCotDebugPrompt ?: run {
+            emitSnackbar("CoT 디버깅 기능이 준비되지 않았습니다.")
+            return
+        }
+
+        val config = _uiState.value.cotDebugPromptConfig
+        scope.launch {
+            _uiState.update { it.copy(isCopyingCot = true) }
+            val result = try {
+                useCase.execute(config)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                GeminiCotDebugPasteResult.Failure(e.message ?: "알 수 없는 오류")
+            } finally {
+                _uiState.update { it.copy(isCopyingCot = false) }
+            }
+
+            val message = when (result) {
+                is GeminiCotDebugPasteResult.Success -> if (result.stepCount > 0) {
+                    "사고 단계(${result.stepCount}단계)를 포함해 현재 채팅방 입력창에 붙여넣었습니다."
+                } else {
+                    "사고 단계를 포함해 현재 채팅방 입력창에 붙여넣었습니다."
+                }
+                GeminiCotDebugPasteResult.AccessibilityUnavailable -> "접근성 서비스를 먼저 켜주세요."
+                GeminiCotDebugPasteResult.GeminiWindowNotFound -> "화면에 열려 있는 Gemini 창을 찾지 못했습니다."
+                GeminiCotDebugPasteResult.CotNotFound -> "현재 응답에서 사고 단계를 찾지 못했습니다."
+                GeminiCotDebugPasteResult.InProgress -> "다른 접근성 작업이 진행 중입니다."
+                is GeminiCotDebugPasteResult.PasteFailed -> "입력창 붙여넣기 실패: ${result.message}"
+                is GeminiCotDebugPasteResult.Failure -> "CoT 디버깅 실행 실패: ${result.message}"
+            }
+            emitSnackbar(message)
+        }
+    }
+
+    override fun onCopyGeminiCotOnly() {
+        _uiState.update { it.copy(showCotDebugPromptConfigDialog = false) }
         if (_uiState.value.isCopyingCot) return
         val useCase = copyGeminiCot ?: run {
             emitSnackbar("사고 단계 복사 기능이 준비되지 않았습니다.")
@@ -373,6 +438,25 @@ class AutomationViewModel(
                 is GeminiCotCopyResult.Failure -> "사고 단계 복사 실패: ${result.message}"
             }
             emitSnackbar(message)
+        }
+    }
+
+    override fun openCotDebugPromptConfigDialog() =
+        _uiState.update { it.copy(showCotDebugPromptConfigDialog = true) }
+
+    override fun closeCotDebugPromptConfigDialog() =
+        _uiState.update { it.copy(showCotDebugPromptConfigDialog = false) }
+
+    override fun saveCotDebugPromptConfig(config: CotDebugPromptConfig) {
+        if (config.prompt.isBlank()) return
+        scope.launch {
+            automationSettingsStore?.setCotDebugPromptConfig(config)
+        }
+        _uiState.update {
+            it.copy(
+                cotDebugPromptConfig = config,
+                showCotDebugPromptConfigDialog = false
+            )
         }
     }
 
@@ -934,9 +1018,15 @@ class AutomationViewModel(
     }
 
     private fun resetCumulativeGeminiGenerationCount() {
-        _uiState.update { it.copy(cumulativeGeminiGenerationCount = 0) }
+        _uiState.update {
+            it.copy(
+                cumulativeGeminiGenerationCount = 0,
+                requiresGeminiMemoryCleanupAfterFailure = false
+            )
+        }
         scope.launch {
             automationSettingsStore?.setGeminiGenerationCountSinceCleanup(0)
+            automationSettingsStore?.setGeminiMemoryCleanupRequiredAfterFailure(false)
         }
     }
 
@@ -1291,7 +1381,10 @@ class AutomationViewModel(
     private suspend fun executeRemoteAutomationRequest(request: AutomationRunRequest) {
         val result = executeAutomation.executeRemote(request)
         if (result is RemoteActionResult.Failure) {
-            handleAutomationState(AutomationRunState.Failure(result.message))
+            handleAutomationState(
+                state = AutomationRunState.Failure(result.message),
+                markFailureCleanup = false
+            )
         }
     }
 
@@ -1303,7 +1396,8 @@ class AutomationViewModel(
             throw error
         } catch (error: Exception) {
             handleAutomationState(
-                AutomationRunState.Failure(error.message ?: "자동화 준비 중 오류가 발생했습니다.")
+                state = AutomationRunState.Failure(error.message ?: "자동화 준비 중 오류가 발생했습니다."),
+                markFailureCleanup = false
             )
         }
     }
@@ -1472,6 +1566,8 @@ class AutomationViewModel(
                     ?: PromptInstructionConfig.DEFAULT
                 val variationConfig = automationSettingsStore?.variationPromptConfig?.first()
                     ?: VariationPromptConfig.DEFAULT
+                val cotDebugPromptConfig = automationSettingsStore?.cotDebugPromptConfig?.first()
+                    ?: CotDebugPromptConfig.DEFAULT
                 val geminiSidebarOpenMode = automationSettingsStore?.geminiSidebarOpenMode?.first()
                     ?: AppDefaults.DEFAULT_GEMINI_SIDEBAR_OPEN_MODE
                 val autoMemoryCleanupEnabled = automationSettingsStore?.autoMemoryCleanupEnabled?.first()
@@ -1480,6 +1576,8 @@ class AutomationViewModel(
                     ?: AppDefaults.DEFAULT_AUTO_MEMORY_CLEANUP_THRESHOLD
                 val cumulativeGeminiCount = automationSettingsStore?.geminiGenerationCountSinceCleanup?.first()
                     ?: 0
+                val requiresGeminiMemoryCleanupAfterFailure =
+                    automationSettingsStore?.geminiMemoryCleanupRequiredAfterFailure?.first() ?: false
                 val loadedPresets = runCatching {
                     promptExperimentRepository?.loadPresets().orEmpty()
                 }.getOrDefault(emptyList()).ifEmpty {
@@ -1497,10 +1595,12 @@ class AutomationViewModel(
                         historyItems = promptHistoryStore?.load().orEmpty(),
                         instructionConfig = instructionConfig,
                         variationConfig = variationConfig,
+                        cotDebugPromptConfig = cotDebugPromptConfig,
                         geminiSidebarOpenMode = geminiSidebarOpenMode,
                         autoMemoryCleanupEnabled = autoMemoryCleanupEnabled,
                         autoMemoryCleanupThreshold = autoMemoryCleanupThreshold,
                         cumulativeGeminiGenerationCount = cumulativeGeminiCount,
+                        requiresGeminiMemoryCleanupAfterFailure = requiresGeminiMemoryCleanupAfterFailure,
                         experimentPresets = loadedPresets,
                         activeExperimentPresetId = resolvedActivePresetId
                     ),
@@ -1545,10 +1645,12 @@ class AutomationViewModel(
                     activeExperimentPresetId = initialState.activeExperimentPresetId,
                     promptInstructionConfig = initialState.instructionConfig,
                     variationPromptConfig = initialState.variationConfig,
+                    cotDebugPromptConfig = initialState.cotDebugPromptConfig,
                     geminiSidebarOpenMode = initialState.geminiSidebarOpenMode,
                     autoMemoryCleanupEnabled = initialState.autoMemoryCleanupEnabled,
                     autoMemoryCleanupThresholdText = initialState.autoMemoryCleanupThreshold.toString(),
-                    cumulativeGeminiGenerationCount = initialState.cumulativeGeminiGenerationCount
+                    cumulativeGeminiGenerationCount = initialState.cumulativeGeminiGenerationCount,
+                    requiresGeminiMemoryCleanupAfterFailure = initialState.requiresGeminiMemoryCleanupAfterFailure
                 )
             }
             val restoredState = uiState.value
@@ -1561,7 +1663,8 @@ class AutomationViewModel(
 
     private fun handleAutomationState(
         state: AutomationRunState,
-        additionalUpdate: ((AutomationUiState) -> AutomationUiState)? = null
+        additionalUpdate: ((AutomationUiState) -> AutomationUiState)? = null,
+        markFailureCleanup: Boolean = true
     ) {
         if (_uiState.value.automationMode == AutomationMode.SENDER && isRemoteRunActive) {
             when (state) {
@@ -1629,7 +1732,12 @@ class AutomationViewModel(
                 0
             }
 
+            val shouldMarkCleanupAfterFailure = markFailureCleanup &&
+                !wasPreStartPreparation &&
+                completedTargetApp == AutomationTargetApp.GEMINI &&
+                state is AutomationRunState.Failure
             var updatedCumulativeCount: Int? = null
+            var didEnableCleanupAfterFailure = false
             _uiState.update { current ->
                 val nextCount = if (generatedInSession > 0) {
                     (current.cumulativeGeminiGenerationCount + generatedInSession).also {
@@ -1637,6 +1745,14 @@ class AutomationViewModel(
                     }
                 } else {
                     current.cumulativeGeminiGenerationCount
+                }
+                val nextRequiresCleanupAfterFailure = if (shouldMarkCleanupAfterFailure) {
+                    if (!current.requiresGeminiMemoryCleanupAfterFailure) {
+                        didEnableCleanupAfterFailure = true
+                    }
+                    true
+                } else {
+                    current.requiresGeminiMemoryCleanupAfterFailure
                 }
                 val canTriggerScheduledStart = current.isStartScheduled &&
                     state == AutomationRunState.Success &&
@@ -1654,13 +1770,15 @@ class AutomationViewModel(
                 val needsStateCopy = current.isMemoryCleanupScheduled ||
                     current.isStartScheduled ||
                     current.isPreStartCleanupInProgress ||
-                    nextCount != current.cumulativeGeminiGenerationCount
+                    nextCount != current.cumulativeGeminiGenerationCount ||
+                    nextRequiresCleanupAfterFailure != current.requiresGeminiMemoryCleanupAfterFailure
                 if (needsStateCopy) {
                     current.copy(
                         isMemoryCleanupScheduled = false,
                         isStartScheduled = false,
                         isPreStartCleanupInProgress = false,
-                        cumulativeGeminiGenerationCount = nextCount
+                        cumulativeGeminiGenerationCount = nextCount,
+                        requiresGeminiMemoryCleanupAfterFailure = nextRequiresCleanupAfterFailure
                     )
                 } else {
                     current
@@ -1670,6 +1788,11 @@ class AutomationViewModel(
             updatedCumulativeCount?.let { count ->
                 scope.launch {
                     automationSettingsStore?.setGeminiGenerationCountSinceCleanup(count)
+                }
+            }
+            if (didEnableCleanupAfterFailure) {
+                scope.launch {
+                    automationSettingsStore?.setGeminiMemoryCleanupRequiredAfterFailure(true)
                 }
             }
 

@@ -39,7 +39,8 @@ data class PromptEditorUiState(
     val canNavigateHistoryForward: Boolean = false,
     val isHistoryIndicatorVisible: Boolean = false,
     val historyDotCount: Int = 0,
-    val activeHistoryDotIndex: Int = 0
+    val activeHistoryDotIndex: Int = 0,
+    val scrollToBottomTrigger: Int = 0
 )
 
 /**
@@ -368,6 +369,7 @@ class PromptEditorCoordinator(
             }
             if (!wasParagraphMode) {
                 replaceWholePromptTemplate(text)
+                _editorUiState.update { it.copy(scrollToBottomTrigger = it.scrollToBottomTrigger + 1) }
                 return@launch
             }
             replaceSelectedPromptParagraph(text)

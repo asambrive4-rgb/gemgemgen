@@ -170,6 +170,7 @@ fun AppMultilineTextField(
     searchHighlightRanges: List<TextHighlightRange> = emptyList(),
     activeSearchMatchIndex: Int = -1,
     supportingText: String = "",
+    scrollToBottomTrigger: Int = 0,
     onParagraphOffsetSelected: (Int) -> Unit = {},
     onDeleteSelectedParagraph: () -> Unit = {},
     onReplaceSelectedParagraph: (String) -> Unit = {}
@@ -342,6 +343,17 @@ fun AppMultilineTextField(
             }
         }
     }
+    LaunchedEffect(scrollToBottomTrigger) {
+        if (scrollToBottomTrigger <= 0) return@LaunchedEffect
+        // 전체 가져오기 직후 텍스트 레이아웃·스크롤 범위(maxValue)가 반영된 뒤 최하단으로 즉시 이동한다.
+        repeat(2) { withFrameNanos { } }
+        val target = scrollState.maxValue
+        if (scrollState.value != target) {
+            scrollState.scrollTo(target)
+        }
+        lastUserViewportScroll = scrollState.value
+    }
+
     LaunchedEffect(activeSearchMatchIndex, searchHighlightRanges, textLayoutResult) {
         if (activeSearchMatchIndex in searchHighlightRanges.indices) {
             val match = searchHighlightRanges[activeSearchMatchIndex]

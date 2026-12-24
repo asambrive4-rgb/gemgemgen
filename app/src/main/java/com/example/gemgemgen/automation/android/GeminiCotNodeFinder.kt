@@ -1,8 +1,10 @@
-// 역할: Gemini 모바일 앱의 다중 창(DeX·팝업·바텀시트)에서 사고 단계(CoT) UI 노드를 네이티브 우선 2단계 탐색과 다중 폴백 체인으로 찾는 탐색기입니다.
+// 역할: Gemini 모바일 앱의 다중 창(DeX·팝업·바텀시트)에서 사고 단계(CoT) UI 노드와 현재 채팅 입력창을 탐색해 교체 붙여넣기·커서 끝 이동을 수행하는 탐색·제어 어댑터입니다.
 package com.example.gemgemgen.automation.android
 
 import android.graphics.Rect
+import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
+import com.example.gemgemgen.automation.domain.CotDebugInputTextMatcher
 
 internal data class ThinkingSheetSnapshot(
     val texts: List<String>,
@@ -23,12 +25,19 @@ internal interface GeminiCotScreenAdapter {
     fun scrollThinkingSheetForwardAction(): Boolean
     suspend fun swipeThinkingSheetUp(): Boolean
     suspend fun dismissThinkingSheetStep(attempt: Int): Boolean
+    fun hasChatInputNode(): Boolean
+    fun isChatInputEditableAndFocused(): Boolean
+    suspend fun clickChatInputNode(useCoordinateFallback: Boolean): Boolean
+    fun replaceChatInputText(text: String): Boolean
+    suspend fun fallbackClearAndPasteChatInputText(text: String): Boolean
+    fun focusChatInputAndMoveCursorToEnd(expectedLength: Int): Boolean
 }
 
 internal class AndroidGeminiCotScreenAdapter(
     private val allGeminiRootsProvider: () -> List<AccessibilityNodeInfo>,
     private val tapCoordinates: suspend (Float, Float) -> Boolean,
-    private val swipeCoordinates: suspend (Float, Float, Float, Float, Long) -> Boolean
+    private val swipeCoordinates: suspend (Float, Float, Float, Float, Long) -> Boolean,
+    private val copyToClipboard: (String) -> Unit = {}
 ) : GeminiCotScreenAdapter {
 
     override fun hasGeminiWindow(): Boolean = allGeminiRootsProvider().isNotEmpty()
@@ -232,6 +241,199 @@ internal class AndroidGeminiCotScreenAdapter(
         if (endY <= startY + 80f) return false
 
         return swipeCoordinates(startX, startY, startX, endY, DISMISS_SWIPE_DURATION_MS)
+    }
+
+    override fun hasChatInputNode(): Boolean =
+        findChatInputNode(allGeminiRootsProvider()) != null
+
+    override fun isChatInputEditableAndFocused(): Boolean {
+        val node = findChatInputNode(allGeminiRootsProvider()) ?: return false
+        return node.isEditable && node.isFocused
+    }
+
+    override suspend fun clickChatInputNode(useCoordinateFallback: Boolean): Boolean {
+        val node = findChatInputNode(allGeminiRootsProvider()) ?: return false
+        return clickOrTapNode(node, useCoordinateFallback)
+    }
+
+    override fun replaceChatInputText(text: String): Boolean {
+        val node = findChatInputNode(allGeminiRootsProvider()) ?: return false
+        runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        val setResult = runCatching {
+            node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        }.getOrDefault(false)
+
+        if (!setResult) return false
+
+        val directMatched = runCatching {
+            node.refresh()
+            CotDebugInputTextMatcher.isReplacedTextApplied(
+                actualText = node.text?.toString(),
+                hintText = node.hintText?.toString(),
+                expectedPrompt = text
+            )
+        }.getOrDefault(false)
+        if (directMatched) return true
+
+        val refreshedNode = findChatInputNode(allGeminiRootsProvider()) ?: return false
+        return CotDebugInputTextMatcher.isReplacedTextApplied(
+            actualText = refreshedNode.text?.toString(),
+            hintText = refreshedNode.hintText?.toString(),
+            expectedPrompt = text
+        )
+    }
+
+    override suspend fun fallbackClearAndPasteChatInputText(text: String): Boolean {
+        val targetNode = findChatInputNode(allGeminiRootsProvider()) ?: return false
+        runCatching { targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+
+        val clearArgs = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+        }
+        runCatching { targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, clearArgs) }
+
+        val remainingText = runCatching {
+            targetNode.refresh()
+            val t = targetNode.text?.toString()
+            val h = targetNode.hintText?.toString()
+            if (h != null && t == h) "" else t.orEmpty()
+        }.getOrDefault("")
+
+        if (remainingText.isNotEmpty()) {
+            val selectAllArgs = Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, remainingText.length)
+            }
+            runCatching {
+                targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selectAllArgs)
+            }
+        }
+
+        copyToClipboard(text)
+        val pasteResult = runCatching {
+            targetNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        }.getOrDefault(false)
+        if (!pasteResult) return false
+
+        val directMatched = runCatching {
+            targetNode.refresh()
+            CotDebugInputTextMatcher.isReplacedTextApplied(
+                actualText = targetNode.text?.toString(),
+                hintText = targetNode.hintText?.toString(),
+                expectedPrompt = text
+            )
+        }.getOrDefault(false)
+        if (directMatched) return true
+
+        val refreshedNode = findChatInputNode(allGeminiRootsProvider()) ?: return false
+        return CotDebugInputTextMatcher.isReplacedTextApplied(
+            actualText = refreshedNode.text?.toString(),
+            hintText = refreshedNode.hintText?.toString(),
+            expectedPrompt = text
+        )
+    }
+
+    override fun focusChatInputAndMoveCursorToEnd(expectedLength: Int): Boolean {
+        val node = findChatInputNode(allGeminiRootsProvider()) ?: return false
+        if (!node.isFocused) {
+            runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+        }
+        val endPos = runCatching {
+            node.refresh()
+            node.text?.length ?: expectedLength
+        }.getOrDefault(expectedLength).coerceAtLeast(0)
+        val selectionArgs = Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, endPos)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, endPos)
+        }
+        return runCatching {
+            node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selectionArgs)
+        }.getOrDefault(false)
+    }
+
+    private fun findChatInputNode(
+        roots: List<AccessibilityNodeInfo>
+    ): AccessibilityNodeInfo? {
+        // 1순위: 확장된 채팅 입력창
+        findBottomMostInputByViewId(
+            roots,
+            GeminiNodeDescriptors.Input.CHAT_INPUT_TEXT
+        )?.let { return it }
+
+        // 2순위: 축소된 채팅 입력창
+        findBottomMostInputByViewId(
+            roots,
+            GeminiNodeDescriptors.Input.COLLAPSED_INPUT_HALF_SHEET
+        )?.let { return it }
+
+        // 3순위 폴백: 사이드바·바텀시트 바깥의 가장 아래쪽 편집 가능 입력창
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestBottom = Int.MIN_VALUE
+        val rect = Rect()
+        for (root in roots) {
+            for (node in AccessibilityNodeTraversal.lazyTraverseReverse(root)) {
+                if (!node.isInputLike()) continue
+                if (isInsideExcludedInputContainer(node)) continue
+                node.getBoundsInScreen(rect)
+                if (rect.width() > 0 && rect.height() > 0 && rect.bottom > bestBottom) {
+                    bestBottom = rect.bottom
+                    bestNode = node
+                }
+            }
+        }
+        return bestNode
+    }
+
+    private fun findBottomMostInputByViewId(
+        roots: List<AccessibilityNodeInfo>,
+        viewId: String
+    ): AccessibilityNodeInfo? {
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestBottom = Int.MIN_VALUE
+        val rect = Rect()
+
+        for (root in roots) {
+            val candidates = findNodesByIdInRootPass1(root, viewId)
+            for (node in candidates) {
+                if (isInsideExcludedInputContainer(node)) continue
+                node.getBoundsInScreen(rect)
+                if (rect.width() > 0 && rect.height() > 0 && rect.bottom > bestBottom) {
+                    bestBottom = rect.bottom
+                    bestNode = node
+                }
+            }
+        }
+        if (bestNode != null) return bestNode
+
+        for (root in roots) {
+            for (node in AccessibilityNodeTraversal.lazyTraverseReverse(root)) {
+                if (node.viewIdResourceName != viewId) continue
+                if (isInsideExcludedInputContainer(node)) continue
+                node.getBoundsInScreen(rect)
+                if (rect.width() > 0 && rect.height() > 0 && rect.bottom > bestBottom) {
+                    bestBottom = rect.bottom
+                    bestNode = node
+                }
+            }
+        }
+        return bestNode
+    }
+
+    private fun isInsideExcludedInputContainer(node: AccessibilityNodeInfo): Boolean {
+        var current: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (current != null && depth < MAX_EXCLUDED_CONTAINER_DEPTH) {
+            val viewId = current.viewIdResourceName
+            if (viewId != null && viewId in EXCLUDED_INPUT_CONTAINER_IDS) {
+                return true
+            }
+            current = current.parent
+            depth += 1
+        }
+        return false
     }
 
     private suspend fun clickOrTapNode(
@@ -495,7 +697,13 @@ internal class AndroidGeminiCotScreenAdapter(
             "Draft in Gmail"
         )
 
+        val EXCLUDED_INPUT_CONTAINER_IDS = setOf(
+            GeminiNodeDescriptors.AccountSwitch.SIDEBAR_DRAWER_CONTAINER,
+            GeminiNodeDescriptors.ThinkingSteps.BOTTOM_SHEET_CONTAINER
+        )
+
         const val MAX_CLICKABLE_PARENT_DEPTH = 4
+        const val MAX_EXCLUDED_CONTAINER_DEPTH = 14
         const val SWIPE_DURATION_MS = 240L
         const val DISMISS_SWIPE_DURATION_MS = 220L
     }

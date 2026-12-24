@@ -19,6 +19,7 @@ import com.example.gemgemgen.automation.ui.AutomationBarUiState
 import com.example.gemgemgen.automation.ui.FloatingOverlayBar
 import com.example.gemgemgen.ui.theme.AppThemeMode
 import com.example.gemgemgen.ui.theme.AppThemePalette
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.max
@@ -37,6 +38,8 @@ internal class FloatingAutomationBarController(
     private var overlayLifecycleOwner: FloatingBarLifecycleOwner? = null
     private var isAttached = false
     private var isAttachScheduled = false
+    private var attachJob: Job? = null
+    private var pendingAttachFrameCallback: Choreographer.FrameCallback? = null
     private var currentPosition: FloatingBarPosition? = null
     private var pendingDragX = 0f
     private var pendingDragY = 0f
@@ -101,7 +104,8 @@ internal class FloatingAutomationBarController(
 
         isAttachScheduled = true
 
-        activity.lifecycleScope.launch {
+        attachJob?.cancel()
+        attachJob = activity.lifecycleScope.launch {
             currentPosition = currentPosition
                 ?: positionStore.load()
                 ?: positionStore.defaultPosition()
@@ -111,8 +115,9 @@ internal class FloatingAutomationBarController(
             layoutParams = params
 
             // 시작 버튼 클릭 렌더 프레임과 충돌하지 않도록 다음 Vsync 프레임으로 분산
-            choreographer.postFrameCallback {
-                if (!isAttachScheduled) return@postFrameCallback
+            val frameCallback = Choreographer.FrameCallback {
+                pendingAttachFrameCallback = null
+                if (!isAttachScheduled) return@FrameCallback
                 isAttachScheduled = false
                 if (!isAttached && overlayView === view) {
                     try {
@@ -131,18 +136,31 @@ internal class FloatingAutomationBarController(
                     }
                 }
             }
+            pendingAttachFrameCallback?.let(choreographer::removeFrameCallback)
+            pendingAttachFrameCallback = frameCallback
+            choreographer.postFrameCallback(frameCallback)
         }
     }
 
     fun hide() {
         isAttachScheduled = false
+        attachJob?.cancel()
+        attachJob = null
+        pendingAttachFrameCallback?.let(choreographer::removeFrameCallback)
+        pendingAttachFrameCallback = null
         val view = overlayView
         if (view != null && isAttached) {
             try {
-                windowManager.removeView(view)
+                windowManager?.removeView(view)
             } catch (_: Exception) {
             }
             isAttached = false
+        }
+        if (view != null) {
+            runCatching { view.disposeComposition() }
+            view.setViewTreeLifecycleOwner(null)
+            view.setViewTreeViewModelStoreOwner(null)
+            view.setViewTreeSavedStateRegistryOwner(null)
         }
         overlayView = null
         layoutParams = null

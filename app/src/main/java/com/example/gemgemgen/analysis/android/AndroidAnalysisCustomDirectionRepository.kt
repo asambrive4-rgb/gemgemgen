@@ -34,7 +34,10 @@ class AndroidAnalysisCustomDirectionRepository internal constructor(
     private val dataStore: DataStore<Preferences>,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) : AnalysisCustomDirectionRepository {
-    constructor(context: Context) : this(context.applicationContext.customDirectionDataStore)
+    constructor(
+        context: Context,
+        scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    ) : this(context.applicationContext.customDirectionDataStore, scope)
 
     @Volatile
     private var cachedDirections: List<AnalysisDirection> = emptyList()

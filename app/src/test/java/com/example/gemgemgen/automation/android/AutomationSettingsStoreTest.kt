@@ -1,7 +1,9 @@
-// 역할: AutomationSettingsStore의 Preferences DataStore 기반 설정(사이드바 열림 모드, 자동 메모리 정리 포함) 읽기/쓰기 및 기본값 복원 동작을 검증합니다.
+// 역할: AutomationSettingsStore의 Preferences DataStore 기반 설정(사이드바 열림 모드, CoT 디버깅 프롬프트, 자동 메모리 정리·실패 후 정리 플래그 및 구 기본 임계값 25→60 마이그레이션) 읽기/쓰기 및 기본값 복원 동작을 검증합니다.
 package com.example.gemgemgen.automation.android
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import com.example.gemgemgen.automation.domain.CotDebugPromptConfig
 import com.example.gemgemgen.automation.domain.PromptInstructionConfig
 import com.example.gemgemgen.automation.domain.SystemInstructionPrompt
 import com.example.gemgemgen.automation.domain.VariationPromptConfig
@@ -40,7 +42,7 @@ class AutomationSettingsStoreTest {
             scope = testScope,
             produceFile = { testFile }
         )
-        store = AutomationSettingsStore(dataStore)
+        store = AutomationSettingsStore(dataStore, scope = testScope)
     }
 
     @After
@@ -118,17 +120,110 @@ class AutomationSettingsStoreTest {
     }
 
     @Test
+    fun cotDebugPromptConfig_defaultsSavesAndRestores() = runBlocking {
+        assertEquals(
+            CotDebugPromptConfig.DEFAULT_COT_DEBUG_PROMPT,
+            store.cotDebugPromptConfig.first().prompt
+        )
+
+        val customPrompt = "맞춤 CoT 디버깅 지침\n{{COT}}\n- "
+        store.setCotDebugPromptConfig(CotDebugPromptConfig(prompt = customPrompt))
+
+        assertEquals(customPrompt, store.cotDebugPromptConfig.first().prompt)
+    }
+
+    @Test
     fun autoMemoryCleanupSettings_defaultValuesAndUpdates() = runBlocking {
         assertTrue(store.autoMemoryCleanupEnabled.first())
-        assertEquals(25, store.autoMemoryCleanupThreshold.first())
+        assertEquals(60, store.autoMemoryCleanupThreshold.first())
         assertEquals(0, store.geminiGenerationCountSinceCleanup.first())
+        assertFalse(store.geminiMemoryCleanupRequiredAfterFailure.first())
 
         store.setAutoMemoryCleanupEnabled(false)
-        store.setAutoMemoryCleanupThreshold(30)
+        store.setAutoMemoryCleanupThreshold(70)
         store.setGeminiGenerationCountSinceCleanup(18)
+        store.setGeminiMemoryCleanupRequiredAfterFailure(true)
 
         assertFalse(store.autoMemoryCleanupEnabled.first())
-        assertEquals(30, store.autoMemoryCleanupThreshold.first())
+        assertEquals(70, store.autoMemoryCleanupThreshold.first())
         assertEquals(18, store.geminiGenerationCountSinceCleanup.first())
+        assertTrue(store.geminiMemoryCleanupRequiredAfterFailure.first())
+
+        store.setGeminiMemoryCleanupRequiredAfterFailure(false)
+        assertFalse(store.geminiMemoryCleanupRequiredAfterFailure.first())
+    }
+
+    @Test
+    fun autoMemoryCleanupThreshold_migratesLegacy25To60OnceAndPersists() = runBlocking {
+        val migratedFile = temporaryFolder.newFile("legacy_25_settings.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = testScope,
+            produceFile = { migratedFile }
+        )
+        dataStore.edit { prefs ->
+            prefs[AutomationSettingsStore.KEY_AUTO_MEMORY_CLEANUP_THRESHOLD] = 25
+        }
+
+        val migratedStore = AutomationSettingsStore(dataStore, scope = testScope)
+        assertEquals(60, migratedStore.autoMemoryCleanupThreshold.first())
+
+        val persisted = dataStore.data.first {
+            it[AutomationSettingsStore.KEY_AUTO_MEMORY_CLEANUP_THRESHOLD_V2_MIGRATED] == true
+        }
+        assertEquals(60, persisted[AutomationSettingsStore.KEY_AUTO_MEMORY_CLEANUP_THRESHOLD])
+    }
+
+    @Test
+    fun autoMemoryCleanupThreshold_preservesCustomValueWithoutMigrationFlag() = runBlocking {
+        val customFile = temporaryFolder.newFile("custom_45_settings.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = testScope,
+            produceFile = { customFile }
+        )
+        dataStore.edit { prefs ->
+            prefs[AutomationSettingsStore.KEY_AUTO_MEMORY_CLEANUP_THRESHOLD] = 45
+        }
+
+        val customStore = AutomationSettingsStore(dataStore, scope = testScope)
+        assertEquals(45, customStore.autoMemoryCleanupThreshold.first())
+
+        val persisted = dataStore.data.first {
+            it[AutomationSettingsStore.KEY_AUTO_MEMORY_CLEANUP_THRESHOLD_V2_MIGRATED] == true
+        }
+        assertEquals(45, persisted[AutomationSettingsStore.KEY_AUTO_MEMORY_CLEANUP_THRESHOLD])
+    }
+
+    @Test
+    fun autoMemoryCleanupThreshold_allowsExplicit25AfterMigration() = runBlocking {
+        val explicitFile = temporaryFolder.newFile("explicit_25_settings.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = testScope,
+            produceFile = { explicitFile }
+        )
+        val explicitStore = AutomationSettingsStore(dataStore, scope = testScope)
+        explicitStore.setAutoMemoryCleanupThreshold(25)
+
+        val reloadedStore = AutomationSettingsStore(dataStore, scope = testScope)
+        assertEquals(25, reloadedStore.autoMemoryCleanupThreshold.first())
+    }
+
+    @Test
+    fun injectedScope_stopsCacheCollectorWhenCancelled() = runBlocking {
+        val dedicatedScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val isolatedFile = temporaryFolder.newFile("isolated_scope_settings.preferences_pb")
+        val isolatedDataStore = PreferenceDataStoreFactory.create(
+            scope = testScope,
+            produceFile = { isolatedFile }
+        )
+        val isolatedStore = AutomationSettingsStore(isolatedDataStore, scope = dedicatedScope)
+
+        dedicatedScope.cancel()
+        isolatedStore.setCopyPromptOnStart(false)
+
+        assertFalse(isolatedStore.copyPromptOnStart.first())
+        assertTrue(
+            "주입된 스코프가 취소되면 백그라운드 캐시 수집 코루틴도 중단되어야 합니다.",
+            isolatedStore.isCopyPromptOnStartCached
+        )
     }
 }

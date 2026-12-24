@@ -1,4 +1,4 @@
-// 역할: 코루틴 실행 제어, 초기 앱 이탈 재실행 복구, 상위 노드 클릭 위임 및 텍스트 주입·전송 검증을 공통화하여 프롬프트를 안전하게 전송/붙여넣기하는 베이스 자동화 클래스
+// 역할: 코루틴 실행 제어, 초기 앱 이탈 재실행 복구, 실행 중 대상 앱 비정상 종료(이탈) 조기 감지, 상위 노드 클릭 위임 및 텍스트 주입·전송 검증을 공통화하여 프롬프트를 안전하게 전송/붙여넣기하는 베이스 자동화 클래스
 package com.example.gemgemgen.automation.android
 
 import android.os.Bundle
@@ -44,6 +44,33 @@ internal object SendConfirmWaitPolicy {
     }
 }
 
+internal object TargetAppUnexpectedExitPolicy {
+    const val CONTINUOUS_MISSING_THRESHOLD_MS = 3_000L
+
+    fun nextMissingSinceMillis(
+        isTargetForeground: Boolean,
+        currentMissingSinceMillis: Long?,
+        nowMillis: Long
+    ): Long? = if (isTargetForeground) {
+        null
+    } else {
+        currentMissingSinceMillis ?: nowMillis
+    }
+
+    fun shouldFailForUnexpectedExit(
+        detectUnexpectedExit: Boolean,
+        allowTargetRelaunch: Boolean,
+        isTargetForeground: Boolean,
+        missingSinceMillis: Long?,
+        nowMillis: Long
+    ): Boolean {
+        if (!detectUnexpectedExit || allowTargetRelaunch || isTargetForeground) {
+            return false
+        }
+        return missingSinceMillis != null && (nowMillis - missingSinceMillis) >= CONTINUOUS_MISSING_THRESHOLD_MS
+    }
+}
+
 internal abstract class AccessibilityPromptAutomation(
     protected val coroutineScope: CoroutineScope,
     protected val dispatcher: CoroutineDispatcher = Dispatchers.Default,
@@ -53,7 +80,8 @@ internal abstract class AccessibilityPromptAutomation(
     protected val waitForRetry: suspend (Long) -> Unit = { delay(it) },
     private val onActiveStateChanged: ((Boolean) -> Unit)? = null,
     private val isTargetAppForeground: (() -> Boolean)? = null,
-    private val relaunchTargetApp: (() -> Boolean)? = null
+    private val relaunchTargetApp: (() -> Boolean)? = null,
+    private val uptimeMillisProvider: () -> Long = { SystemClock.uptimeMillis() }
 ) : PromptAutomationGateway {
     private var activeJob: Job? = null
 
@@ -226,8 +254,8 @@ internal abstract class AccessibilityPromptAutomation(
 
     /** 클릭 직후 포커스 반영이 늦어도 SET_TEXT가 실패하지 않도록 포커스가 잡힐 때까지 잠시 기다립니다. */
     private suspend fun awaitInputFocus(node: AccessibilityNodeInfo) {
-        val deadline = SystemClock.uptimeMillis() + INPUT_FOCUS_WAIT_MAX_MS
-        while (SystemClock.uptimeMillis() < deadline) {
+        val deadline = uptimeMillisProvider() + INPUT_FOCUS_WAIT_MAX_MS
+        while (uptimeMillisProvider() < deadline) {
             val focused = runCatching { node.refresh(); node.isFocused }.getOrDefault(false)
             if (focused) return
             delay(INPUT_FOCUS_POLL_MS)
@@ -239,16 +267,18 @@ internal abstract class AccessibilityPromptAutomation(
         failureMessage: String,
         notifyState: suspend (AutomationRunState) -> Unit,
         allowTargetRelaunch: Boolean = false,
+        detectUnexpectedExit: Boolean = false,
         action: suspend (attempt: Int) -> T?
     ): T? {
-        val startedAtMillis = SystemClock.uptimeMillis()
+        val startedAtMillis = uptimeMillisProvider()
         var lastRelaunchAtMillis = startedAtMillis
         var relaunchCount = 0
+        var missingForegroundSinceMillis: Long? = null
         var attempt = 1
         var lastNotifiedMillis = 0L
 
         while (coroutineContext.isActive) {
-            val now = SystemClock.uptimeMillis()
+            val now = uptimeMillisProvider()
             if (attempt == 1 || now - lastNotifiedMillis >= STATE_NOTIFY_THROTTLE_MS) {
                 val stateText = if (attempt > 1) "$actionName (#$attempt)" else actionName
                 notifyState(AutomationRunState.Running(stateText))
@@ -259,7 +289,7 @@ internal abstract class AccessibilityPromptAutomation(
                 return result
             }
 
-            val afterActionMillis = SystemClock.uptimeMillis()
+            val afterActionMillis = uptimeMillisProvider()
             if (allowTargetRelaunch &&
                 relaunchTargetApp != null &&
                 isTargetAppForeground != null &&
@@ -275,6 +305,28 @@ internal abstract class AccessibilityPromptAutomation(
                 delay(POST_RELAUNCH_SETTLE_MS)
                 attempt++
                 continue
+            } else if (detectUnexpectedExit && !allowTargetRelaunch && isTargetAppForeground != null) {
+                val isTargetForeground = isTargetAppForeground.invoke()
+                missingForegroundSinceMillis = TargetAppUnexpectedExitPolicy.nextMissingSinceMillis(
+                    isTargetForeground = isTargetForeground,
+                    currentMissingSinceMillis = missingForegroundSinceMillis,
+                    nowMillis = afterActionMillis
+                )
+                if (TargetAppUnexpectedExitPolicy.shouldFailForUnexpectedExit(
+                        detectUnexpectedExit = true,
+                        allowTargetRelaunch = allowTargetRelaunch,
+                        isTargetForeground = isTargetForeground,
+                        missingSinceMillis = missingForegroundSinceMillis,
+                        nowMillis = afterActionMillis
+                    )
+                ) {
+                    notifyState(
+                        AutomationRunState.Failure(
+                            "$targetAppName 앱이 비정상 종료(또는 이탈)되어 자동화를 중단했습니다."
+                        )
+                    )
+                    return null
+                }
             }
 
             val elapsedMillis = afterActionMillis - startedAtMillis
@@ -330,7 +382,8 @@ internal abstract class AccessibilityPromptAutomation(
         val inputNode = retryUntilFound(
             actionName = "입력창 찾는 중",
             failureMessage = "$targetAppName 입력창 못 찾음",
-            notifyState = notifyState
+            notifyState = notifyState,
+            detectUnexpectedExit = true
         ) { attempt ->
             val node = findInputNode()
             if (node == null && attempt >= MIN_RECOVER_ATTEMPTS && (attempt - lastRecoverAttempt >= MIN_RECOVER_ATTEMPTS)) {
@@ -351,7 +404,8 @@ internal abstract class AccessibilityPromptAutomation(
         val retrySuccess = retryUntilFound(
             actionName = "프롬프트 입력 반영 재확인 중",
             failureMessage = "$targetAppName 프롬프트 입력 반영 실패",
-            notifyState = notifyState
+            notifyState = notifyState,
+            detectUnexpectedExit = true
         ) {
             val currentNode = findInputNode()
             if (currentNode != null) {
@@ -381,7 +435,8 @@ internal abstract class AccessibilityPromptAutomation(
         val sendSuccess = retryUntilFound(
             actionName = "보내기 버튼 활성화 대기 중",
             failureMessage = "$targetAppName 보내기 못 찾음",
-            notifyState = notifyState
+            notifyState = notifyState,
+            detectUnexpectedExit = true
         ) {
             val node = findSendNode()
             if (node != null && performSendClick(node)) {
@@ -398,7 +453,8 @@ internal abstract class AccessibilityPromptAutomation(
         val confirmed = retryUntilFound(
             actionName = "전송 완료 확인 중",
             failureMessage = "$targetAppName 보내기 클릭 후 전송 완료를 확인하지 못함",
-            notifyState = notifyState
+            notifyState = notifyState,
+            detectUnexpectedExit = true
         ) {
             if (isSendConfirmed(prompt)) return@retryUntilFound true
 
@@ -414,14 +470,14 @@ internal abstract class AccessibilityPromptAutomation(
     }
 
     private suspend fun awaitSendConfirmed(prompt: String): Boolean {
-        val startedAt = SystemClock.uptimeMillis()
+        val startedAt = uptimeMillisProvider()
         delay(SendConfirmWaitPolicy.MIN_WAIT_MS)
         while (true) {
             if (isSendConfirmed(prompt)) {
                 return true
             }
             val waitMs = SendConfirmWaitPolicy.nextPollWaitMillis(
-                SystemClock.uptimeMillis() - startedAt
+                uptimeMillisProvider() - startedAt
             ) ?: return false
             waitForRetry(waitMs)
         }

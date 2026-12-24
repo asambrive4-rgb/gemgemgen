@@ -163,6 +163,7 @@ internal fun PromptEditorSection(
                     searchHighlightRanges = uiState.editor.searchMatches,
                     activeSearchMatchIndex = uiState.editor.activeSearchMatchIndex,
                     supportingText = uiState.editor.paragraphSelectionMessage,
+                    scrollToBottomTrigger = uiState.editor.scrollToBottomTrigger,
                     onParagraphOffsetSelected = actions.promptEditor::selectPromptParagraphAt,
                     onDeleteSelectedParagraph = actions.promptEditor::deleteSelectedPromptParagraph,
                     onReplaceSelectedParagraph = actions.promptEditor::replaceSelectedPromptParagraph
@@ -216,7 +217,11 @@ internal fun PromptEditorSection(
                         showCotCopyButton = uiState.automationMode != AutomationMode.RECEIVER,
                         isCotCopyButtonEnabled = uiState.canCopyCot,
                         isCopyingCot = uiState.isCopyingCot,
-                        onCopyGeminiCot = actions::onCopyGeminiCot,
+                        onRunGeminiCotDebug = {
+                            actions.onClearFocus()
+                            actions.onRunGeminiCotDebug()
+                        },
+                        onOpenCotDebugPromptConfigDialog = actions::openCotDebugPromptConfigDialog,
                         showVariationButton = uiState.automationMode != AutomationMode.RECEIVER,
                         isVariationButtonEnabled = uiState.canInteractWithVariation,
                         variationAutomationState = uiState.variationAutomationState,

@@ -1,10 +1,12 @@
-// 역할: AccessibilityPromptAutomation에서 전송 및 붙여넣기 플로우 실패 시 안전망 Failure 상태가 올바르게 전파되는지 검증하는 단위 테스트
+// 역할: AccessibilityPromptAutomation에서 전송·붙여넣기 플로우 실패 전파 및 실행 중 대상 앱 이탈(비정상 종료) 조기 감지 정책을 검증하는 단위 테스트
 package com.example.gemgemgen
 
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.gemgemgen.automation.android.AccessibilityPromptAutomation
+import com.example.gemgemgen.automation.android.TargetAppUnexpectedExitPolicy
 import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.usecase.NewChatMode
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +14,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AccessibilityPromptAutomationFailurePropagationTest {
@@ -130,16 +134,163 @@ class AccessibilityPromptAutomationFailurePropagationTest {
         assertEquals(specificError, failure.message)
     }
 
+    @Test
+    fun targetAppUnexpectedExitPolicy_respectsThresholdAndFlags() {
+        assertNull(TargetAppUnexpectedExitPolicy.nextMissingSinceMillis(true, 1_000L, 1_500L))
+        assertEquals(1_500L, TargetAppUnexpectedExitPolicy.nextMissingSinceMillis(false, null, 1_500L))
+        assertEquals(1_500L, TargetAppUnexpectedExitPolicy.nextMissingSinceMillis(false, 1_500L, 2_000L))
+
+        assertFalse(
+            TargetAppUnexpectedExitPolicy.shouldFailForUnexpectedExit(
+                detectUnexpectedExit = true,
+                allowTargetRelaunch = false,
+                isTargetForeground = false,
+                missingSinceMillis = 1_000L,
+                nowMillis = 3_999L
+            )
+        )
+        assertTrue(
+            TargetAppUnexpectedExitPolicy.shouldFailForUnexpectedExit(
+                detectUnexpectedExit = true,
+                allowTargetRelaunch = false,
+                isTargetForeground = false,
+                missingSinceMillis = 1_000L,
+                nowMillis = 4_000L
+            )
+        )
+        assertFalse(
+            TargetAppUnexpectedExitPolicy.shouldFailForUnexpectedExit(
+                detectUnexpectedExit = true,
+                allowTargetRelaunch = true,
+                isTargetForeground = false,
+                missingSinceMillis = 1_000L,
+                nowMillis = 10_000L
+            )
+        )
+    }
+
+    @Test
+    fun sendPrompt_whenTargetAppDisappearsContinuously_failsEarlyWithUnexpectedExitMessage() = runBlocking {
+        val clock = AtomicLong(0L)
+        val failureDeferred = CompletableDeferred<AutomationRunState.Failure>()
+        var doneCalled = false
+
+        val automation = FakeAccessibilityPromptAutomation(
+            coroutineScope = this,
+            targetAppName = "Gemini",
+            onOpenNewChat = { _, _ -> true },
+            isTargetAppForeground = { false },
+            uptimeMillisProvider = { clock.get() },
+            waitForRetry = { waitMs -> clock.addAndGet(waitMs) }
+        )
+
+        automation.sendPrompt(
+            prompt = "test prompt",
+            newChatMode = NewChatMode.Subsequent,
+            onStateChange = { state ->
+                if (state is AutomationRunState.Failure) {
+                    failureDeferred.complete(state)
+                }
+            },
+            onDone = { doneCalled = true }
+        )
+
+        val failure = withTimeout(3000) { failureDeferred.await() }
+        assertFalse("onDone은 호출되지 않아야 합니다.", doneCalled)
+        assertEquals("Gemini 앱이 비정상 종료(또는 이탈)되어 자동화를 중단했습니다.", failure.message)
+        assertTrue(
+            "10초 전체 재시도 전에 조기 종료되어야 합니다. 실제 경과: ${clock.get()}ms",
+            clock.get() < 5_000L
+        )
+    }
+
+    @Test
+    fun retryUntilFound_whenForegroundRecoversBeforeThreshold_resetsMissingTimerAndSucceeds() = runBlocking {
+        val clock = AtomicLong(0L)
+        var attempts = 0
+        val automation = FakeAccessibilityPromptAutomation(
+            coroutineScope = this,
+            targetAppName = "Gemini",
+            onOpenNewChat = { _, _ -> true },
+            isTargetAppForeground = {
+                // 0ms..2000ms 이탈 후 2200ms 복귀, 다시 2400ms..4400ms 이탈해도 연속 3초 미만이면 성공해야 함
+                val now = clock.get()
+                now in 2_200L..2_399L || now >= 4_600L
+            },
+            uptimeMillisProvider = { clock.get() },
+            waitForRetry = { waitMs -> clock.addAndGet(waitMs) }
+        )
+
+        val result = automation.runRetryUntilFound(
+            allowTargetRelaunch = false,
+            detectUnexpectedExit = true
+        ) {
+            attempts++
+            if (clock.get() >= 4_600L) "found" else null
+        }
+
+        assertEquals("found", result)
+        assertTrue(attempts > 1)
+    }
+
+    @Test
+    fun retryUntilFound_whenAllowTargetRelaunchIsTrue_doesNotFailForUnexpectedExit() = runBlocking {
+        val clock = AtomicLong(0L)
+        val states = mutableListOf<AutomationRunState>()
+        val automation = FakeAccessibilityPromptAutomation(
+            coroutineScope = this,
+            targetAppName = "Gemini",
+            onOpenNewChat = { _, _ -> true },
+            isTargetAppForeground = { false },
+            relaunchTargetApp = { true },
+            uptimeMillisProvider = { clock.get() },
+            waitForRetry = { waitMs -> clock.addAndGet(waitMs) }
+        )
+
+        val result = automation.runRetryUntilFound(
+            allowTargetRelaunch = true,
+            detectUnexpectedExit = true,
+            onState = { states += it }
+        ) {
+            if (clock.get() >= 4_000L) "recovered" else null
+        }
+
+        assertEquals("recovered", result)
+        assertTrue(states.none { it is AutomationRunState.Failure })
+    }
+
     private class FakeAccessibilityPromptAutomation(
         coroutineScope: CoroutineScope,
         targetAppName: String = "TestTarget",
-        private val onOpenNewChat: suspend (NewChatMode, suspend (AutomationRunState) -> Unit) -> Boolean
+        private val onOpenNewChat: suspend (NewChatMode, suspend (AutomationRunState) -> Unit) -> Boolean,
+        isTargetAppForeground: (() -> Boolean)? = null,
+        relaunchTargetApp: (() -> Boolean)? = null,
+        uptimeMillisProvider: () -> Long = { System.currentTimeMillis() },
+        waitForRetry: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) }
     ) : AccessibilityPromptAutomation(
         coroutineScope = coroutineScope,
         dispatcher = Dispatchers.Unconfined,
         mainDispatcher = Dispatchers.Unconfined,
-        targetAppName = targetAppName
+        targetAppName = targetAppName,
+        waitForRetry = waitForRetry,
+        isTargetAppForeground = isTargetAppForeground,
+        relaunchTargetApp = relaunchTargetApp,
+        uptimeMillisProvider = uptimeMillisProvider
     ) {
+        suspend fun <T> runRetryUntilFound(
+            allowTargetRelaunch: Boolean,
+            detectUnexpectedExit: Boolean,
+            onState: (AutomationRunState) -> Unit = {},
+            action: suspend (Int) -> T?
+        ): T? = retryUntilFound(
+            actionName = "찾는 중",
+            failureMessage = "기본 실패",
+            notifyState = { onState(it) },
+            allowTargetRelaunch = allowTargetRelaunch,
+            detectUnexpectedExit = detectUnexpectedExit,
+            action = action
+        )
+
         override suspend fun openNewChat(
             newChatMode: NewChatMode,
             notifyState: suspend (AutomationRunState) -> Unit

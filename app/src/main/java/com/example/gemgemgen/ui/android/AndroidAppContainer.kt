@@ -2,10 +2,12 @@
 package com.example.gemgemgen.ui.android
 
 import android.app.Activity
+import android.content.ComponentCallbacks2
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.example.gemgemgen.analysis.android.AndroidAnalysisCustomDirectionRepository
+import com.example.gemgemgen.analysis.android.evictIdleAnalysisHttpConnections
 import com.example.gemgemgen.core.credential.android.AndroidEncryptedGeminiApiKeyRepository
 import com.example.gemgemgen.analysis.android.AndroidEncryptedGrokAuthRepository
 import com.example.gemgemgen.analysis.android.AndroidGeminiAnalysisGateway
@@ -35,6 +37,7 @@ import com.example.gemgemgen.automation.usecase.AppMaintenanceUseCase
 import com.example.gemgemgen.automation.usecase.CoordinateAutomationExecutionUseCase
 import com.example.gemgemgen.automation.usecase.CopyGeminiCotUseCase
 import com.example.gemgemgen.automation.usecase.LastRunSnapshotStore
+import com.example.gemgemgen.automation.usecase.PasteGeminiCotDebugPromptUseCase
 import com.example.gemgemgen.automation.usecase.PromptHistoryStore
 import com.example.gemgemgen.automation.usecase.RecordAutomationHistoryUseCase
 import com.example.gemgemgen.automation.usecase.RunVariationPromptUseCase
@@ -47,6 +50,7 @@ import com.example.gemgemgen.remote.usecase.ManageRemoteAutomationUseCase
 import com.example.gemgemgen.usage.android.DataStoreMultiGeminiUsageDataSource
 import com.example.gemgemgen.usage.android.MultiProfileGeminiUsageFetcher
 import com.example.gemgemgen.usage.usecase.MultiGeminiUsageRepository
+import com.example.gemgemgen.wildcard.android.AndroidWildcardDirectStorage
 import com.example.gemgemgen.wildcard.android.AndroidWildcardFileRepository
 import com.example.gemgemgen.wildcard.android.AndroidWildcardFolderRepository
 import com.example.gemgemgen.wildcard.ui.WildcardViewModel
@@ -110,17 +114,36 @@ class AndroidAppContainer(
     private val wildcardSetRepository: WildcardSetRepository by lazy { WildcardSetRepository { wildcardFileRepository.loadWildcardSets() } }
     internal val wildcardFolderRepository by lazy { AndroidWildcardFolderRepository(appContext, scope = storageIoScope) }
 
+    private val soundAlertGateway by lazy { AndroidSoundAlertGateway(appContext) }
+    private val analysisCustomDirectionRepository by lazy {
+        AndroidAnalysisCustomDirectionRepository(appContext, scope = storageIoScope)
+    }
+    private val multiProfileGeminiUsageFetcherLazy = lazy { MultiProfileGeminiUsageFetcher(appContext) }
+
     val themePaletteStore = com.example.gemgemgen.ui.theme.ThemePaletteStore(appContext, appScope)
     val promptWorkspace = PromptWorkspace()
     val promptSnippetRepository by lazy { PromptSnippetStore(appContext, safetyNotifier = storageSafetyNotifier) }
     val promptExperimentRepository by lazy { com.example.gemgemgen.automation.android.PromptExperimentStore(appContext, safetyNotifier = storageSafetyNotifier) }
-    val automationSettingsStore by lazy { com.example.gemgemgen.automation.android.AutomationSettingsStore(appContext) }
+    val automationSettingsStore by lazy { com.example.gemgemgen.automation.android.AutomationSettingsStore.getInstance(appContext) }
     val multiGeminiUsageRepository by lazy {
         MultiGeminiUsageRepository(
-            remoteDataSource = MultiProfileGeminiUsageFetcher(appContext),
+            remoteDataSource = multiProfileGeminiUsageFetcherLazy.value,
             localDataSource = DataStoreMultiGeminiUsageDataSource(appContext),
             scope = appScope
         )
+    }
+
+    /** OS 메모리 회수 신호(백그라운드 전환·메모리 부족) 시 이미 초기화된 유휴 캐시·네트워크 풀·WebView 자원을 정리합니다. */
+    fun onTrimMemory(level: Int) {
+        if (level < ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return
+        AndroidWildcardFileRepository.clearSafCache()
+        AndroidWildcardDirectStorage.clearCache()
+        evictIdleAnalysisHttpConnections()
+        if (multiProfileGeminiUsageFetcherLazy.isInitialized()) {
+            appScope.launch {
+                runCatching { multiProfileGeminiUsageFetcherLazy.value.releaseIdleResources() }
+            }
+        }
     }
 
     init {
@@ -148,6 +171,7 @@ class AndroidAppContainer(
             automation = automation,
             remoteAutomationSenderGateway = manageRemoteAutomation
         )
+        val geminiCotExtractor = AndroidGeminiCotExtractor()
         AutomationViewModel(
             checkEnvironmentStatus = environmentGateway,
             clipboardGateway = clipboardGateway,
@@ -165,7 +189,7 @@ class AndroidAppContainer(
             executeAutomation = executeAutomation,
             wildcardFileRepository = wildcardFileRepository,
             manageRemoteAutomation = manageRemoteAutomation,
-            soundAlertGateway = AndroidSoundAlertGateway(appContext),
+            soundAlertGateway = soundAlertGateway,
             promptHistoryStore = promptHistoryStore,
             themePaletteStore = themePaletteStore,
             promptWorkspace = promptWorkspace,
@@ -180,8 +204,11 @@ class AndroidAppContainer(
             wildcardLinkedFilesRepository = wildcardFolderRepository,
             storageSafetyNotifier = storageSafetyNotifier,
             copyGeminiCot = CopyGeminiCotUseCase(
-                extractGateway = AndroidGeminiCotExtractor(),
+                extractGateway = geminiCotExtractor,
                 clipboardGateway = clipboardGateway
+            ),
+            pasteGeminiCotDebugPrompt = PasteGeminiCotDebugPromptUseCase(
+                pasteGateway = geminiCotExtractor
             )
         )
     }
@@ -228,7 +255,7 @@ class AndroidAppContainer(
                 clipboardGateway = clipboardGateway
             ),
             promptWorkspace = promptWorkspace,
-            customDirectionRepository = AndroidAnalysisCustomDirectionRepository(appContext)
+            customDirectionRepository = analysisCustomDirectionRepository
         )
     }
 

@@ -194,7 +194,8 @@ internal class GeminiPromptAutomation(
         return retryUntilFound(
             actionName = "새 채팅 찾는 중",
             failureMessage = "Gemini 새 채팅 못 찾음",
-            notifyState = notifyState
+            notifyState = notifyState,
+            detectUnexpectedExit = true
         ) {
             val node = if (nodeFinder.isSidebarOpen()) {
                 nodeFinder.findSidebarNewChatNode(assumeSidebarOpen = true)
@@ -221,7 +222,8 @@ internal class GeminiPromptAutomation(
             actionName = "사이드바 새 채팅 찾는 중",
             failureMessage = "Gemini 사이드바 새 채팅 못 찾음",
             notifyState = notifyState,
-            allowTargetRelaunch = allowTargetRelaunch
+            allowTargetRelaunch = allowTargetRelaunch,
+            detectUnexpectedExit = !allowTargetRelaunch
         ) {
             val node = nodeFinder.findSidebarNewChatNode(assumeSidebarOpen = assumeSidebarOpen)
             if (node != null && clickNodeOrParent(node)) {

@@ -151,8 +151,9 @@ internal fun KeyboardPromptAccessoryBar(
                         enabled = uiState.canCopyCot,
                         onClick = {
                             actions.onClearFocus()
-                            actions.onCopyGeminiCot()
-                        }
+                            actions.onRunGeminiCotDebug()
+                        },
+                        onLongClick = actions::openCotDebugPromptConfigDialog
                     )
 
                     PebbleButton(
