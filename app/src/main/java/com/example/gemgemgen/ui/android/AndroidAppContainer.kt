@@ -27,7 +27,7 @@ import com.example.gemgemgen.automation.android.AndroidAutomationRuntimeProvider
 import com.example.gemgemgen.automation.android.AndroidGeminiAccountSwitcher
 import com.example.gemgemgen.automation.android.AndroidGeminiCotExtractor
 import com.example.gemgemgen.automation.android.AndroidMemoryCleanupGateway
-import com.example.gemgemgen.automation.android.AndroidSelfAppCloser
+import com.example.gemgemgen.automation.android.AndroidDexWindowArranger
 import com.example.gemgemgen.automation.android.AndroidTargetAppLauncher
 import com.example.gemgemgen.automation.android.DataStoreLastRunSnapshotRepository
 import com.example.gemgemgen.automation.android.DataStorePromptHistoryRepository
@@ -178,7 +178,7 @@ class AndroidAppContainer(
             lastRunSnapshotStore = lastRunSnapshotStore,
             automation = automation,
             appMaintenance = AppMaintenanceUseCase(
-                selfAppCloser = AndroidSelfAppCloser(
+                dexWindowArranger = AndroidDexWindowArranger(
                     context = appContext,
                     activeActivityProvider = activeActivityProvider
                 ),

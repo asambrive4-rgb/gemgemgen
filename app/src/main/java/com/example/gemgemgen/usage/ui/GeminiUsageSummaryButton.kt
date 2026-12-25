@@ -1,4 +1,4 @@
-// 역할: 메인 화면 프롬프트 에디터 하단에 대표 계정의 제미나이 사용률(%·만료 자동 보정·주간 소진/수동 제외/사용 금지 표시)과 70%/90% 주의·경고 컬러를 공통 NeuCard·NeuButton 기반 토스 스타일로 표시하고, 송신(SENDER) 모드 예약 생성 시 대기 중인 송신 기기 계정 전환 캡슐([전환 + X]), 경고/소진 시 요약 바 아래 2번째 줄 미니멀 추천 계정 전환 띠([추천 별칭 상태 | 전환 › | ✕]), 자동화 직후 반영 중 표시, 대표 계정 즉시 강제 새로고침 버튼·다중 계정 모달 진입을 제공하는 요약 바입니다.
+// 역할: 메인 화면 프롬프트 에디터 하단에 대표 계정의 제미나이 사용률(%·만료 자동 보정·주간 소진/수동 제외/사용 금지 표시)과 70%/90% 주의·경고 컬러를 공통 NeuCard·NeuButton 기반 토스 스타일로 표시하고, 송신(SENDER) 모드 예약 생성 시 대기 중인 송신 기기 계정 전환 캡슐([전환 + X]), 경고/소진 시 요약 바 아래 2번째 줄 미니멀 추천 계정 띠([추천 별칭 상태 | ✕]), 자동화 직후 반영 중 표시, 대표 계정 즉시 강제 새로고침 버튼·다중 계정 모달 진입을 제공하는 요약 바입니다.
 package com.example.gemgemgen.usage.ui
 
 import androidx.compose.foundation.Image
@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -304,7 +303,7 @@ fun GeminiUsageSummaryButton(
             }
         }
 
-        if (recommendedCandidate != null) {
+        if (recommendedCandidate != null && (pendingSwitchAlias == null || switchingRecommendedAccountId != null)) {
             val isSwitchingThis = switchingRecommendedAccountId == recommendedCandidate.entry.profile.id
             RecommendedSwitchStrip(
                 candidate = recommendedCandidate,
@@ -457,16 +456,6 @@ private fun RecommendedSwitchStrip(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    text = if (isSwitching) "진행 중…" else "전환 ›",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = activeTint,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    softWrap = false
-                )
             }
 
             Box(

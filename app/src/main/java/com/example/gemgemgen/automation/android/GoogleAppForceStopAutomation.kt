@@ -1,4 +1,4 @@
-// 역할: 코루틴 기반 이벤트 반응형 대기로 Google 앱 상세 설정 화면에서 App Info 하단 바 오클릭 방지 및 다이얼로그 컨텍스트 구분을 적용해 강제 중지·완료 확인을 수행하고, 쿨다운 기반 설정 창 닫기 및 정착 대기로 안전하게 메모리를 확보합니다.
+// 역할: 코루틴 기반 이벤트 반응형 대기로 Google 앱 상세 설정 화면에서 App Info 하단 바 오클릭 방지 및 다이얼로그 컨텍스트 구분을 적용해 강제 중지·완료 확인을 수행하고, 직전 포커스 재검증·실행 후 시각 기반 쿨다운으로 설정 창 닫기 시 GemGemGen 오종료를 차단하며 메모리를 확보합니다.
 package com.example.gemgemgen.automation.android
 
 import android.graphics.Rect
@@ -79,7 +79,7 @@ internal object ForceStopCloseSettingsPolicy {
     const val POST_CONFIRM_MIN_SETTLE_MS = 250L
     const val POST_CONFIRM_FORCE_STOP_SETTLE_MAX_MS = 1_000L
     const val FORCE_STOP_SETTLE_POLL_MS = 100L
-    const val CLOSE_ACTION_COOLDOWN_MS = 400L
+    const val CLOSE_ACTION_COOLDOWN_MS = 800L
     const val UNFOCUSED_CLOSE_WAIT_MS = 600L
     const val POST_SETTINGS_CLOSE_SETTLE_MS = 350L
     const val MAX_SETTINGS_BACKS = 3
@@ -249,20 +249,10 @@ internal class GoogleAppForceStopAutomation(
 
         var phase = Phase.LAUNCH_SETTINGS
         var phaseStartedAtMillis = uptimeMillisProvider()
-        var backCount = 0
-        var windowCloseCount = 0
-        var lastCloseActionAtMillis = 0L
-        var unfocusedCloseStartedAtMillis = 0L
 
         fun transitionTo(nextPhase: Phase) {
             phase = nextPhase
             phaseStartedAtMillis = uptimeMillisProvider()
-            if (nextPhase == Phase.CLOSE_SETTINGS) {
-                backCount = 0
-                windowCloseCount = 0
-                lastCloseActionAtMillis = 0L
-                unfocusedCloseStartedAtMillis = 0L
-            }
         }
 
         suspend fun waitOrFail(
@@ -368,79 +358,124 @@ internal class GoogleAppForceStopAutomation(
                 }
 
                 Phase.CLOSE_SETTINGS -> {
-                    val now = uptimeMillisProvider()
-                    val settingsFocused = isSettingsFocused()
-                    val settingsVisible = settingsFocused || findSettingsRoots().isNotEmpty()
-                    val inCooldown = lastCloseActionAtMillis > 0L &&
-                        (now - lastCloseActionAtMillis) < ForceStopCloseSettingsPolicy.CLOSE_ACTION_COOLDOWN_MS
-                    // 삼성 DeX / 프리폼 창 환경에서는 뒤로가기로 창이 닫히지 않으므로 쿨다운 경과 후 상단 X(닫기) 버튼을 우선 탐색합니다.
-                    val closeNode = if (
-                        settingsVisible &&
-                        !inCooldown &&
-                        windowCloseCount < ForceStopCloseSettingsPolicy.MAX_WINDOW_CLOSE_ATTEMPTS
-                    ) {
-                        findSettingsWindowCloseNode()
-                    } else {
-                        null
-                    }
-                    val action = ForceStopCloseSettingsPolicy.decide(
-                        isSettingsVisible = settingsVisible,
-                        isSettingsFocused = settingsFocused,
-                        hasWindowCloseNode = closeNode != null,
-                        windowCloseCount = windowCloseCount,
-                        backCount = backCount,
+                    return closeSettingsLoop(phaseStartedAtMillis)
+                }
+            }
+        }
+    }
+
+    internal suspend fun closeSettingsLoop(
+        phaseStartedAtMillis: Long = uptimeMillisProvider()
+    ): MemoryCleanupResult {
+        var backCount = 0
+        var windowCloseCount = 0
+        var lastCloseActionAtMillis = 0L
+        var unfocusedCloseStartedAtMillis = 0L
+
+        suspend fun waitOrFail(
+            failureMessage: String,
+            maxDelayMillis: Long? = null
+        ): MemoryCleanupResult.Failure? {
+            val elapsedMillis = uptimeMillisProvider() - phaseStartedAtMillis
+            val retryWaitMillis = AutomationRetryWaitPolicy.nextDelayMillis(elapsedMillis)
+                ?: return MemoryCleanupResult.Failure(failureMessage)
+            val effectiveWaitMillis = if (maxDelayMillis != null) {
+                minOf(retryWaitMillis, maxDelayMillis.coerceAtLeast(1L))
+            } else {
+                retryWaitMillis
+            }
+            waitForNextCheck(effectiveWaitMillis)
+            return null
+        }
+
+        while (true) {
+            val now = uptimeMillisProvider()
+            val settingsFocused = isSettingsFocused()
+            val inCooldown = lastCloseActionAtMillis > 0L &&
+                (now - lastCloseActionAtMillis) < ForceStopCloseSettingsPolicy.CLOSE_ACTION_COOLDOWN_MS
+            val shouldFetchAllRoots = !settingsFocused ||
+                (!inCooldown && windowCloseCount < ForceStopCloseSettingsPolicy.MAX_WINDOW_CLOSE_ATTEMPTS)
+            val currentRoots = if (shouldFetchAllRoots) {
+                allRootsProvider().ifEmpty { listOfNotNull(rootProvider()) }
+            } else {
+                emptyList()
+            }
+            val settingsVisible = settingsFocused || currentRoots.any { isSettingsPackage(it.packageName) }
+            // 삼성 DeX / 프리폼 창 환경에서는 뒤로가기로 창이 닫히지 않으므로 쿨다운 경과 후 상단 X(닫기) 버튼을 우선 탐색합니다.
+            val closeNode = if (
+                settingsVisible &&
+                !inCooldown &&
+                windowCloseCount < ForceStopCloseSettingsPolicy.MAX_WINDOW_CLOSE_ATTEMPTS
+            ) {
+                findSettingsWindowCloseNode(currentRoots)
+            } else {
+                null
+            }
+            val action = ForceStopCloseSettingsPolicy.decide(
+                isSettingsVisible = settingsVisible,
+                isSettingsFocused = settingsFocused,
+                hasWindowCloseNode = closeNode != null,
+                windowCloseCount = windowCloseCount,
+                backCount = backCount,
+                lastCloseActionAtMillis = lastCloseActionAtMillis,
+                unfocusedCloseStartedAtMillis = unfocusedCloseStartedAtMillis,
+                nowMillis = now
+            )
+            when (action) {
+                ForceStopCloseSettingsAction.Completed,
+                ForceStopCloseSettingsAction.GiveUpAsSuccess -> {
+                    settleDelay(ForceStopCloseSettingsPolicy.POST_SETTINGS_CLOSE_SETTLE_MS)
+                    return MemoryCleanupResult.Success
+                }
+
+                ForceStopCloseSettingsAction.WaitCooldown -> {
+                    val remainingMs = ForceStopCloseSettingsPolicy.remainingCooldownMillis(
                         lastCloseActionAtMillis = lastCloseActionAtMillis,
-                        unfocusedCloseStartedAtMillis = unfocusedCloseStartedAtMillis,
                         nowMillis = now
                     )
-                    when (action) {
-                        ForceStopCloseSettingsAction.Completed,
-                        ForceStopCloseSettingsAction.GiveUpAsSuccess -> {
-                            settleDelay(ForceStopCloseSettingsPolicy.POST_SETTINGS_CLOSE_SETTLE_MS)
-                            return MemoryCleanupResult.Success
-                        }
+                    waitOrFail("설정 화면을 닫지 못했습니다.", maxDelayMillis = remainingMs)?.let { return it }
+                }
 
-                        ForceStopCloseSettingsAction.WaitCooldown -> {
-                            val remainingMs = ForceStopCloseSettingsPolicy.remainingCooldownMillis(
-                                lastCloseActionAtMillis = lastCloseActionAtMillis,
-                                nowMillis = now
-                            )
-                            waitOrFail("설정 화면을 닫지 못했습니다.", maxDelayMillis = remainingMs)?.let { return it }
-                        }
-
-                        ForceStopCloseSettingsAction.ClickWindowClose -> {
-                            if (closeNode != null && AccessibilityNodeTraversal.clickNodeOrParent(closeNode, maxDepth = MAX_ANCESTOR_SEARCH_DEPTH)) {
-                                windowCloseCount += 1
-                                lastCloseActionAtMillis = now
-                                unfocusedCloseStartedAtMillis = 0L
-                            }
-                            waitOrFail(
-                                "설정 화면을 닫지 못했습니다.",
-                                maxDelayMillis = ForceStopCloseSettingsPolicy.CLOSE_ACTION_COOLDOWN_MS
-                            )?.let { return it }
-                        }
-
-                        ForceStopCloseSettingsAction.PerformBack -> {
-                            if (performBack()) {
-                                backCount += 1
-                                lastCloseActionAtMillis = now
-                                unfocusedCloseStartedAtMillis = 0L
-                                waitOrFail(
-                                    "설정 화면을 닫지 못했습니다.",
-                                    maxDelayMillis = ForceStopCloseSettingsPolicy.CLOSE_ACTION_COOLDOWN_MS
-                                )?.let { return it }
-                            } else {
-                                waitOrFail("설정 화면 뒤로 가기에 실패했습니다.")?.let { return it }
-                            }
-                        }
-
-                        ForceStopCloseSettingsAction.WaitUnfocused -> {
-                            if (unfocusedCloseStartedAtMillis == 0L) {
-                                unfocusedCloseStartedAtMillis = now
-                            }
-                            waitOrFail("설정 화면을 닫지 못했습니다.")?.let { return it }
-                        }
+                ForceStopCloseSettingsAction.ClickWindowClose -> {
+                    if (closeNode != null && AccessibilityNodeTraversal.clickNodeOrParent(closeNode, maxDepth = MAX_ANCESTOR_SEARCH_DEPTH)) {
+                        windowCloseCount += 1
+                        lastCloseActionAtMillis = uptimeMillisProvider()
+                        unfocusedCloseStartedAtMillis = 0L
                     }
+                    waitOrFail(
+                        "설정 화면을 닫지 못했습니다.",
+                        maxDelayMillis = ForceStopCloseSettingsPolicy.CLOSE_ACTION_COOLDOWN_MS
+                    )?.let { return it }
+                }
+
+                ForceStopCloseSettingsAction.PerformBack -> {
+                    // 창 목록 IPC 조회 중 설정 창이 이미 닫히고 호스트 앱(GemGemGen)으로 포커스가 돌아온 경우 뒤로가기 오입력을 차단합니다.
+                    if (!isSettingsFocused()) {
+                        if (unfocusedCloseStartedAtMillis == 0L) {
+                            unfocusedCloseStartedAtMillis = uptimeMillisProvider()
+                        }
+                        waitOrFail(
+                            "설정 화면을 닫지 못했습니다.",
+                            maxDelayMillis = ForceStopCloseSettingsPolicy.FORCE_STOP_SETTLE_POLL_MS
+                        )?.let { return it }
+                    } else if (performBack()) {
+                        backCount += 1
+                        lastCloseActionAtMillis = uptimeMillisProvider()
+                        unfocusedCloseStartedAtMillis = 0L
+                        waitOrFail(
+                            "설정 화면을 닫지 못했습니다.",
+                            maxDelayMillis = ForceStopCloseSettingsPolicy.CLOSE_ACTION_COOLDOWN_MS
+                        )?.let { return it }
+                    } else {
+                        waitOrFail("설정 화면 뒤로 가기에 실패했습니다.")?.let { return it }
+                    }
+                }
+
+                ForceStopCloseSettingsAction.WaitUnfocused -> {
+                    if (unfocusedCloseStartedAtMillis == 0L) {
+                        unfocusedCloseStartedAtMillis = uptimeMillisProvider()
+                    }
+                    waitOrFail("설정 화면을 닫지 못했습니다.")?.let { return it }
                 }
             }
         }
@@ -464,8 +499,9 @@ internal class GoogleAppForceStopAutomation(
         return roots.filter { isSettingsPackage(it.packageName) }
     }
 
-    private fun findSettingsWindowCloseNode(): AccessibilityNodeInfo? {
-        val allRoots = allRootsProvider().ifEmpty { listOfNotNull(rootProvider()) }
+    private fun findSettingsWindowCloseNode(
+        allRoots: List<AccessibilityNodeInfo>
+    ): AccessibilityNodeInfo? {
         val (settingsRoots, nonSettingsRoots) = allRoots.partition { isSettingsPackage(it.packageName) }
         if (settingsRoots.isEmpty()) return null
 

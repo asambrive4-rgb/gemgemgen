@@ -1,4 +1,4 @@
-// 역할: 공통 모듈의 원격 프로토콜(신규 필드·구버전 호환), 수신 기기 이름 일반화 메시지, 이름 축약, 반복 횟수 파서를 검증합니다.
+// 역할: 공통 모듈의 원격 프로토콜(신규 필드·ActionAck·구버전 호환), 수신 기기 이름 일반화 메시지, 이름 축약, 반복 횟수 파서를 검증합니다.
 package com.example.gemgemgen
 
 import com.example.gemgemgen.automation.domain.AutomationRunState
@@ -58,6 +58,14 @@ class SharedRemoteProtocolTest {
         assertEquals(AutomationRunState.Failure("잠김"), decoded.state)
         assertEquals("", decoded.reason)
         assertNull(decoded.targetApp)
+    }
+
+    @Test
+    fun actionAck_roundTripsSuccessAndFailure() {
+        val success = RemoteProtocolMessage.ActionAck(ok = true)
+        val failure = RemoteProtocolMessage.ActionAck(ok = false, message = "요청 없음")
+        assertEquals(success, roundTrip(success))
+        assertEquals(failure, roundTrip(failure))
     }
 
     @Test

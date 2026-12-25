@@ -31,8 +31,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerticalAlignBottom
 import androidx.compose.material.icons.filled.VerticalAlignTop
@@ -78,7 +78,7 @@ internal fun PromptActionRow(
     promptTemplateState: TextFieldState,
     isParagraphSelectionMode: Boolean = false,
     onToggleParagraphSelectionMode: () -> Unit = {},
-    canCloseSelfApp: Boolean,
+    canArrangeDexWindow: Boolean,
     canCleanMemory: Boolean,
     isMemoryCleanupScheduled: Boolean = false,
     isMaintenanceBusy: Boolean = false,
@@ -89,7 +89,7 @@ internal fun PromptActionRow(
     activeHistoryDotIndex: Int,
     canCopyPrompt: Boolean,
     onCleanDeviceMemory: () -> Unit,
-    onTerminateSelfApp: () -> Unit,
+    onArrangeDexWindow: () -> Unit,
     onNavigateHistoryBack: () -> Unit,
     onNavigateHistoryForward: () -> Unit,
     onInsertTopInstruction: () -> Unit,
@@ -112,15 +112,15 @@ internal fun PromptActionRow(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        // 1행: 시스템 & 디바이스 관리 바 (앱 종료, 메모리 정리 ── AI 도구, 문단 편집)
+        // 1행: 시스템 & 디바이스 관리 바 (창 정렬, 메모리 정리 ── AI 도구, 문단 편집)
         PromptSystemDeviceBar(
             promptTemplateState = promptTemplateState,
-            canCloseSelfApp = canCloseSelfApp,
+            canArrangeDexWindow = canArrangeDexWindow,
             canCleanMemory = canCleanMemory,
             isMemoryCleanupScheduled = isMemoryCleanupScheduled,
             isMaintenanceBusy = isMaintenanceBusy,
             isParagraphSelectionMode = isParagraphSelectionMode,
-            onTerminateSelfApp = onTerminateSelfApp,
+            onArrangeDexWindow = onArrangeDexWindow,
             onCleanDeviceMemory = onCleanDeviceMemory,
             onToggleParagraphSelectionMode = onToggleParagraphSelectionMode,
             showAiToolsButton = showAiToolsButton,
@@ -165,12 +165,12 @@ internal fun PromptActionRow(
 @Composable
 internal fun PromptSystemDeviceBar(
     promptTemplateState: TextFieldState,
-    canCloseSelfApp: Boolean,
+    canArrangeDexWindow: Boolean,
     canCleanMemory: Boolean,
     isMemoryCleanupScheduled: Boolean,
     isMaintenanceBusy: Boolean,
     isParagraphSelectionMode: Boolean,
-    onTerminateSelfApp: () -> Unit,
+    onArrangeDexWindow: () -> Unit,
     onCleanDeviceMemory: () -> Unit,
     onToggleParagraphSelectionMode: () -> Unit,
     showAiToolsButton: Boolean = true,
@@ -192,22 +192,22 @@ internal fun PromptSystemDeviceBar(
     ) {
         ActionIsland(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             PebbleButton(
-                onClick = onTerminateSelfApp,
-                enabled = canCloseSelfApp && !isMaintenanceBusy,
+                onClick = onArrangeDexWindow,
+                enabled = canArrangeDexWindow && !isMaintenanceBusy,
                 contentPadding = PaddingValues(horizontal = 9.dp, vertical = 2.dp),
-                modifier = Modifier.semantics { contentDescription = "GemGemGen 앱 종료" }
+                modifier = Modifier.semantics { contentDescription = "DeX 창 위치·크기 정렬" }
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.PowerSettingsNew,
+                        imageVector = Icons.Filled.AspectRatio,
                         contentDescription = null,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = "앱 종료",
+                        text = "창 정렬",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold
                     )

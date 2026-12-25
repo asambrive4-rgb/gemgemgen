@@ -1,4 +1,4 @@
-// 역할: 원격 자동화 동작 모드(일반·송신·수신) 전환, 일반 모드 양방향 피어 계정 전환 탐색·명령 전달, 상시 관찰 기반 연결 매니저(RemoteSenderConnectionManager) 조율을 담당합니다.
+// 역할: 원격 자동화 동작 모드(일반·송신·수신) 전환, 일반 모드 양방향 피어 계정 전환 탐색·명령 전달, Wi-Fi 바인딩·ActionAck 기반 연결 매니저(RemoteSenderConnectionManager) 조율을 담당합니다.
 package com.example.gemgemgen.remote.android
 
 import android.content.Context
@@ -155,7 +155,7 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
                 if (target == null || !currentStatus.isPaired) {
                     return@withContext RemoteActionResult.Failure("연결된 기기가 없습니다.")
                 }
-                val result = RemoteSocketTransport.decodeOnce<RemoteProtocolMessage.DisconnectResult>(
+                val result = connectionManager.decodeOnceWithRecovery<RemoteProtocolMessage.DisconnectResult>(
                     target = target,
                     request = RemoteProtocolMessage.DisconnectRequest(senderId = store.installationId())
                 )
@@ -363,7 +363,7 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
                     senderId = store.installationId(),
                     requestId = cancelRequestId
                 ),
-                readResponse = false
+                readResponse = true
             )
         }
     }
@@ -384,7 +384,7 @@ class AndroidRemoteAutomationGateway(context: Context) : RemoteAutomationGateway
                     requestId = targetRequestId,
                     repeatCount = repeatCount
                 ),
-                readResponse = false
+                readResponse = true
             )
         }
     }

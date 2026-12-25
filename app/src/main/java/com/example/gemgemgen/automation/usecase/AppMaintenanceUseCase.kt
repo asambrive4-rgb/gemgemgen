@@ -1,4 +1,4 @@
-// 역할: 앱 유지보수(종료), 모드별 로컬·원격 메모리 정리 및 제미나이 구글 계정 자동 전환(일반 모드 피어 원격 전환 포함) 오케스트레이션을 수행하는 유스케이스입니다.
+// 역할: DeX 창 정렬, 모드별 로컬·원격 메모리 정리 및 제미나이 구글 계정 자동 전환(일반 모드 피어 원격 전환 포함) 오케스트레이션을 수행하는 유스케이스입니다.
 package com.example.gemgemgen.automation.usecase
 
 import com.example.gemgemgen.automation.domain.AutomationMode
@@ -6,16 +6,16 @@ import com.example.gemgemgen.automation.domain.RemoteActionResult
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
-sealed interface CloseGeminiAppResult {
-    data class Success(val closedCount: Int) : CloseGeminiAppResult
-    data object AccessibilityUnavailable : CloseGeminiAppResult
-    data object RecentsUnavailable : CloseGeminiAppResult
-    data object NotFound : CloseGeminiAppResult
-    data class Failure(val message: String) : CloseGeminiAppResult
+sealed interface DexWindowArrangeResult {
+    data class Success(val alreadyAligned: Boolean = false) : DexWindowArrangeResult
+    data object AccessibilityUnavailable : DexWindowArrangeResult
+    data object WindowNotFound : DexWindowArrangeResult
+    data object NotFreeform : DexWindowArrangeResult
+    data class Failure(val message: String) : DexWindowArrangeResult
 }
 
-fun interface GeminiAppCloser {
-    suspend fun closeGeminiApp(): CloseGeminiAppResult
+fun interface DexWindowArranger {
+    suspend fun arrangeWindow(): DexWindowArrangeResult
 }
 
 sealed interface MemoryCleanupResult {
@@ -58,21 +58,21 @@ sealed interface MaintenanceResult {
 }
 
 class AppMaintenanceUseCase(
-    private val selfAppCloser: GeminiAppCloser = GeminiAppCloser { CloseGeminiAppResult.AccessibilityUnavailable },
+    private val dexWindowArranger: DexWindowArranger = DexWindowArranger { DexWindowArrangeResult.AccessibilityUnavailable },
     private val memoryCleanupGateway: MemoryCleanupGateway = MemoryCleanupGateway { MemoryCleanupResult.AccessibilityUnavailable },
     private val geminiAccountSwitchGateway: GeminiAccountSwitchGateway = GeminiAccountSwitchGateway { _, _, _ ->
         SwitchGeminiAccountResult.AccessibilityUnavailable
     },
     private val remoteSenderGateway: RemoteAutomationSenderGateway? = null
 ) {
-    suspend fun terminateSelf(): MaintenanceResult = when (val result = selfAppCloser.closeGeminiApp()) {
-        is CloseGeminiAppResult.Success -> MaintenanceResult.Success(
-            if (result.closedCount <= 1) "앱을 종료했습니다." else "앱 ${result.closedCount}개를 종료했습니다."
+    suspend fun arrangeDexWindow(): MaintenanceResult = when (val result = dexWindowArranger.arrangeWindow()) {
+        is DexWindowArrangeResult.Success -> MaintenanceResult.Success(
+            if (result.alreadyAligned) "이미 지정된 위치에 정렬되어 있습니다." else "DeX 창을 지정된 위치로 정렬했습니다."
         )
-        CloseGeminiAppResult.AccessibilityUnavailable -> MaintenanceResult.Unavailable
-        CloseGeminiAppResult.RecentsUnavailable -> MaintenanceResult.Failure("최근 앱 화면을 열지 못했습니다.")
-        CloseGeminiAppResult.NotFound -> MaintenanceResult.Failure("최근 앱에서 GemGemGen을 찾지 못했습니다.")
-        is CloseGeminiAppResult.Failure -> MaintenanceResult.Failure("앱 종료 실패: ${result.message}")
+        DexWindowArrangeResult.AccessibilityUnavailable -> MaintenanceResult.Unavailable
+        DexWindowArrangeResult.WindowNotFound -> MaintenanceResult.Failure("현재 앱 창 영역을 찾지 못했습니다.")
+        DexWindowArrangeResult.NotFreeform -> MaintenanceResult.Failure("DeX 자유형 창 모드에서만 사용할 수 있습니다.")
+        is DexWindowArrangeResult.Failure -> MaintenanceResult.Failure("창 정렬 실패: ${result.message}")
     }
 
     suspend fun cleanMemory(

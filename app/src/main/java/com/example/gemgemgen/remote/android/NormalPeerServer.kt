@@ -1,4 +1,4 @@
-// 역할: 일반 모드 피어 기기의 TCP 서버 소켓을 열어 핑 응답과 실행 중 보호 정책 기반 원격 Gemini 계정 전환 명령 수신을 처리합니다.
+// 역할: 일반 모드 피어 기기의 TCP 서버 소켓을 열어 로컬 주소(IPv4/IPv6) 검증, 엄격한 UTF-8 핑 응답 및 실행 중 보호 정책 기반 원격 Gemini 계정 전환 명령 수신을 처리합니다.
 package com.example.gemgemgen.remote.android
 
 import com.example.gemgemgen.automation.usecase.SwitchGeminiAccountResult
@@ -9,7 +9,6 @@ import com.example.gemgemgen.remote.domain.NormalPeerSwitchPolicy
 import com.example.gemgemgen.remote.protocol.RemoteAutomationProtocol
 import com.example.gemgemgen.remote.protocol.RemoteProtocolMessage
 import java.io.IOException
-import java.io.PrintWriter
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -97,13 +96,12 @@ internal class NormalPeerServer(
         runCatching {
             socket.use {
                 socket.soTimeout = RemoteAutomationProtocol.SOCKET_TIMEOUT_MS
-                if (!isLocalAddress(socket)) return
+                if (!RemoteSocketTransport.isLocalAddress(socket)) return
                 val reader = RemoteSocketTransport.newReader(socket)
-                val writer = RemoteSocketTransport.newWriter(socket)
                 val line = reader.readLine() ?: return
                 when (val message = RemoteAutomationProtocol.decode(line)) {
-                    is RemoteProtocolMessage.PingRequest -> handlePing(writer)
-                    is RemoteProtocolMessage.SwitchAccountRequest -> handleSwitchAccount(message, writer)
+                    is RemoteProtocolMessage.PingRequest -> handlePing(socket)
+                    is RemoteProtocolMessage.SwitchAccountRequest -> handleSwitchAccount(message, socket)
                     else -> Unit
                 }
             }
@@ -112,44 +110,47 @@ internal class NormalPeerServer(
         }
     }
 
-    private fun handlePing(writer: PrintWriter) {
-        writer.println(
-            RemoteAutomationProtocol.encode(
+    private fun handlePing(socket: Socket) {
+        runCatching {
+            RemoteSocketTransport.writeLineStrict(
+                socket,
                 RemoteProtocolMessage.PingResult(
                     receiverId = receiverIdProvider(),
                     deviceName = registeredServiceNameProvider(),
                     ready = isNormalModeActive()
                 )
             )
-        )
+        }
     }
 
     private suspend fun handleSwitchAccount(
         message: RemoteProtocolMessage.SwitchAccountRequest,
-        writer: PrintWriter
+        socket: Socket
     ) {
         if (!switchMutex.tryLock()) {
-            writer.println(
-                RemoteAutomationProtocol.encode(
+            runCatching {
+                RemoteSocketTransport.writeLineStrict(
+                    socket,
                     RemoteProtocolMessage.SwitchAccountResult(
                         success = false,
                         message = "상대 기기에서 계정 전환이 이미 진행 중입니다."
                     )
                 )
-            )
+            }
             return
         }
         try {
             val decision = NormalPeerSwitchPolicy.decide(conditionsProvider())
             if (decision is NormalPeerSwitchDecision.Rejected) {
-                writer.println(
-                    RemoteAutomationProtocol.encode(
+                runCatching {
+                    RemoteSocketTransport.writeLineStrict(
+                        socket,
                         RemoteProtocolMessage.SwitchAccountResult(
                             success = false,
                             message = decision.message
                         )
                     )
-                )
+                }
                 return
             }
 
@@ -174,7 +175,7 @@ internal class NormalPeerServer(
                     message = result.message
                 )
             }
-            writer.println(RemoteAutomationProtocol.encode(response))
+            runCatching { RemoteSocketTransport.writeLineStrict(socket, response) }
         } finally {
             switchMutex.unlock()
         }
@@ -192,11 +193,6 @@ internal class NormalPeerServer(
             }
         }
         return ServerSocket(0).apply { reuseAddress = true }
-    }
-
-    private fun isLocalAddress(socket: Socket): Boolean {
-        val address = socket.inetAddress
-        return address.isSiteLocalAddress || address.isLinkLocalAddress || address.isLoopbackAddress
     }
 
     companion object {

@@ -1,4 +1,4 @@
-﻿// 역할: 자동화 실행(프롬프트 실험 모드 조건 검증 포함), 변주, 앱 제어, 메모리 정리, Gemini 계정 전환·전환 후 자동화 시작, 일반 모드 피어 계정 전환 및 송신 기기 대기·수신 기기 예약 생성 등 전반적인 실행 인가 정책을 총괄하는 도메인 정책입니다.
+﻿// 역할: 자동화 실행(프롬프트 실험 모드 조건 검증 포함), 변주, DeX 창 정렬, 메모리 정리, Gemini 계정 전환·전환 후 자동화 시작, 일반 모드 피어 계정 전환 및 송신 기기 대기·수신 기기 예약 생성 등 전반적인 실행 인가 정책을 총괄하는 도메인 정책입니다.
 package com.example.gemgemgen.automation.domain
 
 import com.example.gemgemgen.environment.domain.EnvironmentStatus
@@ -6,8 +6,9 @@ import com.example.gemgemgen.automation.domain.AutomationMode
 import com.example.gemgemgen.remote.domain.RemoteAutomationStatus
 import com.example.gemgemgen.usage.domain.GeminiQuotaExhaustionReason
 
-enum class SelfAppControlBlockReason {
-    AutomationRunning,
+enum class DexWindowArrangeBlockReason {
+    AccessibilityUnavailable,
+    LocalAutomationRunning,
     AlreadyInProgress
 }
 
@@ -181,23 +182,30 @@ object AutomationExecutionPolicy {
     }
 
     /**
-     * 자기 앱(GemGemGen) 종료 허용 여부를 판정합니다.
-     * 안드로이드 공식 Activity/Task 종료 API를 사용하므로 접근성 서비스 활성화가 필요하지 않습니다.
+     * DeX 창 위치·크기 정렬 허용 여부를 판정합니다.
+     * 송신(SENDER) 모드에서는 원격 기기가 자동화를 실행 중이어도 태블릿 창 정렬을 허용합니다.
      */
-    fun canCloseSelfApp(
+    fun canArrangeDexWindow(
+        mode: AutomationMode,
+        environmentStatus: EnvironmentStatus,
         isAutomationRunning: Boolean,
-        isClosingInProgress: Boolean
-    ): Boolean = selfAppBlockReason(
+        isMaintenanceBusy: Boolean
+    ): Boolean = dexWindowArrangeBlockReason(
+        mode = mode,
+        environmentStatus = environmentStatus,
         isAutomationRunning = isAutomationRunning,
-        isClosingInProgress = isClosingInProgress
+        isMaintenanceBusy = isMaintenanceBusy
     ) == null
 
-    fun selfAppBlockReason(
+    fun dexWindowArrangeBlockReason(
+        mode: AutomationMode,
+        environmentStatus: EnvironmentStatus,
         isAutomationRunning: Boolean,
-        isClosingInProgress: Boolean
-    ): SelfAppControlBlockReason? = when {
-        isAutomationRunning -> SelfAppControlBlockReason.AutomationRunning
-        isClosingInProgress -> SelfAppControlBlockReason.AlreadyInProgress
+        isMaintenanceBusy: Boolean
+    ): DexWindowArrangeBlockReason? = when {
+        isMaintenanceBusy -> DexWindowArrangeBlockReason.AlreadyInProgress
+        mode != AutomationMode.SENDER && isAutomationRunning -> DexWindowArrangeBlockReason.LocalAutomationRunning
+        !environmentStatus.isAccessibilityServiceEnabled -> DexWindowArrangeBlockReason.AccessibilityUnavailable
         else -> null
     }
 

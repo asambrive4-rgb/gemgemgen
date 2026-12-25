@@ -1,4 +1,4 @@
-// 역할: 송신·수신 모드에서 공통으로 사용하는 Wi-Fi 네트워크 집합 추적, 연결 상태 확인, IPv4 주소 추출 및 네트워크 변동 감지를 단일 컴포넌트로 제공합니다.
+// 역할: 송신·수신 모드에서 공통으로 사용하는 Wi-Fi 네트워크 집합 추적, 현재 Wi-Fi Network 객체 제공, 연결 상태 확인, IPv4 주소 추출 및 네트워크 변동 감지를 단일 컴포넌트로 제공합니다.
 package com.example.gemgemgen.remote.android
 
 import android.content.Context
@@ -30,6 +30,24 @@ internal class RemoteWifiMonitor(
         return runCatching {
             manager.allNetworks.any { isWifiNetwork(manager, it) }
         }.getOrDefault(false)
+    }
+
+    fun currentWifiNetwork(): Network? {
+        val manager = connectivity ?: return null
+        val snapshot = synchronized(wifiNetworksLock) { trackedWifiNetworks.toList() }
+        for (network in snapshot) {
+            if (isWifiNetwork(manager, network)) {
+                return network
+            } else {
+                synchronized(wifiNetworksLock) { trackedWifiNetworks.remove(network) }
+            }
+        }
+        val active = manager.activeNetwork
+        if (active != null && isWifiNetwork(manager, active)) return active
+        @Suppress("DEPRECATION")
+        return runCatching {
+            manager.allNetworks.firstOrNull { isWifiNetwork(manager, it) }
+        }.getOrNull()
     }
 
     fun currentWifiIpv4(): String? {

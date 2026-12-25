@@ -35,6 +35,9 @@ import com.example.gemgemgen.usage.ui.RecommendedSwitchConfirmDialog
 /** 스크롤 본문·키보드 하단 고정 패널이 같은 가로 폭을 쓰도록 공통 패딩 */
 private val AutomationScreenContentPadding = 12.dp
 
+/** 공통 상단 탭 헤더 아래 첫 카드까지의 세로 간격 (3개 탭 공통 규격) */
+private val AutomationScreenTopPadding = 8.dp
+
 /** 단계별 카드(프롬프트 입력 / 빠른 도구 / 사용량 요약) 사이 간격 */
 private val AutomationScreenSectionSpacing = 10.dp
 
@@ -78,7 +81,12 @@ internal fun AutomationScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
-                            .padding(AutomationScreenContentPadding),
+                            .padding(
+                                start = AutomationScreenContentPadding,
+                                end = AutomationScreenContentPadding,
+                                top = AutomationScreenTopPadding,
+                                bottom = AutomationScreenContentPadding
+                            ),
                         verticalArrangement = Arrangement.spacedBy(AutomationScreenSectionSpacing)
                     ) {
                         PromptEditorSection(
@@ -314,6 +322,14 @@ internal fun AutomationScreen(
                 uiState.confirmingRecommendedSwitchEntry?.let { entry ->
                     val exclusiveGroup = uiState.multiGeminiUsageState.exclusiveAccountGroup
                     val isFallbackOtherGroup = exclusiveGroup != null && entry.profile.group != exclusiveGroup
+                    val reserveUnavailableReason = if (uiState.automationMode == AutomationMode.SENDER) {
+                        uiState.reserveAccountBlockReason(
+                            entry = entry,
+                            nowMillis = System.currentTimeMillis()
+                        )
+                    } else {
+                        null
+                    }
                     RecommendedSwitchConfirmDialog(
                         entry = entry,
                         automationMode = uiState.automationMode,
@@ -321,7 +337,13 @@ internal fun AutomationScreen(
                         canSwitch = uiState.canSwitchGeminiAccount,
                         isSwitching = uiState.switchingRecommendedAccountId == entry.profile.id,
                         unavailableReason = uiState.switchGeminiAccountUnavailableReason,
+                        reserveUnavailableReason = reserveUnavailableReason,
                         onConfirm = { actions.confirmRecommendedGeminiAccountSwitch(entry.profile.id) },
+                        onReserve = if (uiState.automationMode == AutomationMode.SENDER) {
+                            { actions.reserveGeminiAccount(entry.profile.id) }
+                        } else {
+                            null
+                        },
                         onDismiss = actions::closeRecommendedSwitchConfirmDialog
                     )
                 }

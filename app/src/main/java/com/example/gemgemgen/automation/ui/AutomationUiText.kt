@@ -3,12 +3,12 @@ package com.example.gemgemgen.automation.ui
 
 import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.domain.PromptParagraphMessageKey
-import com.example.gemgemgen.automation.domain.SelfAppControlBlockReason
+import com.example.gemgemgen.automation.domain.DexWindowArrangeBlockReason
 import com.example.gemgemgen.automation.domain.AutomationMode
 
 object AutomationUiText {
-    const val SELF_APP_TERMINATE_STARTING_TEXT: String = "앱 종료 중..."
-    const val SELF_APP_TERMINATE_CANCELED_TEXT: String = "앱 종료를 취소했습니다."
+    const val DEX_WINDOW_ARRANGE_STARTING_TEXT: String = "DeX 창 정렬 중..."
+    const val DEX_WINDOW_ARRANGE_CANCELED_TEXT: String = "DeX 창 정렬을 취소했습니다."
     const val MEMORY_CLEANUP_SCHEDULED_TEXT: String = "자동화 종료 후 메모리 정리가 예약되었습니다."
     const val MEMORY_CLEANUP_SCHEDULE_CANCELED_TEXT: String = "메모리 정리 예약이 취소되었습니다."
     const val START_SCHEDULE_EMPTY_PROMPT_TEXT: String = "프롬프트가 비어 있어 시작 예약을 취소했습니다."
@@ -59,17 +59,19 @@ object AutomationUiText {
         }
     }
 
-    fun selfAppTerminateUnavailableMessage(state: AutomationUiState): String {
-        return selfAppTerminateUnavailableMessage(state.selfCloseBlockReason)
+    fun dexWindowArrangeUnavailableMessage(state: AutomationUiState): String {
+        return dexWindowArrangeUnavailableMessage(state.dexWindowArrangeBlockReason)
     }
 
-    fun selfAppTerminateUnavailableMessage(reason: SelfAppControlBlockReason?): String {
+    fun dexWindowArrangeUnavailableMessage(reason: DexWindowArrangeBlockReason?): String {
         return when (reason) {
-            SelfAppControlBlockReason.AutomationRunning ->
-                "자동화 중에는 앱을 종료할 수 없습니다."
-            SelfAppControlBlockReason.AlreadyInProgress ->
-                "앱 종료가 이미 진행 중입니다."
-            null -> "앱 종료를 지금 실행할 수 없습니다."
+            DexWindowArrangeBlockReason.AccessibilityUnavailable ->
+                "접근성 서비스를 먼저 켜주세요."
+            DexWindowArrangeBlockReason.LocalAutomationRunning ->
+                "자동화 중에는 창을 정렬할 수 없습니다."
+            DexWindowArrangeBlockReason.AlreadyInProgress ->
+                "유지보수 작업이 이미 진행 중입니다."
+            null -> "DeX 창 정렬을 지금 실행할 수 없습니다."
         }
     }
 

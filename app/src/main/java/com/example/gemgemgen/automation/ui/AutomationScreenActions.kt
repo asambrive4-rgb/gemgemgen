@@ -89,7 +89,7 @@ interface AutomationScreenActions {
     fun reorderPromptSnippetCategories(fromIndex: Int, toIndex: Int) {}
 
     // 유지보수 및 앱 제어
-    fun terminateSelfApp() {}
+    fun arrangeDexWindow() {}
     fun cleanDeviceMemory() {}
 
     // 다중 계정(5개+) 제미나이 사용량 모니터링 및 모달 액션

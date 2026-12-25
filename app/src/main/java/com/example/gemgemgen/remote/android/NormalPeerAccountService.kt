@@ -154,7 +154,7 @@ class NormalPeerAccountService : Service() {
         }
         val port = server.activePort()
         if (port != null && port > 0) {
-            advertiser.register(port, resetFailureCount = true)
+            advertiser.registerIfNeeded(port, resetFailureCount = true)
         } else {
             server.start()
         }

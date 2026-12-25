@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -161,8 +162,8 @@ internal fun PromptEditorSection(
                     state = promptTemplateState,
                     onValueChange = actions.promptEditor::onPromptTemplateFromEditor,
                     modifier = Modifier.fillMaxWidth(),
-                    minLines = 18,
-                    maxLines = 18,
+                    minLines = 17,
+                    maxLines = 17,
                     paragraphSelectionEnabled = uiState.editor.isParagraphSelectionMode,
                     highlightRange = uiState.editor.selectedParagraphRange?.toHighlightRange(),
                     selectedParagraphColor = AppTheme.colors.primary.copy(alpha = 0.22f),
@@ -201,7 +202,7 @@ internal fun PromptEditorSection(
                         promptTemplateState = promptTemplateState,
                         isParagraphSelectionMode = uiState.editor.isParagraphSelectionMode,
                         onToggleParagraphSelectionMode = actions.promptEditor::toggleParagraphSelectionMode,
-                        canCloseSelfApp = uiState.canCloseSelfApp,
+                        canArrangeDexWindow = uiState.canArrangeDexWindow,
                         canCleanMemory = uiState.canCleanMemory,
                         isMemoryCleanupScheduled = uiState.isMemoryCleanupScheduled,
                         isMaintenanceBusy = uiState.isMaintenanceBusy,
@@ -212,7 +213,7 @@ internal fun PromptEditorSection(
                         activeHistoryDotIndex = uiState.editor.activeHistoryDotIndex,
                         canCopyPrompt = uiState.hasPromptTemplate,
                         onCleanDeviceMemory = actions::cleanDeviceMemory,
-                        onTerminateSelfApp = actions::terminateSelfApp,
+                        onArrangeDexWindow = actions::arrangeDexWindow,
                         onNavigateHistoryBack = actions.promptEditor::navigatePromptHistoryBack,
                         onNavigateHistoryForward = actions.promptEditor::navigatePromptHistoryForward,
                         onInsertTopInstruction = actions::insertTopInstruction,
@@ -372,10 +373,11 @@ private fun TargetAppDropdownChip(
     Box(modifier = modifier) {
         Row(
             modifier = Modifier
+                .height(38.dp)
                 .clip(shape)
                 .background(AppTheme.colors.insetBed)
                 .clickable(enabled = enabled) { expanded = true }
-                .padding(start = 11.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                .padding(start = 11.dp, end = 6.dp)
                 .semantics {
                     contentDescription = "자동화 대상 앱 선택: 현재 ${selectedTargetApp.displayName}"
                 },

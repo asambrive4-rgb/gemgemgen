@@ -1,4 +1,4 @@
-// 역할: 메인 요약 바의 추천 전환 캡슐 탭 시 추천 계정의 소속 그룹·5시간/주간 사용률·초기화 시각·로그인/오류/캐시 상태와 전환 불가 사유를 확인하고, 확인 시에만 계정 전환을 실행하는 확인 팝업을 제공합니다.
+// 역할: 메인 요약 바의 추천 띠 탭 시 추천 계정의 소속 그룹·5시간/주간 사용률·초기화 시각·로그인/오류/캐시 상태와 전환·예약 불가 사유를 확인하고, 송신 모드에서는 [전환]·[예약]을, 일반 모드에서는 [취소]·[전환]을 실행하는 확인 팝업을 제공합니다.
 package com.example.gemgemgen.usage.ui
 
 import androidx.compose.foundation.Image
@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -67,7 +68,9 @@ fun RecommendedSwitchConfirmDialog(
     isSwitching: Boolean,
     unavailableReason: String?,
     onConfirm: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    reserveUnavailableReason: String? = null,
+    onReserve: (() -> Unit)? = null
 ) {
     var nowMillis by remember(entry.profile.id) {
         mutableLongStateOf(System.currentTimeMillis())
@@ -81,10 +84,16 @@ fun RecommendedSwitchConfirmDialog(
 
     val displayedSuccess = entry.displayedSuccess
     val statusNotice = resolveRecommendedStatusNotice(entry)
-    val modeDescription = if (automationMode == AutomationMode.SENDER) {
-        "송신·수신 기기의 Gemini 계정만 전환합니다. (자동화 미시작)"
-    } else {
-        "현재 기기의 Gemini 계정만 전환합니다. (자동화 미시작)"
+    val showReserveAction = automationMode == AutomationMode.SENDER && onReserve != null
+    val canReserve = showReserveAction && reserveUnavailableReason == null
+    val titleText = if (showReserveAction) "추천 계정 전환 · 예약" else "추천 계정으로 전환"
+    val modeDescription = when {
+        showReserveAction ->
+            "전환: 송신·수신 기기 계정만 전환 (자동화 미시작)\n예약: 수신 기기만 전환 후 현재 프롬프트 즉시 시작"
+        automationMode == AutomationMode.SENDER ->
+            "송신·수신 기기의 Gemini 계정만 전환합니다. (자동화 미시작)"
+        else ->
+            "현재 기기의 Gemini 계정만 전환합니다. (자동화 미시작)"
     }
 
     NeuModalDialogFrame(
@@ -108,7 +117,7 @@ fun RecommendedSwitchConfirmDialog(
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = "추천 계정으로 전환",
+                    text = titleText,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = AppTheme.colors.textPrimary
@@ -272,85 +281,176 @@ fun RecommendedSwitchConfirmDialog(
             }
         }
 
-        // 전환 불가 사유 안내
-        if (unavailableReason != null) {
+        // 전환·예약 불가 사유 안내
+        val unavailableBanner = when {
+            unavailableReason != null && (!showReserveAction || reserveUnavailableReason == null || reserveUnavailableReason == unavailableReason) ->
+                unavailableReason to AppTheme.colors.error
+            unavailableReason != null && showReserveAction && reserveUnavailableReason != null ->
+                "전환 불가 · $unavailableReason\n예약 불가 · $reserveUnavailableReason" to AppTheme.colors.error
+            showReserveAction && reserveUnavailableReason != null ->
+                "예약 불가 · $reserveUnavailableReason" to AppTheme.colors.warning
+            else -> null
+        }
+        if (unavailableBanner != null) {
+            val (bannerText, bannerColor) = unavailableBanner
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = AppTheme.colors.error.copy(alpha = 0.12f),
+                color = bannerColor.copy(alpha = 0.12f),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = unavailableReason,
+                    text = bannerText,
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = AppTheme.colors.error,
+                    color = bannerColor,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                 )
             }
         }
 
-        // 하단 버튼: 취소 / 전환
+        // 하단 버튼: 송신 모드 [전환]·[예약], 일반 모드 [취소]·[전환]
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            NeuButton(
-                onClick = onDismiss,
-                enabled = !isSwitching,
-                isPrimary = false,
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-            ) {
-                Text(
-                    text = "취소",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = AppTheme.colors.textPrimary
-                )
-            }
-
-            NeuButton(
-                onClick = onConfirm,
-                enabled = canSwitch && !isSwitching,
-                isPrimary = true,
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = "${entry.profile.displayAlias} 계정으로 전환 확인"
+            if (showReserveAction) {
+                NeuButton(
+                    onClick = onConfirm,
+                    enabled = canSwitch && !isSwitching,
+                    isPrimary = true,
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "${entry.profile.displayAlias} 계정으로 전환 확인"
+                        }
+                ) {
+                    if (isSwitching) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = AppTheme.colors.card
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "전환 중",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.SwapHoriz,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "전환",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
-            ) {
-                if (isSwitching) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = AppTheme.colors.card
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "전환 중",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                } else {
+                }
+
+                val isReserveActive = canReserve && !isSwitching
+                NeuButton(
+                    onClick = { onReserve?.invoke() },
+                    enabled = isReserveActive,
+                    isPrimary = false,
+                    containerColor = if (isReserveActive) {
+                        AppTheme.colors.accent.copy(alpha = 0.14f)
+                    } else {
+                        AppTheme.colors.insetBed
+                    },
+                    contentColor = if (isReserveActive) {
+                        AppTheme.colors.accent
+                    } else {
+                        AppTheme.colors.textSecondary
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "${entry.profile.displayAlias} 수신 기기 예약 생성"
+                        }
+                ) {
                     Icon(
-                        imageVector = Icons.Default.SwapHoriz,
+                        imageVector = Icons.Default.Schedule,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = "전환",
+                        text = "예약",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold
                     )
+                }
+            } else {
+                NeuButton(
+                    onClick = onDismiss,
+                    enabled = !isSwitching,
+                    isPrimary = false,
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                ) {
+                    Text(
+                        text = "취소",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = AppTheme.colors.textPrimary
+                    )
+                }
+
+                NeuButton(
+                    onClick = onConfirm,
+                    enabled = canSwitch && !isSwitching,
+                    isPrimary = true,
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "${entry.profile.displayAlias} 계정으로 전환 확인"
+                        }
+                ) {
+                    if (isSwitching) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = AppTheme.colors.card
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "전환 중",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.SwapHoriz,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "전환",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }

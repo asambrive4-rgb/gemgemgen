@@ -11,7 +11,7 @@ import com.example.gemgemgen.automation.domain.PromptExperimentPolicy
 import com.example.gemgemgen.automation.domain.PromptExperimentPreset
 import com.example.gemgemgen.automation.domain.PromptParagraphRange
 import com.example.gemgemgen.automation.domain.RepeatCountParser
-import com.example.gemgemgen.automation.domain.SelfAppControlBlockReason
+import com.example.gemgemgen.automation.domain.DexWindowArrangeBlockReason
 import com.example.gemgemgen.automation.domain.VariationPromptConfig
 import com.example.gemgemgen.automation.domain.WildcardTokenAutocomplete
 import com.example.gemgemgen.core.AppDefaults
@@ -191,14 +191,16 @@ data class AutomationUiState(
     val maintenanceMessage: String
         get() = maintenanceState.message
 
-    val selfCloseBlockReason: SelfAppControlBlockReason?
-        get() = AutomationExecutionPolicy.selfAppBlockReason(
+    val dexWindowArrangeBlockReason: DexWindowArrangeBlockReason?
+        get() = AutomationExecutionPolicy.dexWindowArrangeBlockReason(
+            mode = automationMode,
+            environmentStatus = environmentStatus,
             isAutomationRunning = isRunning || isVariationRunning,
-            isClosingInProgress = isMaintenanceBusy
+            isMaintenanceBusy = isMaintenanceBusy
         )
 
-    val canCloseSelfApp: Boolean
-        get() = selfCloseBlockReason == null
+    val canArrangeDexWindow: Boolean
+        get() = dexWindowArrangeBlockReason == null
 
     val canCleanMemory: Boolean
         get() = AutomationExecutionPolicy.canCleanMemory(

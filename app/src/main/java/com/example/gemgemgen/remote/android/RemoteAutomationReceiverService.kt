@@ -1,4 +1,4 @@
-// 역할: 포그라운드 서비스(START_STICKY)로 상주하며 배터리 최적화된 Wi-Fi·임시 멀티캐스트 락, 알림, 실행 환경 점검을 관리하고 RemoteWifiMonitor·RemoteServiceAdvertiser·RemoteReceiverServer를 조립해 원격 수신을 조율합니다.
+// 역할: 포그라운드 서비스(START_STICKY)로 상주하며 Wi-Fi·멀티캐스트 락, 실행 중 한정 PARTIAL_WAKE_LOCK, Wi-Fi 유실 디바운스, 알림, 실행 환경 점검을 관리하고 원격 수신을 조율합니다.
 package com.example.gemgemgen.remote.android
 
 import android.app.KeyguardManager
@@ -49,7 +49,8 @@ class RemoteAutomationReceiverService : Service() {
     private val networkLockGuard = Any()
     private var wifiLock: WifiManager.WifiLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
-    private var multicastReleaseJob: Job? = null
+    private var executionWakeLock: PowerManager.WakeLock? = null
+    private var wifiLostDebounceJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -99,10 +100,9 @@ class RemoteAutomationReceiverService : Service() {
             executionConditionsProvider = ::executionConditions,
             onServerListening = { port ->
                 if (!store.isUserDisconnected() && wifiMonitor.isWifiConnected()) {
-                    acquireWifiLock()
-                    acquireTemporaryMulticastLock()
+                    acquireNetworkLocks()
                 }
-                advertiser.register(port, resetFailureCount = true)
+                advertiser.registerIfNeeded(port, resetFailureCount = true)
                 publishEndpointAddress(port)
             },
             onSenderConnected = ::markConnectedFromSender,
@@ -119,15 +119,15 @@ class RemoteAutomationReceiverService : Service() {
                     returnToHostApp = false
                 )
             },
-            stateMessageFormatter = ::stateMessage
+            stateMessageFormatter = ::stateMessage,
+            onActiveSessionChanged = ::handleActiveSessionChanged
         )
 
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
         val isReady = !store.isUserDisconnected()
         if (isReady && wifiMonitor.isWifiConnected()) {
-            acquireWifiLock()
-            acquireTemporaryMulticastLock()
+            acquireNetworkLocks()
         }
         RemoteAutomationStateHub.update {
             it.copy(
@@ -144,10 +144,14 @@ class RemoteAutomationReceiverService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                wifiLostDebounceJob?.cancel()
+                wifiLostDebounceJob = null
                 store.saveMode(AutomationMode.NORMAL)
                 stopSelf()
             }
             ACTION_DISCONNECT -> {
+                wifiLostDebounceJob?.cancel()
+                wifiLostDebounceJob = null
                 store.saveUserDisconnected(true)
                 releaseNetworkLocks()
                 RemoteAutomationStateHub.update {
@@ -156,10 +160,11 @@ class RemoteAutomationReceiverService : Service() {
                 server.activePort()?.let { advertiser.register(it) }
             }
             ACTION_REREGISTER -> {
+                wifiLostDebounceJob?.cancel()
+                wifiLostDebounceJob = null
                 store.saveUserDisconnected(false)
                 if (wifiMonitor.isWifiConnected()) {
-                    acquireWifiLock()
-                    acquireTemporaryMulticastLock()
+                    acquireNetworkLocks()
                 }
                 RemoteAutomationStateHub.update {
                     it.copy(
@@ -204,7 +209,10 @@ class RemoteAutomationReceiverService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        wifiLostDebounceJob?.cancel()
+        wifiLostDebounceJob = null
         wifiMonitor.stop()
+        releaseExecutionWakeLock()
         releaseNetworkLocks()
         advertiser.unregister()
         server.stop()
@@ -233,7 +241,7 @@ class RemoteAutomationReceiverService : Service() {
             server.activePort()?.let { advertiser.register(it, resetFailureCount = true) }
         }
         if (wifiMonitor.isWifiConnected()) {
-            acquireWifiLock()
+            acquireNetworkLocks()
         }
         if (!RemoteAutomationStateHub.status.value.isPaired) {
             RemoteAutomationStateHub.update {
@@ -252,27 +260,41 @@ class RemoteAutomationReceiverService : Service() {
     }
 
     private fun handleWifiChanged() {
+        wifiLostDebounceJob?.cancel()
+        wifiLostDebounceJob = null
         if (!store.isUserDisconnected() && wifiMonitor.isWifiConnected()) {
-            acquireWifiLock()
-            acquireTemporaryMulticastLock()
+            acquireNetworkLocks()
         }
         val port = server.activePort()
         publishEndpointAddress(port)
         if (port != null && port > 0) {
-            advertiser.register(port, resetFailureCount = true)
+            advertiser.registerIfNeeded(port, resetFailureCount = true)
         } else {
             server.start()
         }
     }
 
     private fun handleWifiLost() {
-        releaseNetworkLocks()
-        RemoteAutomationStateHub.update {
-            it.copy(
-                isPaired = false,
-                receiverEndpointAddress = "",
-                message = "Wi-Fi 연결이 끊어졌습니다."
-            )
+        wifiLostDebounceJob?.cancel()
+        wifiLostDebounceJob = serviceScope.launch {
+            delay(WIFI_LOST_DEBOUNCE_MS)
+            if (wifiMonitor.isWifiConnected()) return@launch
+            releaseNetworkLocks()
+            RemoteAutomationStateHub.update {
+                it.copy(
+                    isPaired = false,
+                    receiverEndpointAddress = "",
+                    message = "Wi-Fi 연결이 끊어졌습니다."
+                )
+            }
+        }
+    }
+
+    private fun handleActiveSessionChanged(isActive: Boolean) {
+        if (isActive) {
+            acquireExecutionWakeLock()
+        } else {
+            releaseExecutionWakeLock()
         }
     }
 
@@ -304,7 +326,8 @@ class RemoteAutomationReceiverService : Service() {
         RemoteAutomationStateHub.update { it.copy(receiverEndpointAddress = address) }
     }
 
-    private fun acquireWifiLock() {
+    /** 수신 대기 활성 중에는 Wi-Fi 저지연 락과 멀티캐스트 락을 함께 유지해 대기 중 mDNS 응답 누락을 방지합니다. */
+    private fun acquireNetworkLocks() {
         val wifiManager = getSystemService(WifiManager::class.java) ?: return
         synchronized(networkLockGuard) {
             if (wifiLock?.isHeld != true) {
@@ -317,13 +340,6 @@ class RemoteAutomationReceiverService : Service() {
                     wifiLock = lock
                 }
             }
-        }
-    }
-
-    /** mDNS 광고 등록/재탐색 직후 짧은 창(15초) 동안만 멀티캐스트 락을 유지한 뒤 자동 해제해 대기 배터리를 절약합니다. */
-    private fun acquireTemporaryMulticastLock() {
-        val wifiManager = getSystemService(WifiManager::class.java) ?: return
-        synchronized(networkLockGuard) {
             if (multicastLock?.isHeld != true) {
                 runCatching {
                     val lock = multicastLock ?: wifiManager.createMulticastLock(MULTICAST_LOCK_TAG).apply {
@@ -333,22 +349,30 @@ class RemoteAutomationReceiverService : Service() {
                     multicastLock = lock
                 }
             }
-            multicastReleaseJob?.cancel()
-            multicastReleaseJob = serviceScope.launch {
-                delay(MULTICAST_LOCK_HOLD_MS)
-                releaseMulticastLock()
+        }
+    }
+
+    private fun acquireExecutionWakeLock() {
+        val powerManager = getSystemService(PowerManager::class.java) ?: return
+        synchronized(networkLockGuard) {
+            if (executionWakeLock?.isHeld == true) return
+            runCatching {
+                val lock = executionWakeLock ?: powerManager.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    EXECUTION_WAKE_LOCK_TAG
+                ).apply { setReferenceCounted(false) }
+                lock.acquire(EXECUTION_WAKE_LOCK_TIMEOUT_MS)
+                executionWakeLock = lock
             }
         }
     }
 
-    private fun releaseMulticastLock() {
+    private fun releaseExecutionWakeLock() {
         synchronized(networkLockGuard) {
-            multicastReleaseJob?.cancel()
-            multicastReleaseJob = null
             runCatching {
-                if (multicastLock?.isHeld == true) multicastLock?.release()
+                if (executionWakeLock?.isHeld == true) executionWakeLock?.release()
             }
-            multicastLock = null
+            executionWakeLock = null
         }
     }
 
@@ -358,8 +382,6 @@ class RemoteAutomationReceiverService : Service() {
                 if (wifiLock?.isHeld == true) wifiLock?.release()
             }
             wifiLock = null
-            multicastReleaseJob?.cancel()
-            multicastReleaseJob = null
             runCatching {
                 if (multicastLock?.isHeld == true) multicastLock?.release()
             }
@@ -433,7 +455,9 @@ class RemoteAutomationReceiverService : Service() {
         private const val NOTIFICATION_ID = 4102
         private const val WIFI_LOCK_TAG = "gemgemgen:receiver_wifi"
         private const val MULTICAST_LOCK_TAG = "gemgemgen:receiver_multicast"
-        private const val MULTICAST_LOCK_HOLD_MS = 15_000L
+        private const val EXECUTION_WAKE_LOCK_TAG = "gemgemgen:receiver_execution"
+        private const val EXECUTION_WAKE_LOCK_TIMEOUT_MS = 30 * 60_000L
+        private const val WIFI_LOST_DEBOUNCE_MS = 3_000L
         private const val ACTION_STOP = "com.example.gemgemgen.remote.STOP_RECEIVER"
         const val ACTION_DISCONNECT = "com.example.gemgemgen.remote.DISCONNECT_RECEIVER"
         const val ACTION_REREGISTER = "com.example.gemgemgen.remote.REREGISTER_RECEIVER"

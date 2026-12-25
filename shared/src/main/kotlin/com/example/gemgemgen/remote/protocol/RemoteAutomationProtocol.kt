@@ -1,4 +1,4 @@
-// 역할: 앱·PC 송신기·수신 기기·일반 모드 피어 기기가 함께 쓰는 무인증 원격 메시지 형식(실행, 취소, 횟수 변경, 관찰 구독, 메모리 정리, 계정 전환, 핑 및 진행 중 작업 스냅샷)과 서비스 타입·패킷 프로토콜을 정의합니다.
+// 역할: 앱·PC 송신기·수신 기기·일반 모드 피어 기기가 함께 쓰는 무인증 원격 메시지 형식(실행, 취소, 횟수 변경, 제어 명령 ACK, 관찰 구독, 메모리 정리, 계정 전환, 핑 및 진행 중 작업 스냅샷)과 서비스 타입·하트비트·패킷 프로토콜을 정의합니다.
 package com.example.gemgemgen.remote.protocol
 
 import com.example.gemgemgen.automation.domain.AutomationRunState
@@ -28,6 +28,10 @@ sealed interface RemoteProtocolMessage {
         val senderId: String,
         val requestId: String,
         val repeatCount: Int
+    ) : RemoteProtocolMessage
+    data class ActionAck(
+        val ok: Boolean = true,
+        val message: String = ""
     ) : RemoteProtocolMessage
     data class DisconnectRequest(
         val senderId: String
@@ -158,6 +162,19 @@ private sealed interface ProtocolPacketDto {
                 senderId = senderId,
                 requestId = requestId,
                 repeatCount = repeatCount
+            )
+    }
+
+    @Serializable
+    @SerialName("ack")
+    data class AckRes(
+        val ok: Boolean = true,
+        val message: String = ""
+    ) : ProtocolPacketDto {
+        override fun toDomain(): RemoteProtocolMessage =
+            RemoteProtocolMessage.ActionAck(
+                ok = ok,
+                message = message
             )
     }
 
@@ -343,6 +360,10 @@ private sealed interface ProtocolPacketDto {
                 requestId = message.requestId,
                 repeatCount = message.repeatCount
             )
+            is RemoteProtocolMessage.ActionAck -> AckRes(
+                ok = message.ok,
+                message = message.message
+            )
             is RemoteProtocolMessage.DisconnectRequest -> DisconnectReq(
                 senderId = message.senderId
             )
@@ -456,6 +477,8 @@ object RemoteAutomationProtocol {
     const val SOCKET_TIMEOUT_MS = 10_000
     const val STREAM_SOCKET_TIMEOUT_MS = 30_000
     const val FAST_PROBE_TIMEOUT_MS = 1_500
+    const val OBSERVE_HEARTBEAT_INTERVAL_MS = 6_000L
+    const val OBSERVE_READ_TIMEOUT_MS = 15_000
 
     fun encode(message: RemoteProtocolMessage): String {
         val dto = ProtocolPacketDto.fromDomain(message)

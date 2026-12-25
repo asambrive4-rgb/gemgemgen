@@ -64,7 +64,7 @@ fun CompactAutomationModeToggle(
 
     NeuInsetBed(
         modifier = modifier
-            .height(30.dp)
+            .height(38.dp)
             .semantics {
                 contentDescription = "자동화 동작 모드 선택: 현재 ${modeDisplayLabel(selectedMode)}"
             },
@@ -74,7 +74,7 @@ fun CompactAutomationModeToggle(
         Row(
             modifier = Modifier
                 .fillMaxHeight()
-                .padding(2.dp),
+                .padding(3.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
@@ -83,7 +83,7 @@ fun CompactAutomationModeToggle(
                 val label = modeDisplayLabel(mode)
                 Box(
                     modifier = Modifier
-                        .fillMaxHeight()
+                        .size(width = 40.dp, height = 32.dp)
                         .then(
                             if (isSelected) {
                                 Modifier.shadow(
@@ -107,8 +107,7 @@ fun CompactAutomationModeToggle(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onReselectActiveMode(mode)
                             }
-                        }
-                        .padding(horizontal = 9.dp),
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -119,7 +118,9 @@ fun CompactAutomationModeToggle(
                             else -> AppTheme.colors.textSecondary.copy(alpha = 0.5f)
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }

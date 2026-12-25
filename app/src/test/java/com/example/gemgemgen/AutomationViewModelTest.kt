@@ -1051,57 +1051,57 @@ class AutomationViewModelTest {
     }
 
     @Test
-    fun terminateSelfApp_updatesResultMessage() {
-        val closer = FakeGeminiAppCloser(CloseGeminiAppResult.Success(closedCount = 1))
+    fun arrangeDexWindow_updatesResultMessage() {
+        val arranger = FakeDexWindowArranger(DexWindowArrangeResult.Success(alreadyAligned = false))
         val viewModel = viewModel(
-            terminateSelfCloser = closer
+            dexWindowArranger = arranger
         )
 
-        viewModel.terminateSelfApp()
+        viewModel.arrangeDexWindow()
 
-        assertEquals(1, closer.closeCount)
+        assertEquals(1, arranger.arrangeCount)
         assertTrue(!viewModel.uiState.value.isMaintenanceBusy)
         assertEquals(
-            "앱을 종료했습니다.",
+            "DeX 창을 지정된 위치로 정렬했습니다.",
             viewModel.uiState.value.maintenanceMessage
         )
     }
 
     @Test
-    fun terminateSelfApp_succeedsWithoutAccessibilityService() {
-        val closer = FakeGeminiAppCloser(CloseGeminiAppResult.Success(closedCount = 1))
+    fun arrangeDexWindow_requiresAccessibilityService() {
+        val arranger = FakeDexWindowArranger(DexWindowArrangeResult.Success(alreadyAligned = false))
         val viewModel = viewModel(
             environmentStatusReader = FakeEnvironmentStatusReader(
                 readyEnvironment().copy(isAccessibilityServiceEnabled = false)
             ),
-            terminateSelfCloser = closer
+            dexWindowArranger = arranger
         )
 
-        viewModel.terminateSelfApp()
+        viewModel.arrangeDexWindow()
 
-        assertEquals(1, closer.closeCount)
-        assertEquals("앱을 종료했습니다.", viewModel.uiState.value.maintenanceMessage)
+        assertEquals(0, arranger.arrangeCount)
+        assertEquals("접근성 서비스를 먼저 켜주세요.", viewModel.uiState.value.maintenanceMessage)
     }
 
     @Test
-    fun terminateSelfApp_blockedWhileAutomationRunning() {
-        val closer = FakeGeminiAppCloser(CloseGeminiAppResult.Success(closedCount = 1))
+    fun arrangeDexWindow_blockedWhileLocalAutomationRunning() {
+        val arranger = FakeDexWindowArranger(DexWindowArrangeResult.Success(alreadyAligned = false))
         val runner = HoldingPromptAutomationGateway(
             AutomationRunState.Running("진행 중")
         )
         val viewModel = viewModel(
             automationRunner = automation(service = runner),
-            terminateSelfCloser = closer
+            dexWindowArranger = arranger
         )
         viewModel.promptEditor.onPromptTemplateChange("base")
         assertEquals(AutomationStartDecision.Started, viewModel.runAutomation())
         assertTrue(viewModel.uiState.value.isRunning)
 
-        viewModel.terminateSelfApp()
+        viewModel.arrangeDexWindow()
 
-        assertEquals(0, closer.closeCount)
+        assertEquals(0, arranger.arrangeCount)
         assertTrue(
-            viewModel.uiState.value.maintenanceMessage.contains("자동화 중에는 앱을 종료")
+            viewModel.uiState.value.maintenanceMessage.contains("자동화 중에는 창을 정렬")
         )
     }
 
@@ -1749,7 +1749,7 @@ class AutomationViewModelTest {
         lastRunSnapshotStore: LastRunSnapshotStore = LastRunSnapshotStore(FakeLastRunSnapshotStorage()),
         automationRunner: ExecuteAutomationLoopUseCase? = null,
         appMaintenance: AppMaintenanceUseCase? = null,
-        terminateSelfCloser: GeminiAppCloser? = null,
+        dexWindowArranger: DexWindowArranger? = null,
         cleanMemoryGateway: MemoryCleanupGateway? = null,
         promptHistoryStore: PromptHistoryStore? = null,
         manageRemoteAutomation: ManageRemoteAutomationUseCase? = null,
@@ -1775,7 +1775,7 @@ class AutomationViewModelTest {
             dispatchers = dispatchers
         )
         val resolvedMaintenance = appMaintenance ?: AppMaintenanceUseCase(
-            selfAppCloser = terminateSelfCloser ?: FakeGeminiAppCloser(),
+            dexWindowArranger = dexWindowArranger ?: FakeDexWindowArranger(),
             memoryCleanupGateway = cleanMemoryGateway ?: FakeMemoryCleanupGateway(),
             remoteSenderGateway = resolvedRemote
         )
@@ -1887,13 +1887,13 @@ class AutomationViewModelTest {
     }
 
 
-    private class FakeGeminiAppCloser(
-        private val result: CloseGeminiAppResult = CloseGeminiAppResult.Success(closedCount = 1)
-    ) : GeminiAppCloser {
-        var closeCount = 0
+    private class FakeDexWindowArranger(
+        private val result: DexWindowArrangeResult = DexWindowArrangeResult.Success(alreadyAligned = false)
+    ) : DexWindowArranger {
+        var arrangeCount = 0
 
-        override suspend fun closeGeminiApp(): CloseGeminiAppResult {
-            closeCount += 1
+        override suspend fun arrangeWindow(): DexWindowArrangeResult {
+            arrangeCount += 1
             return result
         }
     }
@@ -3011,6 +3011,39 @@ class AutomationViewModelTest {
         assertEquals("acc_2", viewModel.uiState.value.confirmingRecommendedSwitchAccountId)
         viewModel.onAutomationModeSelected(AutomationMode.RECEIVER)
         assertNull(viewModel.uiState.value.confirmingRecommendedSwitchAccountId)
+    }
+
+    @Test
+    fun recommendedSwitch_reserveFromConfirmDialog_closesDialogAndSetsPendingSenderSwitch() {
+        val repository = multiUsageRepository(fetched = mutableListOf(), withCache = true)
+        val remoteGateway = RecordingReserveRemoteGateway(completeImmediately = true)
+        val manageRemote = ManageRemoteAutomationUseCase(remoteGateway)
+        val maintenance = AppMaintenanceUseCase(remoteSenderGateway = manageRemote)
+        val viewModel = viewModel(
+            appMaintenance = maintenance,
+            manageRemoteAutomation = manageRemote,
+            multiGeminiUsageRepository = repository,
+            postAutomationUsageRefreshDelayMillis = 10L
+        )
+
+        viewModel.onAutomationModeSelected(AutomationMode.SENDER)
+        viewModel.promptEditor.onPromptTemplateChange("recommended reserve prompt")
+
+        viewModel.openRecommendedSwitchConfirmDialog("acc_2")
+        assertEquals("acc_2", viewModel.uiState.value.confirmingRecommendedSwitchAccountId)
+
+        viewModel.reserveGeminiAccount("acc_2")
+        assertNull(viewModel.uiState.value.confirmingRecommendedSwitchAccountId)
+        assertEquals("acc_1", viewModel.uiState.value.multiGeminiUsageState.selectedAccountId)
+        assertEquals(
+            PendingSenderAccountSwitch(
+                accountId = "acc_2",
+                email = "account2@gmail.com",
+                alias = "계정 2"
+            ),
+            viewModel.uiState.value.pendingSenderAccountSwitch
+        )
+        waitUntil { viewModel.uiState.value.automationState == AutomationRunState.Success }
     }
 
     @Test

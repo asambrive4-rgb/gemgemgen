@@ -1,4 +1,4 @@
-// 역할: 원격 기기 간 무인증 통신 패킷(실행, 취소, 횟수 변경, 메모리 정리, 계정 전환 등) 직렬화 및 역직렬화 프로토콜을 검증합니다.
+// 역할: 원격 기기 간 무인증 통신 패킷(실행, 취소, 횟수 변경, ActionAck, 메모리 정리, 계정 전환 등) 직렬화 및 역직렬화 프로토콜을 검증합니다.
 package com.example.gemgemgen
 
 import com.example.gemgemgen.automation.domain.AutomationRunState
@@ -145,6 +145,14 @@ class RemoteAutomationProtocolTest {
             success = false,
             message = "Gemini에서 일치하는 구글 계정을 찾지 못했습니다."
         )
+        assertEquals(success, RemoteAutomationProtocol.decode(RemoteAutomationProtocol.encode(success)))
+        assertEquals(failure, RemoteAutomationProtocol.decode(RemoteAutomationProtocol.encode(failure)))
+    }
+
+    @Test
+    fun actionAck_roundTripsSuccessAndFailure() {
+        val success = RemoteProtocolMessage.ActionAck(ok = true)
+        val failure = RemoteProtocolMessage.ActionAck(ok = false, message = "처리 실패")
         assertEquals(success, RemoteAutomationProtocol.decode(RemoteAutomationProtocol.encode(success)))
         assertEquals(failure, RemoteAutomationProtocol.decode(RemoteAutomationProtocol.encode(failure)))
     }

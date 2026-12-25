@@ -16,6 +16,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.domain.AutomationTargetApp
 import com.example.gemgemgen.automation.usecase.GeminiCotCopyResult
@@ -594,6 +595,20 @@ class GeminiAccessibilityService : AccessibilityService() {
             }
         }
     }
+
+    internal fun readInteractiveWindows(): List<AccessibilityWindowInfo> {
+        invalidateRootCache()
+        runCatching { clearCache() }
+        return runCatching { windows }.getOrDefault(emptyList())
+    }
+
+    internal suspend fun performWindowDrag(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        durationMs: Long
+    ): Boolean = swipeCoordinates(startX, startY, endX, endY, durationMs)
 
     private fun copyTextToClipboard(text: String) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager

@@ -1,4 +1,4 @@
-// 역할: 수신 기기의 TCP 서버 소켓 수락 루프, 자가 재시작, 명령 라우팅, 자동화 실행 세션 선점·상태 전파 및 PC·모바일 관찰자(ObserveRequest) 구독을 전담합니다.
+// 역할: 수신 기기의 TCP 서버 소켓 수락 루프, 자가 재시작, 엄격한 쓰기·제어 ACK 응답, 자동화 실행 세션 선점·활성 콜백·상태 전파 및 PC·모바일 양방향 관찰자(ObserveRequest) 구독을 전담합니다.
 package com.example.gemgemgen.remote.android
 
 import com.example.gemgemgen.automation.domain.AutomationRunState
@@ -13,14 +13,15 @@ import com.example.gemgemgen.remote.domain.RemoteStateReason
 import com.example.gemgemgen.remote.protocol.RemoteAutomationProtocol
 import com.example.gemgemgen.remote.protocol.RemoteProtocolMessage
 import com.example.gemgemgen.remote.usecase.ExecuteRemoteAutomationUseCase
+import java.io.BufferedReader
 import java.io.IOException
-import java.io.PrintWriter
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -49,7 +50,9 @@ internal class RemoteReceiverServer(
     private val onCleanMemory: suspend () -> MemoryCleanupResult,
     private val onSwitchAccount: suspend (email: String, alias: String) -> SwitchGeminiAccountResult,
     private val stateMessageFormatter: (AutomationRunState) -> String,
-    private val elapsedTimeProvider: () -> Long = { System.nanoTime() / 1_000_000L }
+    private val elapsedTimeProvider: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val onActiveSessionChanged: (Boolean) -> Unit = {},
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate
 ) {
     private val serverLock = Any()
     @Volatile private var serverSocket: ServerSocket? = null
@@ -75,7 +78,7 @@ internal class RemoteReceiverServer(
                             serverSocket = it
                         }
                     }
-                    withContext(Dispatchers.Main.immediate) {
+                    withContext(mainDispatcher) {
                         onServerListening(server.localPort)
                     }
                     while (!server.isClosed) {
@@ -118,10 +121,14 @@ internal class RemoteReceiverServer(
 
     fun stop() {
         val runningSession = activeSession
+        val hadActiveSession = runningSession != null
         if (runningSession != null) {
             emitSessionState(runningSession, AutomationRunState.Stopped, RemoteStateReason.CANCELED)
             runningSession.executionJob?.cancel()
             runningSession.runStream.close()
+        }
+        if (hadActiveSession) {
+            onActiveSessionChanged(false)
         }
         observers.forEach { it.channel.close() }
         observers.clear()
@@ -144,19 +151,18 @@ internal class RemoteReceiverServer(
         runCatching {
             socket.use {
                 socket.soTimeout = RemoteAutomationProtocol.SOCKET_TIMEOUT_MS
-                if (!isLocalAddress(socket)) return
+                if (!RemoteSocketTransport.isLocalAddress(socket)) return
                 val reader = RemoteSocketTransport.newReader(socket)
-                val writer = RemoteSocketTransport.newWriter(socket)
                 val line = reader.readLine() ?: return
                 when (val message = RemoteAutomationProtocol.decode(line)) {
-                    is RemoteProtocolMessage.PingRequest -> handlePing(message, writer)
-                    is RemoteProtocolMessage.DisconnectRequest -> handleDisconnect(writer)
-                    is RemoteProtocolMessage.RunRequest -> handleRun(message, writer, socket)
-                    is RemoteProtocolMessage.ObserveRequest -> handleObserve(writer, socket)
-                    is RemoteProtocolMessage.CancelRequest -> handleCancel(message)
-                    is RemoteProtocolMessage.UpdateRepeatCountRequest -> handleUpdateRepeatCount(message)
-                    is RemoteProtocolMessage.CleanMemoryRequest -> handleCleanMemory(writer)
-                    is RemoteProtocolMessage.SwitchAccountRequest -> handleSwitchAccount(message, writer)
+                    is RemoteProtocolMessage.PingRequest -> handlePing(message, socket)
+                    is RemoteProtocolMessage.DisconnectRequest -> handleDisconnect(socket)
+                    is RemoteProtocolMessage.RunRequest -> handleRun(message, reader, socket)
+                    is RemoteProtocolMessage.ObserveRequest -> handleObserve(reader, socket)
+                    is RemoteProtocolMessage.CancelRequest -> handleCancel(message, socket)
+                    is RemoteProtocolMessage.UpdateRepeatCountRequest -> handleUpdateRepeatCount(message, socket)
+                    is RemoteProtocolMessage.CleanMemoryRequest -> handleCleanMemory(socket)
+                    is RemoteProtocolMessage.SwitchAccountRequest -> handleSwitchAccount(message, socket)
                     else -> Unit
                 }
             }
@@ -165,25 +171,26 @@ internal class RemoteReceiverServer(
         }
     }
 
-    private fun handlePing(message: RemoteProtocolMessage.PingRequest, writer: PrintWriter) {
+    private fun handlePing(message: RemoteProtocolMessage.PingRequest, socket: Socket) {
         if (message.reconnect) {
             onSenderConnected()
         }
-        writer.println(RemoteAutomationProtocol.encode(buildPingResult()))
+        runCatching { RemoteSocketTransport.writeLineStrict(socket, buildPingResult()) }
     }
 
-    private fun handleDisconnect(writer: PrintWriter) {
+    private fun handleDisconnect(socket: Socket) {
         onSenderDisconnected()
-        writer.println(
-            RemoteAutomationProtocol.encode(
+        runCatching {
+            RemoteSocketTransport.writeLineStrict(
+                socket,
                 RemoteProtocolMessage.DisconnectResult(success = true)
             )
-        )
+        }
     }
 
     private suspend fun handleRun(
         message: RemoteProtocolMessage.RunRequest,
-        writer: PrintWriter,
+        reader: BufferedReader,
         socket: Socket
     ) {
         onSenderConnected()
@@ -207,7 +214,7 @@ internal class RemoteReceiverServer(
             }
 
             val job = scope.launch(
-                context = Dispatchers.Main.immediate,
+                context = mainDispatcher,
                 start = CoroutineStart.LAZY
             ) {
                 try {
@@ -236,13 +243,13 @@ internal class RemoteReceiverServer(
                 lastCompletedUpdate = null
                 activeSession = session
             }
+            onActiveSessionChanged(true)
             job.start()
         }
 
         val disconnectJob = scope.launch(Dispatchers.IO) {
             try {
-                val input = socket.getInputStream()
-                while (input.read() != -1) {
+                while (reader.readLine() != null) {
                     // 송신 측 종료 감지 대기
                 }
             } catch (_: Exception) {
@@ -256,7 +263,7 @@ internal class RemoteReceiverServer(
                     session.runStream.receiveCatching()
                 }
                 if (result == null) {
-                    if (!writeHeartbeat(writer)) {
+                    if (!writeHeartbeat(socket)) {
                         if (!session.detachOnDisconnect) {
                             RemoteAutomationStateHub.update {
                                 it.copy(message = "송신 기기와의 연결이 끊겨 자동화를 중단했습니다.")
@@ -268,7 +275,7 @@ internal class RemoteReceiverServer(
                 }
                 if (result.isClosed) break
                 val update = result.getOrNull() ?: break
-                if (!writeUpdate(writer, update)) {
+                if (!writeUpdate(socket, update)) {
                     if (!session.detachOnDisconnect) {
                         RemoteAutomationStateHub.update {
                             it.copy(message = "송신 기기와의 연결이 끊겨 자동화를 중단했습니다.")
@@ -293,8 +300,8 @@ internal class RemoteReceiverServer(
         }
     }
 
-    /** PC·모바일 송신기용 상시 관찰 구독: 현재 진행/최근 종료 스냅샷과 이후 상태 변화 및 10초 하트비트를 전달합니다. */
-    private suspend fun handleObserve(writer: PrintWriter, socket: Socket) {
+    /** PC·모바일 송신기용 상시 관찰 구독: 초기 스냅샷, 상태 변화, 양방향 Ping/Pong 및 6초 하트비트를 전달합니다. */
+    private suspend fun handleObserve(reader: BufferedReader, socket: Socket) {
         onSenderConnected()
         socket.soTimeout = 0
         val channel = Channel<RemoteProtocolMessage>(Channel.UNLIMITED)
@@ -302,9 +309,15 @@ internal class RemoteReceiverServer(
         observers.add(observer)
         val disconnectJob = scope.launch(Dispatchers.IO) {
             try {
-                val input = socket.getInputStream()
-                while (input.read() != -1) {
-                    // 송신 측이 닫힐 때까지 대기
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    val decoded = RemoteAutomationProtocol.decode(line) ?: continue
+                    if (decoded is RemoteProtocolMessage.PingRequest) {
+                        if (decoded.reconnect) {
+                            onSenderConnected()
+                        }
+                        channel.trySend(buildPingResult())
+                    }
                 }
             } catch (_: Exception) {
             } finally {
@@ -320,8 +333,11 @@ internal class RemoteReceiverServer(
                     next.isClosed -> break
                     else -> next.getOrNull() ?: break
                 }
-                writer.println(RemoteAutomationProtocol.encode(outgoing))
-                if (writer.checkError()) break
+                try {
+                    RemoteSocketTransport.writeLineStrict(socket, outgoing)
+                } catch (_: IOException) {
+                    break
+                }
             }
         } finally {
             disconnectJob.cancel()
@@ -330,7 +346,7 @@ internal class RemoteReceiverServer(
         }
     }
 
-    private suspend fun handleCancel(message: RemoteProtocolMessage.CancelRequest) {
+    private suspend fun handleCancel(message: RemoteProtocolMessage.CancelRequest, socket: Socket) {
         onSenderConnected()
         sessionMutex.withLock {
             val session = activeSession
@@ -338,6 +354,7 @@ internal class RemoteReceiverServer(
                 message.requestId.isNotBlank() &&
                 message.requestId != session.requestId
             ) {
+                sendActionAck(socket, ok = true)
                 return
             }
             terminateActiveSessionLocked(RemoteStateReason.CANCELED)
@@ -348,21 +365,31 @@ internal class RemoteReceiverServer(
                 )
             }
         }
+        sendActionAck(socket, ok = true)
     }
 
-    private suspend fun handleUpdateRepeatCount(message: RemoteProtocolMessage.UpdateRepeatCountRequest) {
+    private suspend fun handleUpdateRepeatCount(
+        message: RemoteProtocolMessage.UpdateRepeatCountRequest,
+        socket: Socket
+    ) {
         onSenderConnected()
-        val session = activeSession ?: return
-        if (message.requestId.isNotBlank() && session.requestId != message.requestId) return
-        val applied = withContext(Dispatchers.Main.immediate) {
+        val session = activeSession
+        if (session == null || (message.requestId.isNotBlank() && session.requestId != message.requestId)) {
+            sendActionAck(socket, ok = true)
+            return
+        }
+        val applied = withContext(mainDispatcher) {
             executeRemoteAutomation.updateRepeatCount(message.repeatCount)
-        } ?: return
-        val base = session.latestState as? AutomationRunState.Running
-            ?: AutomationRunState.Running("실행 중")
-        emitSessionState(session, base.copy(totalCount = applied))
+        }
+        if (applied != null) {
+            val base = session.latestState as? AutomationRunState.Running
+                ?: AutomationRunState.Running("실행 중")
+            emitSessionState(session, base.copy(totalCount = applied))
+        }
+        sendActionAck(socket, ok = true)
     }
 
-    private suspend fun handleCleanMemory(writer: PrintWriter) {
+    private suspend fun handleCleanMemory(socket: Socket) {
         onSenderConnected()
         sessionMutex.withLock {
             terminateActiveSessionLocked()
@@ -390,12 +417,12 @@ internal class RemoteReceiverServer(
                 message = "수신 기기 메모리 정리 실패: ${result.message}"
             )
         }
-        writer.println(RemoteAutomationProtocol.encode(response))
+        runCatching { RemoteSocketTransport.writeLineStrict(socket, response) }
     }
 
     private suspend fun handleSwitchAccount(
         message: RemoteProtocolMessage.SwitchAccountRequest,
-        writer: PrintWriter
+        socket: Socket
     ) {
         onSenderConnected()
         sessionMutex.withLock {
@@ -425,7 +452,7 @@ internal class RemoteReceiverServer(
                 message = result.message
             )
         }
-        writer.println(RemoteAutomationProtocol.encode(response))
+        runCatching { RemoteSocketTransport.writeLineStrict(socket, response) }
     }
 
     private fun buildPingResult(): RemoteProtocolMessage.PingResult {
@@ -470,12 +497,20 @@ internal class RemoteReceiverServer(
         session.runStream.trySend(update)
         observers.forEach { it.channel.trySend(update) }
         if (state.isTerminal()) {
-            synchronized(sessionLock) {
+            val becameIdle = synchronized(sessionLock) {
                 lastCompletedUpdate = CompletedSessionSnapshot(
                     update = update,
                     completedAtMs = elapsedTimeProvider()
                 )
-                if (activeSession === session) activeSession = null
+                if (activeSession === session) {
+                    activeSession = null
+                    true
+                } else {
+                    false
+                }
+            }
+            if (becameIdle) {
+                onActiveSessionChanged(false)
             }
             session.runStream.close()
         }
@@ -487,7 +522,7 @@ internal class RemoteReceiverServer(
             emitSessionState(session, AutomationRunState.Stopped, reason)
         }
         session?.executionJob?.cancelAndJoin()
-        withContext(Dispatchers.Main.immediate) {
+        withContext(mainDispatcher) {
             executeRemoteAutomation.cancelAndAwait()
         }
     }
@@ -530,23 +565,25 @@ internal class RemoteReceiverServer(
         }
     }
 
-    private fun isLocalAddress(socket: Socket): Boolean {
-        val address = socket.inetAddress
-        return address.isSiteLocalAddress || address.isLinkLocalAddress || address.isLoopbackAddress
+    private fun sendActionAck(socket: Socket, ok: Boolean, message: String = "") {
+        runCatching {
+            RemoteSocketTransport.writeLineStrict(
+                socket,
+                RemoteProtocolMessage.ActionAck(ok = ok, message = message)
+            )
+        }
     }
 
-    private fun writeUpdate(writer: PrintWriter, update: RemoteProtocolMessage.StateUpdate): Boolean {
-        writer.println(RemoteAutomationProtocol.encode(update))
-        return !writer.checkError()
+    private fun writeUpdate(socket: Socket, update: RemoteProtocolMessage.StateUpdate): Boolean {
+        return runCatching { RemoteSocketTransport.writeLineStrict(socket, update) }.isSuccess
     }
 
-    private fun writeHeartbeat(writer: PrintWriter): Boolean {
-        writer.println(RemoteAutomationProtocol.encode(buildPingResult()))
-        return !writer.checkError()
+    private fun writeHeartbeat(socket: Socket): Boolean {
+        return runCatching { RemoteSocketTransport.writeLineStrict(socket, buildPingResult()) }.isSuccess
     }
 
     companion object {
-        private const val OBSERVER_HEARTBEAT_MS = 10_000L
+        private const val OBSERVER_HEARTBEAT_MS = RemoteAutomationProtocol.OBSERVE_HEARTBEAT_INTERVAL_MS
         private const val SERVER_RESTART_DELAY_MS = 1_500L
         internal const val LAST_COMPLETED_TTL_MS = 60_000L
     }

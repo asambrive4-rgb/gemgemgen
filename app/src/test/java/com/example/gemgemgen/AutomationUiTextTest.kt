@@ -3,7 +3,7 @@ package com.example.gemgemgen
 
 import com.example.gemgemgen.automation.domain.AutomationMode
 import com.example.gemgemgen.automation.domain.AutomationRunState
-import com.example.gemgemgen.automation.domain.SelfAppControlBlockReason
+import com.example.gemgemgen.automation.domain.DexWindowArrangeBlockReason
 import com.example.gemgemgen.automation.ui.AutomationUiState
 import com.example.gemgemgen.automation.ui.AutomationUiText
 import com.example.gemgemgen.environment.domain.EnvironmentStatus
@@ -21,17 +21,23 @@ class AutomationUiTextTest {
     }
 
     @Test
-    fun selfAppUnavailableMessages_mapBlockReasons() {
+    fun dexWindowArrangeUnavailableMessages_mapBlockReasons() {
         assertEquals(
-            "자동화 중에는 앱을 종료할 수 없습니다.",
-            AutomationUiText.selfAppTerminateUnavailableMessage(
-                SelfAppControlBlockReason.AutomationRunning
+            "접근성 서비스를 먼저 켜주세요.",
+            AutomationUiText.dexWindowArrangeUnavailableMessage(
+                DexWindowArrangeBlockReason.AccessibilityUnavailable
             )
         )
         assertEquals(
-            "앱 종료가 이미 진행 중입니다.",
-            AutomationUiText.selfAppTerminateUnavailableMessage(
-                SelfAppControlBlockReason.AlreadyInProgress
+            "자동화 중에는 창을 정렬할 수 없습니다.",
+            AutomationUiText.dexWindowArrangeUnavailableMessage(
+                DexWindowArrangeBlockReason.LocalAutomationRunning
+            )
+        )
+        assertEquals(
+            "유지보수 작업이 이미 진행 중입니다.",
+            AutomationUiText.dexWindowArrangeUnavailableMessage(
+                DexWindowArrangeBlockReason.AlreadyInProgress
             )
         )
     }
@@ -46,8 +52,8 @@ class AutomationUiTextTest {
             variationAutomationState = AutomationRunState.Running("변주 중")
         )
         assertEquals(
-            "자동화 중에는 앱을 종료할 수 없습니다.",
-            AutomationUiText.selfAppTerminateUnavailableMessage(runningState)
+            "자동화 중에는 창을 정렬할 수 없습니다.",
+            AutomationUiText.dexWindowArrangeUnavailableMessage(runningState)
         )
     }
 

@@ -190,25 +190,45 @@ class AutomationExecutionPolicyTest {
     }
 
     @Test
-    fun canCloseSelfApp_doesNotRequireGeminiInstallationOrAccessibility() {
+    fun canArrangeDexWindow_requiresAccessibilityAndAllowsSenderDuringRemoteRun() {
         assertTrue(
-            AutomationExecutionPolicy.canCloseSelfApp(
+            AutomationExecutionPolicy.canArrangeDexWindow(
+                mode = AutomationMode.NORMAL,
+                environmentStatus = readyEnvironment(),
                 isAutomationRunning = false,
-                isClosingInProgress = false
+                isMaintenanceBusy = false
             )
         )
-
         assertFalse(
-            AutomationExecutionPolicy.canCloseSelfApp(
+            AutomationExecutionPolicy.canArrangeDexWindow(
+                mode = AutomationMode.NORMAL,
+                environmentStatus = readyEnvironment().copy(isAccessibilityServiceEnabled = false),
+                isAutomationRunning = false,
+                isMaintenanceBusy = false
+            )
+        )
+        assertFalse(
+            AutomationExecutionPolicy.canArrangeDexWindow(
+                mode = AutomationMode.NORMAL,
+                environmentStatus = readyEnvironment(),
                 isAutomationRunning = true,
-                isClosingInProgress = false
+                isMaintenanceBusy = false
             )
         )
-
+        assertTrue(
+            AutomationExecutionPolicy.canArrangeDexWindow(
+                mode = AutomationMode.SENDER,
+                environmentStatus = readyEnvironment(),
+                isAutomationRunning = true,
+                isMaintenanceBusy = false
+            )
+        )
         assertFalse(
-            AutomationExecutionPolicy.canCloseSelfApp(
+            AutomationExecutionPolicy.canArrangeDexWindow(
+                mode = AutomationMode.SENDER,
+                environmentStatus = readyEnvironment(),
                 isAutomationRunning = false,
-                isClosingInProgress = true
+                isMaintenanceBusy = true
             )
         )
     }

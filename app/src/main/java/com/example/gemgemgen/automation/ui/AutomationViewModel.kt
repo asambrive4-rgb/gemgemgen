@@ -510,8 +510,10 @@ class AutomationViewModel(
 
     override fun switchGeminiAccount(accountId: String) = accountUsageCoordinator.switchGeminiAccount(accountId)
 
-    override fun openRecommendedSwitchConfirmDialog(accountId: String) =
+    override fun openRecommendedSwitchConfirmDialog(accountId: String) {
+        promptEditor.syncPromptTemplateFromTextField()
         accountUsageCoordinator.openRecommendedSwitchConfirmDialog(accountId)
+    }
 
     override fun closeRecommendedSwitchConfirmDialog() =
         accountUsageCoordinator.closeRecommendedSwitchConfirmDialog()
@@ -579,6 +581,7 @@ class AutomationViewModel(
             additionalInitialUpdate = { current ->
                 current.copy(
                     showMultiGeminiUsageDialog = false,
+                    confirmingRecommendedSwitchAccountId = null,
                     pendingSenderAccountSwitch = pendingSwitch
                 )
             }
@@ -976,12 +979,12 @@ class AutomationViewModel(
     override fun reorderExperimentItems(presetId: String, fromIndex: Int, toIndex: Int) =
         experimentCoordinator.reorderExperimentItems(presetId, fromIndex, toIndex)
 
-    override fun terminateSelfApp() = executeMaintenance(
-        canExecute = AutomationUiState::canCloseSelfApp,
-        unavailableMessage = AutomationUiText::selfAppTerminateUnavailableMessage,
-        startingText = AutomationUiText.SELF_APP_TERMINATE_STARTING_TEXT,
-        canceledText = AutomationUiText.SELF_APP_TERMINATE_CANCELED_TEXT,
-        action = appMaintenance::terminateSelf
+    override fun arrangeDexWindow() = executeMaintenance(
+        canExecute = AutomationUiState::canArrangeDexWindow,
+        unavailableMessage = AutomationUiText::dexWindowArrangeUnavailableMessage,
+        startingText = AutomationUiText.DEX_WINDOW_ARRANGE_STARTING_TEXT,
+        canceledText = AutomationUiText.DEX_WINDOW_ARRANGE_CANCELED_TEXT,
+        action = appMaintenance::arrangeDexWindow
     )
 
     override fun cleanDeviceMemory() {

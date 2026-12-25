@@ -1,11 +1,11 @@
-// 역할: 앱 시작 전 유지보수, 모드별 메모리 확보 및 Gemini 계정 전환(로컬/원격 동시) 유스케이스 동작을 검증합니다.
+// 역할: DeX 창 정렬, 모드별 메모리 확보 및 Gemini 계정 전환(로컬/원격 동시) 유스케이스 동작을 검증합니다.
 package com.example.gemgemgen
 
 import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.usecase.AppMaintenanceUseCase
-import com.example.gemgemgen.automation.usecase.CloseGeminiAppResult
+import com.example.gemgemgen.automation.usecase.DexWindowArrangeResult
+import com.example.gemgemgen.automation.usecase.DexWindowArranger
 import com.example.gemgemgen.automation.usecase.GeminiAccountSwitchGateway
-import com.example.gemgemgen.automation.usecase.GeminiAppCloser
 import com.example.gemgemgen.automation.usecase.MaintenanceResult
 import com.example.gemgemgen.automation.usecase.MemoryCleanupGateway
 import com.example.gemgemgen.automation.usecase.MemoryCleanupResult
@@ -26,32 +26,46 @@ import org.junit.Test
 class AppMaintenanceUseCaseTest {
 
     @Test
-    fun terminateSelf_success_returnsSuccessMessage() = runBlocking {
-        val closer = FakeGeminiCloser(CloseGeminiAppResult.Success(closedCount = 1))
+    fun arrangeDexWindow_success_returnsSuccessMessage() = runBlocking {
+        val arranger = FakeDexWindowArranger(DexWindowArrangeResult.Success(alreadyAligned = false))
         val useCase = AppMaintenanceUseCase(
-            selfAppCloser = closer,
+            dexWindowArranger = arranger,
             memoryCleanupGateway = FakeMemoryGateway(MemoryCleanupResult.Success)
         )
 
-        val result = useCase.terminateSelf()
+        val result = useCase.arrangeDexWindow()
 
         assertTrue(result is MaintenanceResult.Success)
-        assertEquals("앱을 종료했습니다.", (result as MaintenanceResult.Success).message)
-        assertEquals(1, closer.callCount)
+        assertEquals("DeX 창을 지정된 위치로 정렬했습니다.", (result as MaintenanceResult.Success).message)
+        assertEquals(1, arranger.callCount)
     }
 
     @Test
-    fun terminateSelf_notFound_returnsFailure() = runBlocking {
-        val closer = FakeGeminiCloser(CloseGeminiAppResult.NotFound)
+    fun arrangeDexWindow_alreadyAligned_returnsAlignedMessage() = runBlocking {
+        val arranger = FakeDexWindowArranger(DexWindowArrangeResult.Success(alreadyAligned = true))
         val useCase = AppMaintenanceUseCase(
-            selfAppCloser = closer,
+            dexWindowArranger = arranger,
             memoryCleanupGateway = FakeMemoryGateway(MemoryCleanupResult.Success)
         )
 
-        val result = useCase.terminateSelf()
+        val result = useCase.arrangeDexWindow()
+
+        assertTrue(result is MaintenanceResult.Success)
+        assertEquals("이미 지정된 위치에 정렬되어 있습니다.", (result as MaintenanceResult.Success).message)
+    }
+
+    @Test
+    fun arrangeDexWindow_notFreeform_returnsFailure() = runBlocking {
+        val arranger = FakeDexWindowArranger(DexWindowArrangeResult.NotFreeform)
+        val useCase = AppMaintenanceUseCase(
+            dexWindowArranger = arranger,
+            memoryCleanupGateway = FakeMemoryGateway(MemoryCleanupResult.Success)
+        )
+
+        val result = useCase.arrangeDexWindow()
 
         assertTrue(result is MaintenanceResult.Failure)
-        assertEquals("최근 앱에서 GemGemGen을 찾지 못했습니다.", (result as MaintenanceResult.Failure).message)
+        assertEquals("DeX 자유형 창 모드에서만 사용할 수 있습니다.", (result as MaintenanceResult.Failure).message)
     }
 
     @Test
@@ -362,9 +376,9 @@ class AppMaintenanceUseCaseTest {
         )
     }
 
-    private class FakeGeminiCloser(val result: CloseGeminiAppResult) : GeminiAppCloser {
+    private class FakeDexWindowArranger(val result: DexWindowArrangeResult) : DexWindowArranger {
         var callCount = 0
-        override suspend fun closeGeminiApp(): CloseGeminiAppResult {
+        override suspend fun arrangeWindow(): DexWindowArrangeResult {
             callCount++
             return result
         }

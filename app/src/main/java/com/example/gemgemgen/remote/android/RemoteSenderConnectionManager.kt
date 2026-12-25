@@ -1,14 +1,24 @@
-// 역할: 송신(SENDER) 모드의 상시 관찰 스트림(ObserveRequest) 유지, mDNS 탐색·오탐 방어, Wi-Fi 변동·포그라운드 복귀 자동 복구 및 진행 중 작업 상태 이어받기를 전담합니다.
+// 역할: 송신(SENDER) 모드의 단일 상태 머신(8초 유예)·후보 주소부(mDNS 분리)·Wi-Fi 바인딩 양방향 상시 관찰 스트림·자동 복구 및 진행 중 작업 이어받기를 전담합니다.
 package com.example.gemgemgen.remote.android
 
 import android.content.Context
+import android.net.Network
 import android.os.SystemClock
 import com.example.gemgemgen.automation.domain.AutomationMode
 import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.domain.isTerminal
+import com.example.gemgemgen.remote.domain.ConnectedEndpointInfo
+import com.example.gemgemgen.remote.domain.EndpointCandidate
+import com.example.gemgemgen.remote.domain.EndpointCandidateBook
+import com.example.gemgemgen.remote.domain.RemoteObservedStatePolicy
+import com.example.gemgemgen.remote.domain.SenderConnectionEvent
+import com.example.gemgemgen.remote.domain.SenderConnectionPhase
+import com.example.gemgemgen.remote.domain.SenderConnectionStateMachine
+import com.example.gemgemgen.remote.domain.toUiProjection
 import com.example.gemgemgen.remote.protocol.RemoteAutomationProtocol
 import com.example.gemgemgen.remote.protocol.RemoteProtocolMessage
 import java.io.IOException
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.Socket
 import kotlinx.coroutines.CancellationException
@@ -43,6 +53,10 @@ internal class RemoteSenderConnectionManager(
         onWifiLost = ::handleWifiLost
     )
 
+    private val stateLock = Any()
+    private val stateMachine = SenderConnectionStateMachine()
+    private val candidateBook = EndpointCandidateBook()
+
     private val observeSocketLock = Any()
     @Volatile private var observeSocket: Socket? = null
     @Volatile private var isObserveStreamAlive: Boolean = false
@@ -65,18 +79,27 @@ internal class RemoteSenderConnectionManager(
 
     fun isWifiConnected(): Boolean = wifiMonitor.isWifiConnected()
 
+    fun currentWifiNetwork(): Network? = wifiMonitor.currentWifiNetwork()
+
     fun start() {
         store.saveUserDisconnected(false)
         pendingReconnect = true
         wifiMonitor.start()
+        val saved = store.lastEndpoint()?.toRemoteEndpointOrNull()
+        if (saved != null) {
+            candidateBook.seedSaved(saved.toCandidate())
+        }
+        applyStateEvent(
+            SenderConnectionEvent.Reset(
+                wifiConnected = wifiMonitor.isWifiConnected(),
+                userDisconnected = false
+            )
+        )
         discovery.start()
         startConnectionLoop()
-        if (wifiMonitor.isWifiConnected()) {
+        if (wifiMonitor.isWifiConnected() && saved != null) {
             scope.launch(Dispatchers.IO) {
-                val saved = store.lastEndpoint()?.toRemoteEndpointOrNull()
-                if (saved != null) {
-                    probeEndpointOrDefaultPort(saved.address, saved.port, reconnect = true)
-                }
+                probeEndpointOrDefaultPort(saved.address, saved.port, reconnect = true)
             }
         }
     }
@@ -88,8 +111,17 @@ internal class RemoteSenderConnectionManager(
         autoRecoverJob = null
         pendingReconnect = false
         discovery.stop()
+        candidateBook.clearConfirmed()
         currentEndpoint = null
         observedRequestId = null
+        synchronized(stateLock) {
+            stateMachine.onEvent(
+                SenderConnectionEvent.Reset(
+                    wifiConnected = false,
+                    userDisconnected = false
+                )
+            )
+        }
     }
 
     fun close() {
@@ -101,6 +133,9 @@ internal class RemoteSenderConnectionManager(
         closeObserveSocket()
         pendingReconnect = false
         observedRequestId = null
+        candidateBook.clearConfirmed()
+        currentEndpoint = null
+        applyStateEvent(SenderConnectionEvent.UserDisconnected)
     }
 
     fun onForegroundResumed() {
@@ -115,7 +150,10 @@ internal class RemoteSenderConnectionManager(
         autoRecoverJob?.cancel()
         autoRecoverJob = scope.launch(Dispatchers.IO) {
             val activeEndpoint = currentEndpoint
-            if (current.canSend && activeEndpoint != null) {
+            val phase = currentPhase()
+            if ((phase is SenderConnectionPhase.Connected || phase is SenderConnectionPhase.Reconnecting) &&
+                activeEndpoint != null
+            ) {
                 val alive = probeEndpointOrDefaultPort(
                     host = activeEndpoint.address,
                     port = activeEndpoint.port,
@@ -123,7 +161,7 @@ internal class RemoteSenderConnectionManager(
                 )
                 if (!alive) {
                     closeObserveSocket()
-                    triggerFastRecoverAndRestart()
+                    wakeUpLoop()
                 }
             } else {
                 triggerFastRecoverAndRestart()
@@ -140,30 +178,27 @@ internal class RemoteSenderConnectionManager(
         autoRecoverJob?.cancel()
         try {
             val candidate = currentEndpoint ?: store.lastEndpoint()?.toRemoteEndpointOrNull()
+            if (candidate != null) {
+                candidateBook.seedSaved(candidate.toCandidate())
+            }
             onAbortActiveRequest()
             closeObserveSocket()
             store.saveUserDisconnected(false)
             pendingReconnect = true
+            candidateBook.clearConfirmed()
             currentEndpoint = null
             observedRequestId = null
             RemoteAutomationStateHub.update {
-                it.copy(
-                    isPaired = false,
-                    discoveredDeviceName = "",
-                    automationState = AutomationRunState.Idle,
-                    connectionMessage = "S25 FE를 찾는 중..."
-                )
+                it.copy(automationState = AutomationRunState.Idle)
             }
+            applyStateEvent(SenderConnectionEvent.ManualRetryStarted)
 
             coroutineScope {
-                val probeJob = candidate?.let { target ->
-                    launch {
-                        probeEndpointOrDefaultPort(
-                            host = target.address,
-                            port = target.port,
-                            reconnect = true
-                        )
-                    }
+                val probeJob = launch {
+                    tryProbeOrderedCandidates(
+                        reconnect = true,
+                        timeoutMillis = RemoteAutomationProtocol.FAST_PROBE_TIMEOUT_MS
+                    )
                 }
                 launch { discovery.restart() }
                 withTimeoutOrNull(SENDER_RETRY_TIMEOUT_MS) {
@@ -171,7 +206,7 @@ internal class RemoteSenderConnectionManager(
                         it.canSend || it.mode != AutomationMode.SENDER
                     }
                 }
-                probeJob?.cancel()
+                probeJob.cancel()
             }
 
             val connected = RemoteAutomationStateHub.status.value.canSend
@@ -179,13 +214,7 @@ internal class RemoteSenderConnectionManager(
                 pendingReconnect = false
                 wakeUpLoop()
             } else {
-                RemoteAutomationStateHub.update {
-                    if (!it.canSend && it.mode == AutomationMode.SENDER) {
-                        it.copy(connectionMessage = "S25 FE를 찾지 못했습니다.")
-                    } else {
-                        it
-                    }
-                }
+                applyStateEvent(SenderConnectionEvent.ManualRetryFailed(wifiMonitor.isWifiConnected()))
             }
             return connected
         } finally {
@@ -222,13 +251,18 @@ internal class RemoteSenderConnectionManager(
         return if (resolved?.canSend == true) currentEndpoint else null
     }
 
-    /** 소켓 연결 단계에서 실패한 경우 1회 즉시 엔드포인트를 복구한 뒤 재연결합니다. */
+    /** 소켓 연결 단계에서 실패한 경우 Wi-Fi 바인딩과 함께 1회 즉시 엔드포인트를 복구한 뒤 재연결합니다. */
     suspend fun openSocketWithRecovery(
         initialTarget: RemoteEndpoint,
         timeoutMillis: Int
     ): Socket {
+        val wifiNetwork = wifiMonitor.currentWifiNetwork()
         val firstAttempt = runCatching {
-            RemoteSocketTransport.openSocket(initialTarget, readTimeoutMillis = timeoutMillis)
+            RemoteSocketTransport.openSocket(
+                target = initialTarget,
+                readTimeoutMillis = timeoutMillis,
+                wifiNetwork = wifiNetwork
+            )
         }
         if (firstAttempt.isSuccess) return firstAttempt.getOrThrow()
         val initialError = firstAttempt.exceptionOrNull()
@@ -236,7 +270,11 @@ internal class RemoteSenderConnectionManager(
             throw initialError ?: IOException("수신 기기에 연결하지 못했습니다.")
         }
         val recovered = recoverEndpointQuickly(initialTarget) ?: throw initialError
-        return RemoteSocketTransport.openSocket(recovered, readTimeoutMillis = timeoutMillis)
+        return RemoteSocketTransport.openSocket(
+            target = recovered,
+            readTimeoutMillis = timeoutMillis,
+            wifiNetwork = wifiMonitor.currentWifiNetwork()
+        )
     }
 
     suspend fun requestOnceWithRecovery(
@@ -244,84 +282,159 @@ internal class RemoteSenderConnectionManager(
         request: RemoteProtocolMessage,
         timeoutMillis: Int = RemoteAutomationProtocol.SOCKET_TIMEOUT_MS,
         readResponse: Boolean = true
-    ): Result<String?> = runCatching {
-        openSocketWithRecovery(initialTarget = target, timeoutMillis = timeoutMillis).use { socket ->
-            RemoteSocketTransport.sendMessage(socket, request)
-            if (readResponse) {
-                RemoteSocketTransport.readLine(socket)
-            } else {
-                null
+    ): Result<String?> {
+        val firstAttempt = runCatching {
+            RemoteSocketTransport.openSocket(
+                target = target,
+                readTimeoutMillis = timeoutMillis,
+                wifiNetwork = wifiMonitor.currentWifiNetwork()
+            ).use { socket ->
+                RemoteSocketTransport.writeLineStrict(socket, request)
+                if (readResponse) {
+                    RemoteSocketTransport.readLine(socket)
+                } else {
+                    null
+                }
+            }
+        }
+        val needsRetry = (firstAttempt.isFailure && firstAttempt.exceptionOrNull() is IOException) ||
+            (readResponse && firstAttempt.isSuccess && firstAttempt.getOrNull() == null)
+        if (!needsRetry || !wifiMonitor.isWifiConnected()) {
+            return firstAttempt
+        }
+        val recovered = recoverEndpointQuickly(target) ?: return firstAttempt
+        return runCatching {
+            RemoteSocketTransport.openSocket(
+                target = recovered,
+                readTimeoutMillis = timeoutMillis,
+                wifiNetwork = wifiMonitor.currentWifiNetwork()
+            ).use { socket ->
+                RemoteSocketTransport.writeLineStrict(socket, request)
+                if (readResponse) {
+                    RemoteSocketTransport.readLine(socket)
+                } else {
+                    null
+                }
             }
         }
     }
+
+    suspend inline fun <reified T : RemoteProtocolMessage> decodeOnceWithRecovery(
+        target: RemoteEndpoint,
+        request: RemoteProtocolMessage,
+        timeoutMillis: Int = RemoteAutomationProtocol.SOCKET_TIMEOUT_MS
+    ): T? = requestOnceWithRecovery(
+        target = target,
+        request = request,
+        timeoutMillis = timeoutMillis,
+        readResponse = true
+    ).getOrNull()?.let { RemoteAutomationProtocol.decode(it) as? T }
 
     private fun startConnectionLoop() {
         connectionLoopJob?.cancel()
         connectionLoopJob = scope.launch(Dispatchers.IO) {
             var reconnectAttempt = 0
+            var graceAttempt = 0
             while (isActive) {
                 val status = RemoteAutomationStateHub.status.value
                 if (status.mode != AutomationMode.SENDER) break
-                if (store.isUserDisconnected() || !wifiMonitor.isWifiConnected() || isManualRetryInProgress) {
+                if (store.isUserDisconnected() || isManualRetryInProgress) {
                     reconnectAttempt = 0
+                    graceAttempt = 0
                     waitOrWakeUp(IDLE_POLL_MS)
                     continue
                 }
 
-                val target = currentEndpoint
-                if (target != null && status.isPaired) {
-                    val droppedAfterConnected = runObserveStream(target)
-                    if (!isActive || RemoteAutomationStateHub.status.value.mode != AutomationMode.SENDER) break
-                    if (store.isUserDisconnected() || isManualRetryInProgress) continue
-
-                    // 스트림이 끊겼을 때 2회 단계적으로 재검증하여 일시적 네트워크 흔들림/핫스팟 지연을 흡수합니다.
-                    if (droppedAfterConnected && wifiMonitor.isWifiConnected()) {
-                        var reconnected = false
-                        for (retryDelayMs in QUICK_RECONNECT_DELAYS_MS) {
-                            delay(retryDelayMs)
-                            if (!isActive || store.isUserDisconnected() || !wifiMonitor.isWifiConnected() || isManualRetryInProgress) {
-                                break
-                            }
-                            if (probeEndpointOrDefaultPort(
-                                    host = target.address,
-                                    port = target.port,
-                                    reconnect = true,
-                                    timeoutMillis = RECOVER_PROBE_TIMEOUT_MS
-                                )
-                            ) {
-                                reconnected = true
-                                break
-                            }
+                when (currentPhase()) {
+                    is SenderConnectionPhase.Connected -> {
+                        val target = currentEndpoint
+                        if (target == null) {
+                            applyStateEvent(SenderConnectionEvent.SessionDropped(SystemClock.elapsedRealtime()))
+                            graceAttempt = 0
+                            continue
                         }
-                        if (reconnected) {
+                        runObserveStream(target)
+                        if (!isActive || RemoteAutomationStateHub.status.value.mode != AutomationMode.SENDER) break
+                        if (store.isUserDisconnected() || isManualRetryInProgress) continue
+                        applyStateEvent(SenderConnectionEvent.SessionDropped(SystemClock.elapsedRealtime()))
+                        graceAttempt = 0
+                    }
+
+                    is SenderConnectionPhase.Reconnecting -> {
+                        val now = SystemClock.elapsedRealtime()
+                        val remaining = synchronized(stateLock) { stateMachine.remainingGraceMs(now) }
+                        if (remaining <= 0L) {
+                            val next = applyStateEvent(
+                                SenderConnectionEvent.GraceTick(
+                                    nowMs = now,
+                                    wifiConnected = wifiMonitor.isWifiConnected()
+                                )
+                            )
+                            if (next is SenderConnectionPhase.Disconnected) {
+                                candidateBook.clearConfirmed()
+                                currentEndpoint = null
+                                reconnectAttempt = 0
+                            }
+                            graceAttempt = 0
+                            continue
+                        }
+
+                        if (!wifiMonitor.isWifiConnected()) {
+                            waitOrWakeUp(minOf(WIFI_TEMP_WAIT_MS, remaining))
+                            continue
+                        }
+
+                        val recovered = tryProbeOrderedCandidates(
+                            reconnect = true,
+                            timeoutMillis = RECOVER_PROBE_TIMEOUT_MS
+                        )
+                        if (recovered) {
+                            graceAttempt = 0
                             reconnectAttempt = 0
                             continue
                         }
+                        if (graceAttempt == 1) {
+                            discovery.restart()
+                        }
+                        val retryDelayMs = GRACE_RETRY_DELAYS_MS
+                            .getOrElse(graceAttempt) { GRACE_RETRY_DELAYS_MS.last() }
+                            .coerceAtMost(remaining)
+                        graceAttempt += 1
+                        waitOrWakeUp(retryDelayMs)
                     }
-                    if (wifiMonitor.isWifiConnected() && !store.isUserDisconnected()) {
-                        markConnectionLost()
-                    }
-                    reconnectAttempt = 0
-                    continue
-                }
 
-                // 미연결 상태: 점진적 백오프로 저장된 주소·고정 포트 프로브 및 NSD 재탐색 수행
-                val backoffMs = when (reconnectAttempt) {
-                    0 -> RECONNECT_INITIAL_MS
-                    1 -> RECONNECT_SECOND_MS
-                    else -> RECONNECT_MAX_MS
-                }
-                waitOrWakeUp(backoffMs)
-                val latest = RemoteAutomationStateHub.status.value
-                if (latest.mode != AutomationMode.SENDER || latest.canSend || store.isUserDisconnected() || !wifiMonitor.isWifiConnected() || isManualRetryInProgress) {
-                    continue
-                }
-                reconnectAttempt += 1
-                val candidate = currentEndpoint ?: store.lastEndpoint()?.toRemoteEndpointOrNull()
-                val probed = candidate != null &&
-                    probeEndpointOrDefaultPort(candidate.address, candidate.port, reconnect = true)
-                if (!probed && reconnectAttempt % DISCOVERY_RESTART_EVERY == 1) {
-                    discovery.restart()
+                    is SenderConnectionPhase.Disconnected,
+                    is SenderConnectionPhase.Connecting -> {
+                        graceAttempt = 0
+                        if (!wifiMonitor.isWifiConnected()) {
+                            reconnectAttempt = 0
+                            waitOrWakeUp(IDLE_POLL_MS)
+                            continue
+                        }
+                        val backoffMs = when (reconnectAttempt) {
+                            0 -> RECONNECT_INITIAL_MS
+                            1 -> RECONNECT_SECOND_MS
+                            else -> RECONNECT_MAX_MS
+                        }
+                        waitOrWakeUp(backoffMs)
+                        val latest = RemoteAutomationStateHub.status.value
+                        if (latest.mode != AutomationMode.SENDER ||
+                            store.isUserDisconnected() ||
+                            !wifiMonitor.isWifiConnected() ||
+                            isManualRetryInProgress ||
+                            currentPhase() is SenderConnectionPhase.Connected
+                        ) {
+                            continue
+                        }
+                        reconnectAttempt += 1
+                        val probed = tryProbeOrderedCandidates(
+                            reconnect = true,
+                            timeoutMillis = RemoteAutomationProtocol.FAST_PROBE_TIMEOUT_MS
+                        )
+                        if (!probed && reconnectAttempt % DISCOVERY_RESTART_EVERY == 1) {
+                            discovery.restart()
+                        }
+                    }
                 }
             }
         }
@@ -334,45 +447,76 @@ internal class RemoteSenderConnectionManager(
     }
 
     /**
-     * 수신 기기에 상시 관찰 스트림(ObserveRequest)을 연결해 실시간 상태 업데이트와 15초 하트비트를 수신합니다.
-     * 반환값: 스트림 연결에 한 번이라도 성공한 뒤 종료되었는지 여부
+     * 수신 기기에 양방향 상시 관찰 스트림(ObserveRequest)을 연결해 실시간 상태 업데이트와
+     * 6초 주기 Ping/Pong 하트비트를 주고받습니다.
      */
-    private fun runObserveStream(target: RemoteEndpoint): Boolean {
+    private suspend fun runObserveStream(target: RemoteEndpoint): Boolean {
         var connectedOnce = false
+        var activeSocket: Socket? = null
         try {
             val socket = RemoteSocketTransport.openSocket(
                 target = target,
                 connectTimeoutMillis = OBSERVE_CONNECT_TIMEOUT_MS,
-                readTimeoutMillis = RemoteAutomationProtocol.STREAM_SOCKET_TIMEOUT_MS
+                readTimeoutMillis = RemoteAutomationProtocol.OBSERVE_READ_TIMEOUT_MS,
+                wifiNetwork = wifiMonitor.currentWifiNetwork()
             )
+            activeSocket = socket
             synchronized(observeSocketLock) {
                 observeSocket = socket
                 isObserveStreamAlive = true
             }
             socket.use { active ->
-                RemoteSocketTransport.sendMessage(
+                RemoteSocketTransport.writeLineStrict(
                     active,
                     RemoteProtocolMessage.ObserveRequest(senderId = store.installationId())
                 )
-                val reader = RemoteSocketTransport.newReader(active)
-                while (true) {
-                    val line = reader.readLine() ?: break
-                    connectedOnce = true
-                    when (val message = RemoteAutomationProtocol.decode(line)) {
-                        is RemoteProtocolMessage.StateUpdate -> applyObservedState(message)
-                        is RemoteProtocolMessage.PingResult -> applyObservedHeartbeat(target, message)
-                        else -> Unit
+                coroutineScope {
+                    val heartbeatJob = launch(Dispatchers.IO) {
+                        while (isActive) {
+                            delay(RemoteAutomationProtocol.OBSERVE_HEARTBEAT_INTERVAL_MS)
+                            try {
+                                RemoteSocketTransport.writeLineStrict(
+                                    active,
+                                    RemoteProtocolMessage.PingRequest(
+                                        senderId = store.installationId(),
+                                        reconnect = false
+                                    )
+                                )
+                            } catch (_: Exception) {
+                                runCatching { active.close() }
+                                break
+                            }
+                        }
+                    }
+                    try {
+                        val reader = RemoteSocketTransport.newReader(active)
+                        while (isActive) {
+                            val line = reader.readLine() ?: break
+                            if (!connectedOnce) {
+                                connectedOnce = true
+                                confirmEndpointSession(target, target.name)
+                            }
+                            when (val message = RemoteAutomationProtocol.decode(line)) {
+                                is RemoteProtocolMessage.StateUpdate -> applyObservedState(message)
+                                is RemoteProtocolMessage.PingResult -> applyObservedHeartbeat(target, message)
+                                else -> Unit
+                            }
+                        }
+                    } finally {
+                        heartbeatJob.cancel()
                     }
                 }
             }
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
-            // 소켓 타임아웃/EOF/연결 재설정 시 루프에서 자동 복구합니다.
+            // 소켓 타임아웃/EOF/연결 재설정 시 유예 기반 자동 복구로 넘어갑니다.
         } finally {
             synchronized(observeSocketLock) {
-                isObserveStreamAlive = false
-                observeSocket = null
+                if (observeSocket === activeSocket) {
+                    isObserveStreamAlive = false
+                    observeSocket = null
+                }
             }
         }
         return connectedOnce
@@ -409,18 +553,17 @@ internal class RemoteSenderConnectionManager(
             observedRequestId = heartbeat.activeRequestId
         }
         val deviceName = heartbeat.deviceName.ifBlank { target.name }
-        RemoteAutomationStateHub.update { current ->
-            if (current.mode != AutomationMode.SENDER) return@update current
-            if (!current.isPaired || current.discoveredDeviceName != deviceName) {
-                current.copy(
-                    discoveredDeviceName = deviceName,
-                    isPaired = true,
-                    connectionMessage = "$deviceName 연결됨"
-                )
-            } else {
-                current
-            }
-        }
+        val host = target.address.hostAddress.orEmpty()
+        applyStateEvent(
+            SenderConnectionEvent.SessionHeartbeat(
+                endpoint = ConnectedEndpointInfo(
+                    receiverId = target.receiverId,
+                    host = host,
+                    port = target.port
+                ),
+                deviceName = deviceName
+            )
+        )
     }
 
     private fun closeObserveSocket() {
@@ -436,92 +579,65 @@ internal class RemoteSenderConnectionManager(
     private fun onServiceResolved(resolved: RemoteEndpoint) {
         if (resolved.receiverId == store.installationId()) return
         if (RemoteAutomationStateHub.status.value.mode != AutomationMode.SENDER) return
-        resolved.address.hostAddress?.let { host ->
+        val candidate = resolved.toCandidate()
+        val addressChanged = candidateBook.recordDiscovered(candidate)
+        if (candidate.host.isNotBlank() && (candidate.isIpv4 || store.lastEndpoint() == null)) {
             store.saveLastEndpoint(
                 SavedRemoteEndpoint(
                     receiverId = resolved.receiverId,
                     name = resolved.name,
-                    host = host,
+                    host = candidate.host,
                     port = resolved.port
                 )
             )
         }
-        val previous = currentEndpoint
-        currentEndpoint = resolved
-        if (previous != null && (previous.address != resolved.address || previous.port != resolved.port)) {
-            closeObserveSocket()
-        }
+
         val isUserDisconnected = store.isUserDisconnected()
         val wantsReconnect = pendingReconnect && !isUserDisconnected
-        if (!resolved.isPaired && wantsReconnect) {
-            RemoteAutomationStateHub.update {
-                if (it.mode == AutomationMode.SENDER) {
-                    it.copy(
-                        discoveredDeviceName = resolved.name,
-                        isPaired = false,
-                        connectionMessage = "${resolved.name} 연결 중..."
+        val phase = applyStateEvent(
+            SenderConnectionEvent.CandidateDiscovered(
+                deviceName = resolved.name,
+                isReceiverPaired = resolved.isPaired,
+                wantsAutoReconnect = wantsReconnect
+            )
+        )
+
+        if (phase is SenderConnectionPhase.Connected && phase.endpoint.receiverId == resolved.receiverId) {
+            val endpointChanged = phase.endpoint.host != candidate.host || phase.endpoint.port != resolved.port
+            if (addressChanged && endpointChanged && wifiMonitor.isWifiConnected()) {
+                scope.launch(Dispatchers.IO) {
+                    val moved = probeEndpointOrDefaultPort(
+                        host = resolved.address,
+                        port = resolved.port,
+                        reconnect = true
                     )
-                } else {
-                    it
+                    if (moved) {
+                        closeObserveSocket()
+                        wakeUpLoop()
+                    }
                 }
-            }
-            scope.launch(Dispatchers.IO) {
-                probeEndpointOrDefaultPort(resolved.address, resolved.port, reconnect = true)
             }
             return
         }
 
-        val isPaired = !isUserDisconnected && resolved.isPaired
-        if (isPaired) {
-            pendingReconnect = false
-        }
-        RemoteAutomationStateHub.update {
-            if (it.mode == AutomationMode.SENDER) {
-                it.copy(
-                    discoveredDeviceName = resolved.name,
-                    isPaired = isPaired,
-                    connectionMessage = if (isPaired) {
-                        "${resolved.name} 연결됨"
-                    } else {
-                        "${resolved.name} 발견됨 · 재연결을 눌러주세요."
-                    }
-                )
-            } else {
-                it
+        if (!isUserDisconnected) {
+            if (!resolved.isPaired && wantsReconnect) {
+                scope.launch(Dispatchers.IO) {
+                    probeEndpointOrDefaultPort(resolved.address, resolved.port, reconnect = true)
+                }
+            } else if (resolved.isPaired) {
+                wakeUpLoop()
             }
-        }
-        if (isPaired) {
-            wakeUpLoop()
         }
     }
 
+    /** mDNS onServiceLost는 탐색 후보 목록에서만 제거하며 실제 연결 상태를 절대 끊지 않습니다. */
     private fun onServiceLost(serviceName: String) {
-        if (RemoteAutomationStateHub.status.value.mode != AutomationMode.SENDER) return
-        // 상시 TCP 관찰 스트림이 살아있다면 mDNS onServiceLost는 절전·패킷 유실 오탐이므로 무시합니다.
-        if (isObserveStreamAlive) return
-        val current = currentEndpoint ?: return
-        if (current.name != serviceName) return
-        scope.launch(Dispatchers.IO) {
-            if (RemoteAutomationStateHub.status.value.mode != AutomationMode.SENDER) return@launch
-            if (wifiMonitor.isWifiConnected() &&
-                probeEndpointOrDefaultPort(current.address, current.port, reconnect = false)
-            ) {
-                return@launch
-            }
-            if (currentEndpoint?.receiverId == current.receiverId && !isObserveStreamAlive) {
-                markConnectionLost()
-            }
-        }
+        candidateBook.markDiscoveryLost(serviceName)
     }
 
     private fun onDiscoveryError(message: String) {
-        RemoteAutomationStateHub.update {
-            if (it.mode == AutomationMode.SENDER && !it.canSend) {
-                it.copy(connectionMessage = message)
-            } else {
-                it
-            }
-        }
+        applyStateEvent(SenderConnectionEvent.DiscoveryError(message))
     }
 
     private fun handleWifiChanged() {
@@ -530,66 +646,50 @@ internal class RemoteSenderConnectionManager(
         autoRecoverJob?.cancel()
         autoRecoverJob = scope.launch(Dispatchers.IO) {
             delay(WIFI_RECOVER_DEBOUNCE_MS)
-            if (!isManualRetryInProgress &&
-                RemoteAutomationStateHub.status.value.mode == AutomationMode.SENDER &&
-                !store.isUserDisconnected() &&
-                wifiMonitor.isWifiConnected()
+            if (isManualRetryInProgress ||
+                RemoteAutomationStateHub.status.value.mode != AutomationMode.SENDER ||
+                store.isUserDisconnected() ||
+                !wifiMonitor.isWifiConnected()
             ) {
-                lastAutoRecoverElapsedMs = SystemClock.elapsedRealtime()
-                closeObserveSocket()
-                triggerFastRecoverAndRestart()
+                return@launch
             }
+            lastAutoRecoverElapsedMs = SystemClock.elapsedRealtime()
+            applyStateEvent(SenderConnectionEvent.WifiAvailable)
+            val activeEndpoint = currentEndpoint
+            if (isObserveStreamAlive && activeEndpoint != null) {
+                val alive = probeEndpointOrDefaultPort(
+                    host = activeEndpoint.address,
+                    port = activeEndpoint.port,
+                    reconnect = false
+                )
+                if (alive) {
+                    return@launch
+                }
+            }
+            closeObserveSocket()
+            triggerFastRecoverAndRestart()
         }
     }
 
     private fun handleWifiLost() {
         closeObserveSocket()
-        currentEndpoint = null
         autoRecoverJob?.cancel()
-        RemoteAutomationStateHub.update {
-            if (it.mode == AutomationMode.SENDER) {
-                it.copy(
-                    discoveredDeviceName = "",
-                    isPaired = false,
-                    connectionMessage = "Wi-Fi에 연결되어 있지 않습니다."
-                )
-            } else {
-                it
-            }
+        val next = applyStateEvent(SenderConnectionEvent.WifiLost(SystemClock.elapsedRealtime()))
+        if (next is SenderConnectionPhase.Disconnected) {
+            candidateBook.clearConfirmed()
+            currentEndpoint = null
         }
-    }
-
-    private fun markConnectionLost() {
-        currentEndpoint = null
-        RemoteAutomationStateHub.update {
-            if (it.mode == AutomationMode.SENDER) {
-                it.copy(
-                    discoveredDeviceName = "",
-                    isPaired = false,
-                    connectionMessage = if (wifiMonitor.isWifiConnected()) {
-                        "S25 FE를 찾지 못했습니다. 수신 모드와 Wi-Fi를 확인해주세요."
-                    } else {
-                        "Wi-Fi에 연결되어 있지 않습니다."
-                    }
-                )
-            } else {
-                it
-            }
-        }
+        wakeUpLoop()
     }
 
     private suspend fun triggerFastRecoverAndRestart() {
         if (!wifiMonitor.isWifiConnected() || store.isUserDisconnected()) return
-        val candidate = currentEndpoint ?: store.lastEndpoint()?.toRemoteEndpointOrNull()
         coroutineScope {
-            if (candidate != null) {
-                launch {
-                    probeEndpointOrDefaultPort(
-                        host = candidate.address,
-                        port = candidate.port,
-                        reconnect = true
-                    )
-                }
+            launch {
+                tryProbeOrderedCandidates(
+                    reconnect = true,
+                    timeoutMillis = RemoteAutomationProtocol.FAST_PROBE_TIMEOUT_MS
+                )
             }
             launch { discovery.restart() }
         }
@@ -606,17 +706,19 @@ internal class RemoteSenderConnectionManager(
         ) {
             return currentEndpoint
         }
-        val saved = store.lastEndpoint()?.toRemoteEndpointOrNull()
-        if (saved != null &&
-            (saved.address != failedTarget.address || saved.port != failedTarget.port) &&
-            probeEndpointOrDefaultPort(
-                host = saved.address,
-                port = saved.port,
-                reconnect = true,
-                timeoutMillis = RECOVER_PROBE_TIMEOUT_MS
-            )
-        ) {
-            return currentEndpoint
+        val candidates = candidateBook.orderedCandidates()
+        for (candidate in candidates) {
+            val addr = runCatching { InetAddress.getByName(candidate.host) }.getOrNull() ?: continue
+            if (addr == failedTarget.address && candidate.port == failedTarget.port) continue
+            if (probeEndpointOrDefaultPort(
+                    host = addr,
+                    port = candidate.port,
+                    reconnect = true,
+                    timeoutMillis = RECOVER_PROBE_TIMEOUT_MS
+                )
+            ) {
+                return currentEndpoint
+            }
         }
         discovery.restart()
         val resolved = withTimeoutOrNull(QUICK_RECOVER_DISCOVERY_WAIT_MS) {
@@ -625,6 +727,28 @@ internal class RemoteSenderConnectionManager(
             }
         }
         return if (resolved?.canSend == true) currentEndpoint else null
+    }
+
+    private fun tryProbeOrderedCandidates(
+        reconnect: Boolean,
+        timeoutMillis: Int
+    ): Boolean {
+        val candidates = buildList {
+            addAll(candidateBook.orderedCandidates())
+            if (isEmpty()) {
+                store.lastEndpoint()?.toRemoteEndpointOrNull()?.toCandidate()?.let {
+                    candidateBook.seedSaved(it)
+                    add(it)
+                }
+            }
+        }
+        for (candidate in candidates) {
+            val addr = runCatching { InetAddress.getByName(candidate.host) }.getOrNull() ?: continue
+            if (probeEndpointOrDefaultPort(addr, candidate.port, reconnect, timeoutMillis)) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun probeEndpointOrDefaultPort(
@@ -638,7 +762,8 @@ internal class RemoteSenderConnectionManager(
             port = port,
             senderId = store.installationId(),
             reconnect = reconnect,
-            timeoutMillis = timeoutMillis
+            timeoutMillis = timeoutMillis,
+            wifiNetwork = wifiMonitor.currentWifiNetwork()
         ) ?: return false
         if (!pingResult.ready || pingResult.receiverId.isBlank() || pingResult.receiverId == store.installationId()) {
             return false
@@ -652,31 +777,63 @@ internal class RemoteSenderConnectionManager(
             port = resolvedPort,
             isPaired = true
         )
-        currentEndpoint = resolved
+        confirmEndpointSession(resolved, resolvedName)
+        wakeUpLoop()
+        return true
+    }
+
+    private fun confirmEndpointSession(endpoint: RemoteEndpoint, deviceName: String) {
+        val candidate = endpoint.toCandidate().copy(name = deviceName, isReceiverPaired = true)
+        candidateBook.recordConfirmed(candidate)
+        currentEndpoint = endpoint.copy(name = deviceName, isPaired = true)
         pendingReconnect = false
-        host.hostAddress?.let { ip ->
+        if (candidate.host.isNotBlank()) {
             store.saveLastEndpoint(
                 SavedRemoteEndpoint(
-                    receiverId = resolved.receiverId,
-                    name = resolved.name,
-                    host = ip,
-                    port = resolved.port
+                    receiverId = candidate.receiverId,
+                    name = deviceName,
+                    host = candidate.host,
+                    port = candidate.port
                 )
             )
         }
-        RemoteAutomationStateHub.update {
-            if (it.mode == AutomationMode.SENDER) {
-                it.copy(
-                    discoveredDeviceName = resolved.name,
-                    isPaired = true,
-                    connectionMessage = "${resolved.name} 연결됨"
-                )
+        applyStateEvent(
+            SenderConnectionEvent.SessionEstablished(
+                endpoint = ConnectedEndpointInfo(
+                    receiverId = candidate.receiverId,
+                    host = candidate.host,
+                    port = candidate.port
+                ),
+                deviceName = deviceName
+            )
+        )
+    }
+
+    private fun currentPhase(): SenderConnectionPhase = synchronized(stateLock) { stateMachine.phase }
+
+    private fun applyStateEvent(event: SenderConnectionEvent): SenderConnectionPhase {
+        val next = synchronized(stateLock) { stateMachine.onEvent(event) }
+        publishProjection(next)
+        return next
+    }
+
+    private fun publishProjection(phase: SenderConnectionPhase) {
+        val projection = phase.toUiProjection()
+        RemoteAutomationStateHub.update { current ->
+            if (current.mode != AutomationMode.SENDER) return@update current
+            if (current.isPaired == projection.isPaired &&
+                current.discoveredDeviceName == projection.discoveredDeviceName &&
+                current.connectionMessage == projection.connectionMessage
+            ) {
+                current
             } else {
-                it
+                current.copy(
+                    isPaired = projection.isPaired,
+                    discoveredDeviceName = projection.discoveredDeviceName,
+                    connectionMessage = projection.connectionMessage
+                )
             }
         }
-        wakeUpLoop()
-        return true
     }
 
     private suspend fun waitOrWakeUp(timeoutMillis: Long) {
@@ -688,6 +845,15 @@ internal class RemoteSenderConnectionManager(
     private fun wakeUpLoop() {
         wakeUpSignal.trySend(Unit)
     }
+
+    private fun RemoteEndpoint.toCandidate(): EndpointCandidate = EndpointCandidate(
+        receiverId = receiverId,
+        name = name,
+        host = address.hostAddress.orEmpty(),
+        port = port,
+        isIpv4 = address is Inet4Address,
+        isReceiverPaired = isPaired
+    )
 
     private fun SavedRemoteEndpoint.toRemoteEndpointOrNull(): RemoteEndpoint? {
         val addr = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return null
@@ -707,35 +873,12 @@ internal class RemoteSenderConnectionManager(
         private const val QUICK_RECOVER_DISCOVERY_WAIT_MS = 2_000L
         private const val OBSERVE_CONNECT_TIMEOUT_MS = 3_000
         private const val RECOVER_PROBE_TIMEOUT_MS = 2_500
-        private val QUICK_RECONNECT_DELAYS_MS = longArrayOf(600L, 1_200L)
+        private const val WIFI_TEMP_WAIT_MS = 500L
+        private val GRACE_RETRY_DELAYS_MS = longArrayOf(300L, 700L, 1_200L, 1_800L)
         private const val IDLE_POLL_MS = 3_000L
         private const val RECONNECT_INITIAL_MS = 2_000L
         private const val RECONNECT_SECOND_MS = 4_000L
         private const val RECONNECT_MAX_MS = 8_000L
         private const val DISCOVERY_RESTART_EVERY = 2
-    }
-}
-
-internal object RemoteObservedStatePolicy {
-    /**
-     * 상시 관찰 스트림이 수신한 상태를 현재 UI 상태에 반영할지 판별합니다.
-     * - Idle 스냅샷은 현재 실행 중(Running)일 때만 반영해 기존 완료/중지/실패 표시를 보호합니다.
-     * - 종료 상태(Success/Stopped/Failure)는 실행 중이거나 요청 ID가 일치할 때만 반영해
-     *   유휴 상태에서 새로 붙은 송신기에 오래된 최근 종료 스냅샷이 덮어씌워지는 현상을 막습니다.
-     */
-    fun shouldApply(
-        currentState: AutomationRunState,
-        observedRequestId: String?,
-        update: RemoteProtocolMessage.StateUpdate
-    ): Boolean {
-        return when {
-            update.state is AutomationRunState.Idle -> currentState is AutomationRunState.Running
-            update.state.isTerminal() -> {
-                currentState is AutomationRunState.Running ||
-                    update.requestId.isBlank() ||
-                    (observedRequestId != null && update.requestId == observedRequestId)
-            }
-            else -> true
-        }
     }
 }

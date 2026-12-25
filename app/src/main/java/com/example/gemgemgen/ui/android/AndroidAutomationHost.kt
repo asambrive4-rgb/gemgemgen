@@ -251,13 +251,15 @@ fun AndroidAutomationHost(container: AndroidAppContainer) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // 스플릿/멀티윈도우: 다른 창을 탭해 우리 창이 포커스를 잃으면 커서·키보드 즉시 해제. (초기 시작 시점 중복 트리거 방지)
+    // 스플릿/멀티윈도우: 창 포커스를 잃으면 커서·키보드를 해제하고, 다시 얻으면 원격 연결 상태를 점검.
     LaunchedEffect(windowInfo) {
         snapshotFlow { windowInfo.isWindowFocused }
             .distinctUntilChanged()
             .drop(1)
             .collect { focused ->
-                if (!focused) {
+                if (focused) {
+                    automationViewModel.onForegroundResumed()
+                } else {
                     clearInputFocus()
                 }
             }

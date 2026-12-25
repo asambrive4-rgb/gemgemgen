@@ -1,4 +1,4 @@
-// 역할: 일반 모드에서 같은 Wi-Fi의 상대 일반 모드 기기를 전용 mDNS·고속 프로브로 자동 탐색·유지하고 원격 Gemini 계정 전환 명령을 전송합니다.
+// 역할: 일반 모드에서 같은 Wi-Fi의 상대 일반 모드 기기를 Wi-Fi 바인딩된 전용 mDNS·고속 프로브로 자동 탐색·유지(유실 재확인 포함)하고 원격 Gemini 계정 전환 명령을 전송합니다.
 package com.example.gemgemgen.remote.android
 
 import android.content.Context
@@ -169,7 +169,8 @@ internal class NormalPeerConnectionManager(
         val firstAttempt = RemoteSocketTransport.requestOnce(
             target = initialTarget,
             request = request,
-            timeoutMillis = SWITCH_ACCOUNT_SOCKET_TIMEOUT_MS
+            timeoutMillis = SWITCH_ACCOUNT_SOCKET_TIMEOUT_MS,
+            wifiNetwork = wifiMonitor.currentWifiNetwork()
         )
         if (firstAttempt.isSuccess) return firstAttempt
         val error = firstAttempt.exceptionOrNull()
@@ -180,7 +181,8 @@ internal class NormalPeerConnectionManager(
         return RemoteSocketTransport.requestOnce(
             target = recovered,
             request = request,
-            timeoutMillis = SWITCH_ACCOUNT_SOCKET_TIMEOUT_MS
+            timeoutMillis = SWITCH_ACCOUNT_SOCKET_TIMEOUT_MS,
+            wifiNetwork = wifiMonitor.currentWifiNetwork()
         )
     }
 
@@ -322,6 +324,14 @@ internal class NormalPeerConnectionManager(
             ) {
                 return@launch
             }
+            // 일시적 mDNS 오탐·순간 흔들림을 흡수하기 위해 1회 더 확인한 뒤에만 연결 해제 처리합니다.
+            delay(SERVICE_LOST_RECHECK_DELAY_MS)
+            if (!isStarted || store.mode() != AutomationMode.NORMAL) return@launch
+            if (wifiMonitor.isWifiConnected() &&
+                probePeerEndpoint(current.address, current.port, timeoutMillis = RECOVER_PROBE_TIMEOUT_MS)
+            ) {
+                return@launch
+            }
             if (currentEndpoint?.receiverId == current.receiverId) {
                 markPeerDisconnected()
             }
@@ -369,7 +379,8 @@ internal class NormalPeerConnectionManager(
             senderId = store.installationId(),
             reconnect = false,
             timeoutMillis = timeoutMillis,
-            defaultPort = SharedDefaults.DEFAULT_NORMAL_PEER_PORT
+            defaultPort = SharedDefaults.DEFAULT_NORMAL_PEER_PORT,
+            wifiNetwork = wifiMonitor.currentWifiNetwork()
         ) ?: return false
         if (!pingResult.ready || pingResult.receiverId.isBlank() || pingResult.receiverId == store.installationId()) {
             return false
@@ -451,6 +462,7 @@ internal class NormalPeerConnectionManager(
     companion object {
         private const val REFRESH_COOLDOWN_MS = 3_000L
         private const val WIFI_RECOVER_DEBOUNCE_MS = 400L
+        private const val SERVICE_LOST_RECHECK_DELAY_MS = 800L
         private const val QUICK_RECOVER_WAIT_MS = 2_500L
         private const val RECOVER_PROBE_TIMEOUT_MS = 2_500
         private const val SWITCH_ACCOUNT_SOCKET_TIMEOUT_MS = 45_000

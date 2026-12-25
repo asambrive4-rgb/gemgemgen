@@ -100,12 +100,12 @@ class AutomationUiStateTest {
     }
 
     @Test
-    fun canCloseSelfApp_blockedWhileMaintenanceBusy() {
+    fun canArrangeDexWindow_blockedWhileMaintenanceBusy() {
         assertFalse(
             AutomationUiState(
                 environmentStatus = readyEnvironment(),
                 maintenanceState = MaintenanceState(isBusy = true)
-            ).canCloseSelfApp
+            ).canArrangeDexWindow
         )
     }
 
@@ -138,31 +138,31 @@ class AutomationUiStateTest {
     }
 
     @Test
-    fun canCloseSelfApp_requiresIdleState_withoutAccessibilityOrGeminiInstall() {
+    fun canArrangeDexWindow_requiresAccessibilityAndIdleInNormalMode() {
         assertTrue(
             AutomationUiState(
                 environmentStatus = readyEnvironment().copy(isGeminiInstalled = false)
-            ).canCloseSelfApp
+            ).canArrangeDexWindow
         )
 
-        assertTrue(
+        assertFalse(
             AutomationUiState(
                 environmentStatus = readyEnvironment().copy(isAccessibilityServiceEnabled = false)
-            ).canCloseSelfApp
+            ).canArrangeDexWindow
         )
 
         assertFalse(
             AutomationUiState(
                 environmentStatus = readyEnvironment(),
                 automationState = AutomationRunState.Running("실행 중")
-            ).canCloseSelfApp
+            ).canArrangeDexWindow
         )
 
         assertFalse(
             AutomationUiState(
                 environmentStatus = readyEnvironment(),
                 maintenanceState = MaintenanceState(isBusy = true)
-            ).canCloseSelfApp
+            ).canArrangeDexWindow
         )
     }
 

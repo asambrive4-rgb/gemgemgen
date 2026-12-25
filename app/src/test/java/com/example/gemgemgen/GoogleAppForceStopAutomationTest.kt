@@ -1,4 +1,4 @@
-// 역할: Google 앱 상세 설정 화면 강제 중지, App Info 하단 바 오클릭 방지 및 다이얼로그 컨텍스트 기반 노드 매칭, 쿨다운 기반 설정 창 닫기 정책 및 삼성 DeX 창 닫기 식별자·경계 매칭 로직을 검증합니다.
+// 역할: Google 앱 상세 설정 화면 강제 중지, App Info 하단 바 오클릭 방지 및 다이얼로그 컨텍스트 기반 노드 매칭, 직전 포커스 재검증·실행 후 시각 기반 쿨다운 설정 창 닫기 및 삼성 DeX 창 닫기 식별자·경계 매칭 로직을 검증합니다.
 package com.example.gemgemgen
 
 import com.example.gemgemgen.automation.android.ForceStopCandidateNode
@@ -6,8 +6,11 @@ import com.example.gemgemgen.automation.android.ForceStopCloseSettingsAction
 import com.example.gemgemgen.automation.android.ForceStopCloseSettingsPolicy
 import com.example.gemgemgen.automation.android.ForceStopNodeLabels
 import com.example.gemgemgen.automation.android.ForceStopNodeMatcher
+import com.example.gemgemgen.automation.android.GoogleAppForceStopAutomation
 import com.example.gemgemgen.automation.android.WindowRect
 import com.example.gemgemgen.automation.android.isTopRightCaptionCloseBounds
+import com.example.gemgemgen.automation.usecase.MemoryCleanupResult
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -327,5 +330,111 @@ class GoogleAppForceStopAutomationTest {
                 nowMillis = 1_000L + ForceStopCloseSettingsPolicy.CLOSE_ACTION_COOLDOWN_MS
             )
         )
+    }
+
+    @Test
+    fun closeSettingsLoop_skipsPerformBackWhenFocusMovesToHostBeforeBack() = runBlocking {
+        var now = 1_000L
+        var backCalls = 0
+        var packageChecks = 0
+        val packageSequence = listOf("com.android.settings", "com.example.gemgemgen")
+
+        val automation = GoogleAppForceStopAutomation(
+            rootProvider = { null },
+            allRootsProvider = { emptyList() },
+            currentPackageProvider = {
+                packageSequence.getOrElse(packageChecks++) { "com.example.gemgemgen" }
+            },
+            performBack = {
+                backCalls += 1
+                true
+            },
+            launchDetails = { true },
+            labels = labels,
+            waitForNextCheck = { waitMs -> now += minOf(waitMs, 50L) },
+            settleDelay = { waitMs -> now += waitMs },
+            uptimeMillisProvider = { now }
+        )
+
+        val result = automation.closeSettingsLoop(phaseStartedAtMillis = now)
+
+        assertEquals(MemoryCleanupResult.Success, result)
+        assertEquals(0, backCalls)
+    }
+
+    @Test
+    fun closeSettingsLoop_stampsCooldownAfterSlowPerformBackSoSecondBackWaitsFullCooldown() = runBlocking {
+        var now = 1_000L
+        var allRootsCalls = 0
+        val backTimestamps = mutableListOf<Long>()
+        var currentPkg: String? = "com.android.settings"
+
+        val automation = GoogleAppForceStopAutomation(
+            rootProvider = { null },
+            allRootsProvider = {
+                allRootsCalls += 1
+                now += 150L
+                emptyList()
+            },
+            currentPackageProvider = { currentPkg },
+            performBack = {
+                backTimestamps += now
+                now += 100L
+                if (backTimestamps.size == 2) {
+                    currentPkg = null
+                }
+                true
+            },
+            launchDetails = { true },
+            labels = labels,
+            waitForNextCheck = { waitMs -> now += minOf(waitMs, 50L) },
+            settleDelay = { waitMs -> now += waitMs },
+            uptimeMillisProvider = { now }
+        )
+
+        val result = automation.closeSettingsLoop(phaseStartedAtMillis = now)
+
+        assertEquals(MemoryCleanupResult.Success, result)
+        assertEquals(2, backTimestamps.size)
+        val firstBackCompletedAt = backTimestamps[0] + 100L
+        assertTrue(
+            "Expected second back (${backTimestamps[1]}) to wait full cooldown (${ForceStopCloseSettingsPolicy.CLOSE_ACTION_COOLDOWN_MS}ms) after first back completed ($firstBackCompletedAt)",
+            backTimestamps[1] - firstBackCompletedAt >= ForceStopCloseSettingsPolicy.CLOSE_ACTION_COOLDOWN_MS
+        )
+        // 1회차 뒤로가기 스냅샷 + 2회차 뒤로가기 스냅샷 + 종료 완료 확인 스냅샷 (쿨다운 중 16회 웨이크업에서는 0회 호출)
+        assertEquals(3, allRootsCalls)
+    }
+
+    @Test
+    fun closeSettingsLoop_singleBackCloseAndReturn_succeedsWithSingleAllRootsSnapshot() = runBlocking {
+        var now = 1_000L
+        var allRootsCalls = 0
+        var backCalls = 0
+        var currentPkg: String? = "com.android.settings"
+
+        val automation = GoogleAppForceStopAutomation(
+            rootProvider = { null },
+            allRootsProvider = {
+                allRootsCalls += 1
+                emptyList()
+            },
+            currentPackageProvider = { currentPkg },
+            performBack = {
+                backCalls += 1
+                currentPkg = null
+                true
+            },
+            launchDetails = { true },
+            labels = labels,
+            waitForNextCheck = { waitMs -> now += minOf(waitMs, 50L) },
+            settleDelay = { waitMs -> now += waitMs },
+            uptimeMillisProvider = { now }
+        )
+
+        val result = automation.closeSettingsLoop(phaseStartedAtMillis = now)
+
+        assertEquals(MemoryCleanupResult.Success, result)
+        assertEquals(1, backCalls)
+        assertEquals(2, allRootsCalls)
     }
 }
