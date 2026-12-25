@@ -1,4 +1,4 @@
-// 역할: 이벤트 반응형 접근성 신호, 제스처 주입, 자동화 실패 진단 로그 기록 및 코루틴 기반 메모리 정리·계정 자동 전환 인프라 게이트웨이를 제공하는 접근성 서비스
+// 역할: 이벤트 반응형 접근성 신호, windowEventSeq 기반 루트 캐시, 제스처 주입, 자동화 실패 진단 로그 기록 및 코루틴 기반 메모리 정리·계정 자동 전환 인프라 게이트웨이를 제공하는 접근성 서비스
 package com.example.gemgemgen.automation.android
 
 import android.accessibilityservice.AccessibilityService
@@ -13,6 +13,7 @@ import android.content.Intent
 import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.gemgemgen.automation.domain.AutomationRunState
@@ -51,6 +52,12 @@ class GeminiAccessibilityService : AccessibilityService() {
     @Volatile
     private var windowEventSeq: Long = 0L
     @Volatile
+    private var isWindowEventTrackingEnabled: Boolean = false
+    private val rootCacheLock = Any()
+    private var cachedRoots: List<AccessibilityNodeInfo>? = null
+    private var cachedRootsEventSeq: Long = -1L
+    private var cachedRootsFetchedAtMillis: Long = 0L
+    @Volatile
     private var isPromptAutomationActive: Boolean = false
     private var memoryCleanupJob: Job? = null
     private var memoryCleanupTearDownReason: String? = null
@@ -67,7 +74,7 @@ class GeminiAccessibilityService : AccessibilityService() {
     }
 
     private fun recordAutomationFailure(category: String, step: String?, message: String) {
-        val roots = runCatching { freshAllRoots() }.getOrDefault(emptyList())
+        val roots = runCatching { freshAllRoots(forceRefresh = true) }.getOrDefault(emptyList())
         val activePackage = roots.firstOrNull()?.packageName?.toString()
         failureLogger.recordFailure(
             category = category,
@@ -78,16 +85,50 @@ class GeminiAccessibilityService : AccessibilityService() {
         )
     }
 
+    private fun invalidateRootCache() {
+        synchronized(rootCacheLock) {
+            cachedRoots = null
+            cachedRootsEventSeq = -1L
+            cachedRootsFetchedAtMillis = 0L
+        }
+    }
+
     private fun freshActiveRoot(): AccessibilityNodeInfo? {
+        invalidateRootCache()
         runCatching { clearCache() }
         return runCatching { rootInActiveWindow }.getOrNull()
     }
 
-    private fun freshAllRoots(): List<AccessibilityNodeInfo> {
+    private fun freshAllRoots(forceRefresh: Boolean = false): List<AccessibilityNodeInfo> {
+        val now = SystemClock.uptimeMillis()
+        val currentSeq = windowEventSeq
+        if (!forceRefresh) {
+            synchronized(rootCacheLock) {
+                val snapshot = cachedRoots
+                if (AccessibilityRootCachePolicy.canReuseCachedRoots(
+                        isWindowEventTrackingEnabled = isWindowEventTrackingEnabled,
+                        hasCachedRoots = snapshot != null,
+                        cachedEventSeq = cachedRootsEventSeq,
+                        currentEventSeq = currentSeq,
+                        elapsedSinceFetchMs = now - cachedRootsFetchedAtMillis
+                    )
+                ) {
+                    return snapshot!!
+                }
+            }
+        }
         runCatching { clearCache() }
         val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
         val winRoots = runCatching { windows.mapNotNull { it.root } }.getOrNull().orEmpty()
-        return (listOfNotNull(activeRoot) + winRoots).distinct()
+        val result = (listOfNotNull(activeRoot) + winRoots).distinct()
+        if (isWindowEventTrackingEnabled) {
+            synchronized(rootCacheLock) {
+                cachedRoots = result
+                cachedRootsEventSeq = windowEventSeq
+                cachedRootsFetchedAtMillis = SystemClock.uptimeMillis()
+            }
+        }
+        return result
     }
 
     private fun isAnyAutomationJobActive(): Boolean {
@@ -122,6 +163,7 @@ class GeminiAccessibilityService : AccessibilityService() {
                 }
             },
             relaunchTargetApp = {
+                invalidateRootCache()
                 launchTargetAppPackage(
                     context = applicationContext,
                     packageName = AppDefaults.GEMINI_PACKAGE_NAME,
@@ -131,7 +173,8 @@ class GeminiAccessibilityService : AccessibilityService() {
             },
             onFailureRecorded = { step, message ->
                 recordAutomationFailure("PROMPT_GEMINI", step, message)
-            }
+            },
+            onCacheInvalidated = ::invalidateRootCache
         )
     }
     private val chatGptAutomation by lazy {
@@ -163,6 +206,10 @@ class GeminiAccessibilityService : AccessibilityService() {
     }
 
     private fun setWindowEventTracking(enabled: Boolean) {
+        isWindowEventTrackingEnabled = enabled
+        if (!enabled) {
+            invalidateRootCache()
+        }
         runCatching {
             serviceInfo = serviceInfo?.apply {
                 eventTypes = if (enabled) {
@@ -185,6 +232,7 @@ class GeminiAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event != null) {
             windowEventSeq += 1L
+            invalidateRootCache()
             windowChangeEvents.tryEmit(Unit)
         }
     }
@@ -236,6 +284,7 @@ class GeminiAccessibilityService : AccessibilityService() {
         clearInstance(this)
         isPromptAutomationActive = false
         setWindowEventTracking(enabled = false)
+        invalidateRootCache()
         memoryCleanupTearDownReason = reason
         memoryCleanupJob?.cancel()
         memoryCleanupJob = null
@@ -271,7 +320,7 @@ class GeminiAccessibilityService : AccessibilityService() {
             val deferred = serviceScope.async(Dispatchers.Main.immediate) {
                 GoogleAppForceStopAutomation(
                     rootProvider = ::freshActiveRoot,
-                    allRootsProvider = ::freshAllRoots,
+                    allRootsProvider = { freshAllRoots(forceRefresh = true) },
                     currentPackageProvider = { freshActiveRoot()?.packageName?.toString() },
                     performBack = { performGlobalAction(GLOBAL_ACTION_BACK) },
                     launchDetails = launchDashboard,
@@ -338,11 +387,21 @@ class GeminiAccessibilityService : AccessibilityService() {
                     targetAlias = targetAlias,
                     returnToHostApp = returnToHostApp,
                     nodeFinder = nodeFinder,
-                    performBack = { performGlobalAction(GLOBAL_ACTION_BACK) },
+                    performBack = {
+                        invalidateRootCache()
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                    },
                     tapCoordinates = { x, y, onCompleted -> tapCoordinates(x, y, onCompleted) },
-                    launchGemini = launchGemini,
-                    launchHostApp = launchHostApp,
-                    waitForNextCheck = ::awaitWindowChangeOrTimeout
+                    launchGemini = {
+                        invalidateRootCache()
+                        launchGemini()
+                    },
+                    launchHostApp = {
+                        invalidateRootCache()
+                        launchHostApp()
+                    },
+                    waitForNextCheck = ::awaitWindowChangeOrTimeout,
+                    onInvalidateRootCache = ::invalidateRootCache
                 ).execute()
             }
             accountSwitchJob = deferred
@@ -467,6 +526,7 @@ class GeminiAccessibilityService : AccessibilityService() {
             onCompleted?.invoke()
             return false
         }
+        invalidateRootCache()
         val tapPath = Path().apply {
             moveTo(x, y)
         }
@@ -504,6 +564,7 @@ class GeminiAccessibilityService : AccessibilityService() {
         ) {
             return false
         }
+        invalidateRootCache()
         val path = Path().apply {
             moveTo(startX, startY)
             if (startX != endX || startY != endY) {

@@ -169,6 +169,8 @@ fun GeminiAccountRowCard(
     onEditAccount: () -> Unit,
     onDeleteAccount: () -> Unit,
     onSwitchAccount: (() -> Unit)? = null,
+    isSwitchAccountEnabled: Boolean = true,
+    isSwitchingAccount: Boolean = false,
     onSwitchAndStartAccount: (() -> Unit)? = null,
     onReserveAccount: (() -> Unit)? = null,
     onSwitchNormalPeerAccount: (() -> Unit)? = null,
@@ -313,12 +315,30 @@ fun GeminiAccountRowCard(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (onSwitchAccount != null) {
+                        val isSwitchActiveStyle = isSwitchAccountEnabled || isSwitchingAccount
+                        val switchBg = if (isSwitchActiveStyle) {
+                            brandHighlightColor.copy(alpha = 0.16f)
+                        } else {
+                            AppTheme.colors.insetBed
+                        }
+                        val switchFg = if (isSwitchActiveStyle) {
+                            brandHighlightColor
+                        } else {
+                            AppTheme.colors.textSecondary.copy(alpha = 0.48f)
+                        }
+                        val switchStateDesc = when {
+                            isSwitchingAccount -> "전환 중"
+                            isSwitchAccountEnabled -> "사용 가능"
+                            else -> "사용 불가"
+                        }
                         AccountActionPillButton(
                             text = "전환",
                             icon = Icons.Default.SwapHoriz,
-                            containerColor = brandHighlightColor.copy(alpha = 0.16f),
-                            contentColor = brandHighlightColor,
+                            containerColor = switchBg,
+                            contentColor = switchFg,
                             contentDesc = "${entry.profile.displayAlias} 계정 전환",
+                            stateDesc = switchStateDesc,
+                            isLoading = isSwitchingAccount,
                             onClick = onSwitchAccount,
                             onLongClick = onSwitchAndStartAccount,
                             onLongClickLabel = if (onSwitchAndStartAccount != null) {

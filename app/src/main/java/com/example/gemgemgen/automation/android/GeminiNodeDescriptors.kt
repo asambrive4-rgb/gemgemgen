@@ -9,13 +9,34 @@ internal object GeminiNodeDescriptors {
     object Input {
         const val CHAT_INPUT_TEXT = "com.google.android.googlequicksearchbox:id/assistant_robin_chat_input_text"
         const val COLLAPSED_INPUT_HALF_SHEET = "com.google.android.googlequicksearchbox:id/assistant_robin_input_collapsed_text_half_sheet"
+        const val INPUT_COLLAPSED_ACTION_BAR = "com.google.android.googlequicksearchbox:id/assistant_robin_input_collapsed_action_bar"
+        const val CHAT_INPUT_CONTAINER = "com.google.android.googlequicksearchbox:id/assistant_robin_chat_input_container"
         const val CHAT_MODE_TOGGLE = "com.google.android.googlequicksearchbox:id/gemini_chat_input_chat_mode_toggle"
 
         val DEFAULT_INPUT_VIEW_IDS: List<String> = listOf(
             COLLAPSED_INPUT_HALF_SHEET,
             CHAT_INPUT_TEXT
         )
+        val DEFAULT_INPUT_BAR_CONTAINER_IDS: List<String> = listOf(
+            INPUT_COLLAPSED_ACTION_BAR,
+            CHAT_INPUT_CONTAINER
+        )
         val CHAT_MODE_TOGGLE_IDS: List<String> = listOf(CHAT_MODE_TOGGLE)
+    }
+
+    /**
+     * Gemini 정규 빈 새 채팅방(Zero State) 컨테이너 관련 리소스 ID
+     */
+    object ZeroState {
+        const val ZERO_STATE_CONTAINER = "com.google.android.googlequicksearchbox:id/assistant_zero_state_container"
+        const val ZERO_STATE_CONTENT_SHEET = "com.google.android.googlequicksearchbox:id/assistant_robin_zero_state_content_sheet"
+        const val ZERO_STATE_INPUT_FRAME = "com.google.android.googlequicksearchbox:id/assistant_robin_zero_state_input_frame_layout"
+
+        val DEFAULT_ZERO_STATE_CONTAINER_IDS: List<String> = listOf(
+            ZERO_STATE_CONTAINER,
+            ZERO_STATE_CONTENT_SHEET,
+            ZERO_STATE_INPUT_FRAME
+        )
     }
 
     /**
@@ -26,6 +47,9 @@ internal object GeminiNodeDescriptors {
         const val CHAT_INPUT_SEND_BUTTON = "com.google.android.googlequicksearchbox:id/assistant_robin_chat_input_send_button"
         const val INPUT_SEND_BUTTON_COMPOSE = "com.google.android.googlequicksearchbox:id/assistant_robin_input_send_button_compose"
         const val STOP_ICON_BUTTON_COMPOSE = "com.google.android.googlequicksearchbox:id/assistant_robin_stop_icon_button_compose"
+        const val VOICE_CHAT_BUTTON_COMPOSE = "com.google.android.googlequicksearchbox:id/assistant_robin_input_voice_chat_button_compose"
+        const val INPUT_BUTTON_CONTAINER = "com.google.android.googlequicksearchbox:id/assistant_robin_input_button_container"
+        const val INPUT_COMBINED_BUTTONS = "com.google.android.googlequicksearchbox:id/assistant_robin_input_combined_buttons"
 
         val DEFAULT_SEND_VIEW_IDS: List<String> = listOf(
             INPUT_SEND_BUTTON,
@@ -33,6 +57,16 @@ internal object GeminiNodeDescriptors {
         )
         val DEFAULT_COMPOSE_SEND_CONTAINER_IDS: List<String> = listOf(
             INPUT_SEND_BUTTON_COMPOSE
+        )
+        val DEFAULT_SEND_SLOT_CONTAINER_IDS: List<String> = listOf(
+            INPUT_BUTTON_CONTAINER,
+            INPUT_COMBINED_BUTTONS
+        )
+        val DEFAULT_STOP_CONTAINER_IDS: List<String> = listOf(
+            STOP_ICON_BUTTON_COMPOSE
+        )
+        val DEFAULT_VOICE_CONTAINER_IDS: List<String> = listOf(
+            VOICE_CHAT_BUTTON_COMPOSE
         )
     }
 
@@ -152,6 +186,35 @@ internal object GeminiNodeDescriptors {
         const val BOTTOM_SHEET_CONTAINER = "com.google.android.googlequicksearchbox:id/design_bottom_sheet"
         const val BOTTOM_SHEET_TOUCH_OUTSIDE = "com.google.android.googlequicksearchbox:id/touch_outside"
         const val BOTTOM_SHEET_DRAG_HANDLE = "com.google.android.googlequicksearchbox:id/assistant_robin_sources_item_source_drag_handle"
+    }
+
+    /**
+     * Gemini 화면을 가리는 서버 주도 디스커버리(정책 위반·공지 등) 카드 및 온보딩 환영 화면 관련 리소스 ID
+     */
+    object Overlay {
+        const val DISCOVERY_CARD_MAIN_SCROLL_VIEW = "com.google.android.googlequicksearchbox:id/assistant_robin_zero_state_server_driven_discovery_card_main_scroll_view"
+        const val DISCOVERY_CARD_BOTTOM_BUTTONS = "com.google.android.googlequicksearchbox:id/assistant_robin_zero_state_server_driven_discovery_card_bottom_buttons_container"
+        const val DISCOVERY_CARD_PRIMARY_BUTTON = "com.google.android.googlequicksearchbox:id/assistant_robin_zero_state_server_driven_discovery_card_primary_button"
+        const val DISCOVERY_CARD_SECONDARY_BUTTON = "com.google.android.googlequicksearchbox:id/assistant_robin_zero_state_server_driven_discovery_card_secondary_button"
+        const val ONBOARDING_ROOT_LAYOUT = "com.google.android.googlequicksearchbox:id/assistant_robin_onboarding_root_layout"
+        const val ONBOARDING_FOOTER_BUTTON_BAR = "com.google.android.googlequicksearchbox:id/assistant_robin_onboarding_screen_content_footer_button_bar"
+
+        val DISCOVERY_CARD_CONTAINER_IDS: List<String> = listOf(
+            DISCOVERY_CARD_MAIN_SCROLL_VIEW,
+            DISCOVERY_CARD_BOTTOM_BUTTONS
+        )
+        val DISCOVERY_CARD_PRIMARY_BUTTON_IDS: List<String> = listOf(
+            DISCOVERY_CARD_PRIMARY_BUTTON
+        )
+        val DISCOVERY_CARD_SECONDARY_BUTTON_IDS: List<String> = listOf(
+            DISCOVERY_CARD_SECONDARY_BUTTON
+        )
+        val ONBOARDING_CONTAINER_IDS: List<String> = listOf(
+            ONBOARDING_ROOT_LAYOUT
+        )
+        val ONBOARDING_FOOTER_CONTAINER_IDS: List<String> = listOf(
+            ONBOARDING_FOOTER_BUTTON_BAR
+        )
     }
 
     /**

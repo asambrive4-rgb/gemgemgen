@@ -1,4 +1,4 @@
-// 역할: 사이드바 열림/닫힘 상태, 신규 Hydrogen UI(우하단 '채팅' FAB·상단 '새 채팅') 1순위 및 구형 UI Fallback 경로에 따라 Gemini 앱 새 대화 전환 및 프롬프트 자동 전송을 수행합니다.
+// 역할: 단일 화면 상태 분류기(GeminiScreenClassifier)와 행동 플래너(GeminiPromptActionPlanner) 기반으로 Gemini 새 대화 전환(임시 채팅 1급 상태 분리·오버레이 재분류·툴바 미감지 시 사이드바 에스컬레이션) 및 프롬프트 자동 전송을 수행합니다.
 package com.example.gemgemgen.automation.android
 
 import android.os.SystemClock
@@ -21,7 +21,8 @@ internal class GeminiPromptAutomation(
     onActiveStateChanged: ((Boolean) -> Unit)? = null,
     isTargetAppForeground: (() -> Boolean)? = null,
     relaunchTargetApp: (() -> Boolean)? = null,
-    onFailureRecorded: ((step: String?, message: String) -> Unit)? = null
+    onFailureRecorded: ((step: String?, message: String) -> Unit)? = null,
+    private val onCacheInvalidated: (() -> Unit)? = null
 ) : AccessibilityPromptAutomation(
     coroutineScope = coroutineScope,
     dispatcher = dispatcher,
@@ -39,70 +40,138 @@ internal class GeminiPromptAutomation(
         inputResourceId = INPUT_RESOURCE_ID
     )
 
-    override fun onRunFinished() {
+    private var lastOverlayDismissAtMillis: Long = 0L
+
+    private fun invalidateNodeCaches() {
         nodeFinder.invalidateCache()
+        onCacheInvalidated?.invoke()
+    }
+
+    override fun onRunFinished() {
+        lastOverlayDismissAtMillis = 0L
+        invalidateNodeCaches()
     }
 
     override suspend fun openNewChat(
         newChatMode: NewChatMode,
         notifyState: suspend (AutomationRunState) -> Unit
     ): Boolean {
-        if (isSidebarOpenModeEnabled()) {
-            // 태블릿 가로 화면 등 사이드바가 항상 열려 있는 모드에서는
-            // 1회차(Initial)와 2회차 이후(Subsequent) 모두 '사이드바 열기'를 건너뛰고
-            // 열려 있는 사이드바 내 신규 UI '채팅' FAB(1순위) 또는 구형 UI '새 채팅'(2순위)을 바로 클릭합니다.
-            return clickSidebarNewChat(
-                notifyState = notifyState,
-                assumeSidebarOpen = true,
-                allowTargetRelaunch = newChatMode == NewChatMode.Initial
+        val isSidebarOpenMode = isSidebarOpenModeEnabled()
+        var overlayDismissRounds = 0
+        while (true) {
+            val state = GeminiScreenClassifier.classify(nodeFinder.observeScreen())
+            val plan = GeminiPromptActionPlanner.planNewChatAction(
+                state = state,
+                newChatMode = newChatMode,
+                isSidebarOpenModeEnabled = isSidebarOpenMode
             )
-        }
-
-        return when (newChatMode) {
-            NewChatMode.Initial -> {
-                // 최초 1회 실행 시에는 이전 대화 잔류 상태나 임시채팅 오진입을 방지하기 위해
-                // 사이드바를 거쳐 정규 새 채팅으로 진입합니다. (이미 열려 있으면 재클릭 없이 바로 통과)
-                val sidebarOpened = clickSidebar(notifyState)
-                if (!sidebarOpened) {
-                    // 사이드바 열기가 끝내 실패한 비정상 화면일 경우에만 안전망(Fallback)으로 상단 툴바 시도
-                    return tryFallbackToolbarNewChat(notifyState)
+            when (plan) {
+                GeminiNewChatPlan.DISMISS_OVERLAY_AND_RECLASSIFY -> {
+                    if (overlayDismissRounds < GeminiPromptActionPlanner.MAX_OVERLAY_DISMISS_ROUNDS &&
+                        dismissBlockingOverlayIfPresent(notifyState)
+                    ) {
+                        overlayDismissRounds += 1
+                        continue
+                    }
+                    return executeOpenSidebarAndNewChat(notifyState)
                 }
-                clickSidebarNewChat(notifyState)
-            }
 
-            NewChatMode.Subsequent -> {
-                // 2회차 이후 반복 실행 시 사이드바가 이미 열려 있다면 닫았다 열지 않고 바로 사이드바 새 채팅을 클릭합니다.
-                if (nodeFinder.isSidebarOpen()) {
+                GeminiNewChatPlan.SKIP_ALREADY_READY -> {
+                    notifyState(AutomationRunState.Running("빈 새 채팅방 확인 — 바로 입력 진행"))
+                    return true
+                }
+
+                GeminiNewChatPlan.CLICK_SIDEBAR_NEW_CHAT -> {
                     return clickSidebarNewChat(
                         notifyState = notifyState,
-                        assumeSidebarOpen = true
+                        assumeSidebarOpen = true,
+                        allowTargetRelaunch = isSidebarOpenMode && newChatMode == NewChatMode.Initial
                     )
                 }
 
-                // 사이드바가 닫혀 있다면 불필요한 사이드바 개폐 오버헤드를 없애고 상단 툴바 또는 직접 새 채팅으로 신속 전환합니다.
-                if (tryToolbarNewChat(notifyState)) {
-                    true
-                } else {
-                    clickDirectNewChat(notifyState)
+                GeminiNewChatPlan.OPEN_SIDEBAR_AND_NEW_CHAT -> {
+                    return executeOpenSidebarAndNewChat(notifyState)
+                }
+
+                GeminiNewChatPlan.CLICK_TOOLBAR_NEW_CHAT_WITH_SIDEBAR_FALLBACK -> {
+                    return if (tryToolbarNewChat(notifyState)) {
+                        true
+                    } else {
+                        clickDirectNewChatOrEscalateToSidebar(notifyState)
+                    }
+                }
+
+                GeminiNewChatPlan.WAIT_TOOLBAR_OR_ESCALATE_TO_SIDEBAR -> {
+                    return clickDirectNewChatOrEscalateToSidebar(notifyState)
                 }
             }
         }
+    }
+
+    private suspend fun executeOpenSidebarAndNewChat(
+        notifyState: suspend (AutomationRunState) -> Unit
+    ): Boolean {
+        val sidebarOpened = clickSidebar(notifyState)
+        if (!sidebarOpened) {
+            return tryFallbackToolbarNewChat(notifyState)
+        }
+        return clickSidebarNewChat(notifyState)
     }
 
     override suspend fun recoverFromInputFailure(
         notifyState: suspend (AutomationRunState) -> Unit
     ) {
-        // 이전 오류 화면(안전 가이드라인 경고 등)에 갇히지 않도록 고정 진입점("새 채팅" 버튼 또는 사이드바)으로 탈출
+        val state = GeminiScreenClassifier.classify(nodeFinder.observeScreen())
+        val plan = GeminiPromptActionPlanner.planInputRecoveryAction(
+            state = state,
+            isSidebarOpenModeEnabled = isSidebarOpenModeEnabled()
+        )
+        if (plan == GeminiInputRecoveryPlan.DISMISS_OVERLAY &&
+            dismissBlockingOverlayIfPresent(notifyState)
+        ) {
+            return
+        }
+        if (dismissBlockingOverlayIfPresent(notifyState)) {
+            return
+        }
+
         notifyState(AutomationRunState.Running("Gemini 오류 화면 탈출을 위한 새 채팅 전환 중"))
-        val recovered = if (isSidebarOpenModeEnabled() || nodeFinder.isSidebarOpen()) {
-            trySidebarNewChat(notifyState, assumeSidebarOpen = true) || tryToolbarNewChat(notifyState)
-        } else {
-            tryToolbarNewChat(notifyState) || (clickSidebar(notifyState) && trySidebarNewChat(notifyState))
+        val recovered = when (plan) {
+            GeminiInputRecoveryPlan.CLICK_SIDEBAR_NEW_CHAT -> {
+                trySidebarNewChat(notifyState, assumeSidebarOpen = true) || tryToolbarNewChat(notifyState)
+            }
+            GeminiInputRecoveryPlan.ESCAPE_VIA_SIDEBAR_NEW_CHAT -> {
+                clickSidebar(notifyState) && trySidebarNewChat(notifyState)
+            }
+            GeminiInputRecoveryPlan.DISMISS_OVERLAY,
+            GeminiInputRecoveryPlan.TRY_TOOLBAR_THEN_SIDEBAR_NEW_CHAT -> {
+                tryToolbarNewChat(notifyState) || (clickSidebar(notifyState) && trySidebarNewChat(notifyState))
+            }
         }
         if (recovered) {
             notifyState(AutomationRunState.Running("Gemini 오류 화면 탈출 완료"))
         }
     }
+
+    override suspend fun dismissBlockingOverlayIfPresent(
+        notifyState: suspend (AutomationRunState) -> Unit
+    ): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (lastOverlayDismissAtMillis > 0L &&
+            (now - lastOverlayDismissAtMillis) < OVERLAY_DISMISS_COOLDOWN_MS
+        ) {
+            return false
+        }
+        val dismissNode = nodeFinder.findBlockingOverlayDismissNode(allowGenericFallback = true) ?: return false
+        lastOverlayDismissAtMillis = now
+        if (!clickNodeOrParent(dismissNode)) return false
+        notifyState(AutomationRunState.Running("안내 팝업/온보딩 화면 닫는 중"))
+        invalidateNodeCaches()
+        delay(OVERLAY_DISMISS_SETTLE_MS)
+        return true
+    }
+
+    override fun isInitialScreenReady(): Boolean = nodeFinder.hasInitialScreenReady()
 
     override fun invalidateInputCache() {
         nodeFinder.invalidateInputNode()
@@ -113,7 +182,11 @@ internal class GeminiPromptAutomation(
     }
 
     override fun findSendNode(): AccessibilityNodeInfo? {
-        return nodeFinder.findSendNode()
+        return nodeFinder.findSendNode(attempt = 1)
+    }
+
+    override fun findSendNode(attempt: Int): AccessibilityNodeInfo? {
+        return nodeFinder.findSendNode(attempt = attempt)
     }
 
     private suspend fun clickSidebar(
@@ -130,7 +203,7 @@ internal class GeminiPromptAutomation(
             failureMessage = "Gemini 사이드바 열기 못 찾음",
             notifyState = notifyState,
             allowTargetRelaunch = true
-        ) {
+        ) { attempt ->
             if (nodeFinder.isSidebarOpen()) {
                 return@retryUntilFound true
             }
@@ -139,12 +212,15 @@ internal class GeminiPromptAutomation(
                 notifyState(AutomationRunState.Running("사이드바 열기 완료"))
                 true
             } else {
+                if (OverlayDismissTriggerPolicy.shouldCheckOverlay(attempt)) {
+                    dismissBlockingOverlayIfPresent(notifyState)
+                }
                 null
             }
         } == true
         if (opened) {
-            nodeFinder.invalidateCache()
-            delay(NEW_CHAT_SETTLE_MS)
+            invalidateNodeCaches()
+            awaitSidebarOpened()
         }
         return opened
     }
@@ -156,8 +232,8 @@ internal class GeminiPromptAutomation(
         val sidebarNewChat = nodeFinder.findSidebarNewChatNode(assumeSidebarOpen = assumeSidebarOpen) ?: return false
         return if (clickNodeOrParent(sidebarNewChat)) {
             notifyState(AutomationRunState.Running("사이드바 새 채팅 진입 완료"))
-            nodeFinder.invalidateCache()
-            delay(NEW_CHAT_SETTLE_MS)
+            invalidateNodeCaches()
+            awaitSidebarClosedAndReady()
             true
         } else {
             false
@@ -170,8 +246,8 @@ internal class GeminiPromptAutomation(
         val toolbarNewChat = nodeFinder.findToolbarNewChatNode() ?: return false
         return if (clickNodeOrParent(toolbarNewChat)) {
             notifyState(AutomationRunState.Running("상단 툴바 새 채팅 진입 완료"))
-            nodeFinder.invalidateCache()
-            delay(NEW_CHAT_SETTLE_MS)
+            invalidateNodeCaches()
+            awaitNewChatTransitionSettled()
             true
         } else {
             false
@@ -190,15 +266,16 @@ internal class GeminiPromptAutomation(
         }
     }
 
-    private suspend fun clickDirectNewChat(
+    private suspend fun clickDirectNewChatOrEscalateToSidebar(
         notifyState: suspend (AutomationRunState) -> Unit
     ): Boolean {
-        return retryUntilFound(
+        var escalatedToSidebar = false
+        val result = retryUntilFound(
             actionName = "새 채팅 찾는 중",
             failureMessage = "Gemini 새 채팅 못 찾음",
             notifyState = notifyState,
             detectUnexpectedExit = true
-        ) {
+        ) { attempt ->
             val node = if (nodeFinder.isSidebarOpen()) {
                 nodeFinder.findSidebarNewChatNode(assumeSidebarOpen = true)
             } else {
@@ -206,13 +283,35 @@ internal class GeminiPromptAutomation(
             }
             if (node != null && clickNodeOrParent(node)) {
                 notifyState(AutomationRunState.Running("새 채팅 클릭 완료"))
-                nodeFinder.invalidateCache()
-                delay(NEW_CHAT_SETTLE_MS)
+                invalidateNodeCaches()
+                awaitNewChatTransitionSettled()
                 true
+            } else if (OverlayDismissTriggerPolicy.shouldCheckOverlay(attempt) &&
+                dismissBlockingOverlayIfPresent(notifyState)
+            ) {
+                null
+            } else if (!escalatedToSidebar &&
+                GeminiPromptActionPlanner.shouldEscalateToolbarNewChatToSidebar(attempt)
+            ) {
+                escalatedToSidebar = true
+                // 툴바 버튼이 사라진 상태(임시 채팅·ID 변경·상태 전환)가 지속되면 사이드바 경로로 자동 에스컬레이션합니다.
+                val openSidebarNode = nodeFinder.findOpenSidebarNode()
+                if (openSidebarNode != null && clickNodeOrParent(openSidebarNode)) {
+                    invalidateNodeCaches()
+                    awaitSidebarOpened()
+                    if (trySidebarNewChat(notifyState, assumeSidebarOpen = true)) {
+                        true
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
             } else {
                 null
             }
-        } == true
+        }
+        return result == true
     }
 
     private suspend fun clickSidebarNewChat(
@@ -226,29 +325,74 @@ internal class GeminiPromptAutomation(
             notifyState = notifyState,
             allowTargetRelaunch = allowTargetRelaunch,
             detectUnexpectedExit = !allowTargetRelaunch
-        ) {
+        ) { attempt ->
             val node = nodeFinder.findSidebarNewChatNode(assumeSidebarOpen = assumeSidebarOpen)
             if (node != null && clickNodeOrParent(node)) {
                 notifyState(AutomationRunState.Running("새 채팅 클릭 완료"))
-                nodeFinder.invalidateCache()
-                delay(NEW_CHAT_SETTLE_MS)
+                invalidateNodeCaches()
                 if (!isSidebarOpenModeEnabled()) {
-                    awaitSidebarClosed()
+                    awaitSidebarClosedAndReady()
+                } else {
+                    awaitNewChatTransitionSettled()
                 }
                 true
             } else {
-                restoreSidebarTopOnce(notifyState, assumeSidebarOpen = assumeSidebarOpen)
+                val dismissedOverlay = OverlayDismissTriggerPolicy.shouldCheckOverlay(attempt) &&
+                    dismissBlockingOverlayIfPresent(notifyState)
+                if (!dismissedOverlay) {
+                    restoreSidebarTopOnce(notifyState, assumeSidebarOpen = assumeSidebarOpen)
+                }
                 null
             }
         } == true
     }
 
-    private suspend fun awaitSidebarClosed() {
-        val deadline = SystemClock.uptimeMillis() + SIDEBAR_CLOSE_WAIT_MAX_MS
-        while (nodeFinder.isSidebarOpen()) {
-            val remaining = deadline - SystemClock.uptimeMillis()
-            if (remaining <= 0L) break
-            waitForRetry(minOf(SIDEBAR_CLOSE_POLL_MS, remaining))
+    private suspend fun awaitSidebarOpened() {
+        val startedAt = SystemClock.uptimeMillis()
+        delay(SIDEBAR_OPEN_MIN_SETTLE_MS)
+        while (true) {
+            val elapsed = SystemClock.uptimeMillis() - startedAt
+            if (nodeFinder.isSidebarOpen() || elapsed >= SIDEBAR_OPEN_WAIT_MAX_MS) {
+                return
+            }
+            val remaining = (SIDEBAR_OPEN_WAIT_MAX_MS - elapsed).coerceAtLeast(1L)
+            waitForRetry(minOf(SIDEBAR_TRANSITION_POLL_MS, remaining))
+        }
+    }
+
+    private suspend fun awaitSidebarClosedAndReady() {
+        val startedAt = SystemClock.uptimeMillis()
+        delay(NewChatTransitionSettlePolicy.MIN_SETTLE_MS)
+        while (true) {
+            val elapsed = SystemClock.uptimeMillis() - startedAt
+            if (!nodeFinder.isSidebarOpen() &&
+                (nodeFinder.isRegularEmptyZeroState() || nodeFinder.findInputNode() != null)
+            ) {
+                return
+            }
+            if (elapsed >= SIDEBAR_CLOSE_WAIT_MAX_MS) {
+                return
+            }
+            val remaining = (SIDEBAR_CLOSE_WAIT_MAX_MS - elapsed).coerceAtLeast(1L)
+            waitForRetry(minOf(SIDEBAR_TRANSITION_POLL_MS, remaining))
+        }
+    }
+
+    private suspend fun awaitNewChatTransitionSettled() {
+        val startedAt = SystemClock.uptimeMillis()
+        delay(NewChatTransitionSettlePolicy.MIN_SETTLE_MS)
+        while (true) {
+            val elapsed = SystemClock.uptimeMillis() - startedAt
+            val observation = nodeFinder.observeScreen()
+            val settled = NewChatTransitionSettlePolicy.isTransitionSettled(
+                elapsedMs = elapsed,
+                isRegularZeroState = GeminiScreenClassifier.classify(observation) == GeminiScreenState.RegularEmptyZeroState,
+                hasToolbarNewChat = observation.hasToolbarNewChatButton,
+                hasInputNode = observation.hasInputNode
+            )
+            if (settled) return
+            val remaining = (NewChatTransitionSettlePolicy.MAX_SETTLE_MS - elapsed).coerceAtLeast(1L)
+            waitForRetry(minOf(NewChatTransitionSettlePolicy.POLL_INTERVAL_MS, remaining))
         }
     }
 
@@ -268,8 +412,11 @@ internal class GeminiPromptAutomation(
 
     private companion object {
         const val INPUT_RESOURCE_ID = GeminiNodeDescriptors.Input.COLLAPSED_INPUT_HALF_SHEET
-        const val NEW_CHAT_SETTLE_MS = 180L
+        const val SIDEBAR_OPEN_MIN_SETTLE_MS = 30L
+        const val SIDEBAR_OPEN_WAIT_MAX_MS = 220L
         const val SIDEBAR_CLOSE_WAIT_MAX_MS = 600L
-        const val SIDEBAR_CLOSE_POLL_MS = 100L
+        const val SIDEBAR_TRANSITION_POLL_MS = 40L
+        const val OVERLAY_DISMISS_COOLDOWN_MS = 650L
+        const val OVERLAY_DISMISS_SETTLE_MS = 250L
     }
 }

@@ -17,9 +17,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import com.example.gemgemgen.ui.AppMultilineTextField
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -125,5 +127,93 @@ class AppMultilineTextFieldTest {
         composeRule.waitForIdle()
 
         assertEquals(initialViewportScroll, scrollState.value)
+    }
+
+    @Test
+    fun paragraphSelectionMode_togglePreservesTouchDraggedScrollInsteadOfJumpingToTop() {
+        val text = (1..40).joinToString(separator = "\n") { "문단 $it 내용입니다." }
+        val state = TextFieldState(
+            initialText = text,
+            initialSelection = TextRange.Zero
+        )
+        val scrollState = ScrollState(initial = 0)
+        var paragraphSelectionEnabled by mutableStateOf(false)
+
+        composeRule.setContent {
+            MaterialTheme {
+                AppMultilineTextField(
+                    state = state,
+                    onValueChange = {},
+                    modifier = Modifier
+                        .width(320.dp)
+                        .testTag("prompt"),
+                    minLines = 4,
+                    maxLines = 4,
+                    scrollState = scrollState,
+                    paragraphSelectionEnabled = paragraphSelectionEnabled
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("prompt").performTouchInput {
+            swipeUp()
+        }
+        composeRule.waitForIdle()
+        val scrolledBeforeToggle = scrollState.value
+        assertTrue(scrolledBeforeToggle > 0)
+
+        composeRule.runOnIdle {
+            paragraphSelectionEnabled = true
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(scrolledBeforeToggle, scrollState.value)
+    }
+
+    @Test
+    fun paragraphSelectionMode_togglePreservesProgrammaticScrollWithoutDrag() {
+        val text = (1..40).joinToString(separator = "\n") { "문단 $it 내용입니다." }
+        val state = TextFieldState(
+            initialText = text,
+            initialSelection = TextRange.Zero
+        )
+        val scrollState = ScrollState(initial = 0)
+        var paragraphSelectionEnabled by mutableStateOf(false)
+
+        composeRule.setContent {
+            MaterialTheme {
+                AppMultilineTextField(
+                    state = state,
+                    onValueChange = {},
+                    modifier = Modifier
+                        .width(320.dp)
+                        .testTag("prompt"),
+                    minLines = 4,
+                    maxLines = 4,
+                    scrollState = scrollState,
+                    paragraphSelectionEnabled = paragraphSelectionEnabled
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        var targetScroll = 0
+        composeRule.runOnIdle {
+            runBlocking {
+                targetScroll = scrollState.maxValue / 2
+                assertTrue(targetScroll > 0)
+                scrollState.scrollTo(targetScroll)
+            }
+        }
+        composeRule.waitForIdle()
+        assertEquals(targetScroll, scrollState.value)
+
+        composeRule.runOnIdle {
+            paragraphSelectionEnabled = true
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(targetScroll, scrollState.value)
     }
 }

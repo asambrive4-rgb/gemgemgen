@@ -1,4 +1,4 @@
-// 역할: 다중 계정(5개 이상) 제미나이 사용량 모니터링을 위한 개별 Google 계정 프로필 메타데이터(메인/서브 그룹, 수동 사용불가 내림, 당분간 사용 금지 및 사유 메모, 이메일 오염 방지 규칙 포함)와 독립 세션 식별자 모델을 정의합니다.
+// 역할: 다중 계정(5개 이상) 제미나이 사용량 모니터링을 위한 개별 Google 계정 프로필 메타데이터(메인/서브 그룹, 수동 사용불가 내림, 당분간 사용 금지 및 사유 메모, 추천 전환 임시 닫기 억제 시각, 이메일 오염 방지 규칙 포함)와 독립 세션 식별자 모델을 정의합니다.
 package com.example.gemgemgen.usage.domain
 
 import java.util.UUID
@@ -43,10 +43,16 @@ data class GeminiAccountProfile(
     @SerialName("is_suspended")
     val isSuspended: Boolean = false,
     @SerialName("suspended_reason")
-    val suspendedReason: String = ""
+    val suspendedReason: String = "",
+    @SerialName("switch_recommendation_dismissed_until")
+    val switchRecommendationDismissedUntilMillis: Long = 0L
 ) {
     /** 수동 사용불가 상태 여부. 자동 복구 시각이 지나면 사용자의 조작 없이 false가 됩니다. */
     fun isManuallyExhausted(nowMillis: Long): Boolean = nowMillis < manualExhaustedUntilMillis
+
+    /** 추천 전환 캡슐 임시 닫기(✕) 억제가 아직 유효한지 여부. 5시간 초기화 시각이 지나면 자동으로 false가 됩니다. */
+    fun isSwitchRecommendationDismissed(nowMillis: Long): Boolean =
+        nowMillis < switchRecommendationDismissedUntilMillis
 
     /**
      * WebView DOM에서 자동 감지된 이메일([detectedEmail])이 현재 계정의 설정된 이메일과 충돌(불일치)하는지 확인합니다.

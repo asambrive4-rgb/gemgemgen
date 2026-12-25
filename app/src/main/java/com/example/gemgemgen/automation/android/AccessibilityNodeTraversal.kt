@@ -1,4 +1,4 @@
-// 역할: 접근성 트리 지연 순회(정방향/역방향), 클릭 가능한 상위 노드 탐색·클릭, 패키지별 NodeFinder 공통 기반을 제공하는 탐색 엔진
+// 역할: 접근성 트리 지연 순회(정방향/역방향) 및 서브트리 가지치기(Pruning), 클릭 가능한 상위 노드 탐색·클릭, 패키지별 NodeFinder 공통 기반을 제공하는 탐색 엔진
 package com.example.gemgemgen.automation.android
 
 import android.graphics.Rect
@@ -52,11 +52,13 @@ internal object AccessibilityNodeTraversal {
      */
     fun lazyTraverse(
         root: AccessibilityNodeInfo?,
-        packageFilter: ((CharSequence?) -> Boolean)? = null
+        packageFilter: ((CharSequence?) -> Boolean)? = null,
+        pruneSubtree: ((AccessibilityNodeInfo) -> Boolean)? = null
     ): Sequence<AccessibilityNodeInfo> = lazyTraverseInternal(
         root = root,
         reverseChildren = false,
-        packageFilter = packageFilter
+        packageFilter = packageFilter,
+        pruneSubtree = pruneSubtree
     )
 
     /**
@@ -67,17 +69,20 @@ internal object AccessibilityNodeTraversal {
      */
     fun lazyTraverseReverse(
         root: AccessibilityNodeInfo?,
-        packageFilter: ((CharSequence?) -> Boolean)? = null
+        packageFilter: ((CharSequence?) -> Boolean)? = null,
+        pruneSubtree: ((AccessibilityNodeInfo) -> Boolean)? = null
     ): Sequence<AccessibilityNodeInfo> = lazyTraverseInternal(
         root = root,
         reverseChildren = true,
-        packageFilter = packageFilter
+        packageFilter = packageFilter,
+        pruneSubtree = pruneSubtree
     )
 
     private fun lazyTraverseInternal(
         root: AccessibilityNodeInfo?,
         reverseChildren: Boolean,
-        packageFilter: ((CharSequence?) -> Boolean)?
+        packageFilter: ((CharSequence?) -> Boolean)?,
+        pruneSubtree: ((AccessibilityNodeInfo) -> Boolean)? = null
     ): Sequence<AccessibilityNodeInfo> = sequence {
         if (root == null) return@sequence
         val stack = ArrayDeque<Any>()
@@ -102,6 +107,10 @@ internal object AccessibilityNodeTraversal {
                     continue
                 }
             } else if (packageFilter != null && !packageFilter(null)) {
+                continue
+            }
+
+            if (pruneSubtree != null && pruneSubtree(node)) {
                 continue
             }
 

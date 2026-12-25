@@ -1,4 +1,4 @@
-// 역할: 엔트리별 독립 TTL 및 windowId 검증으로 추가 Binder IPC(refresh) 없이 타깃 앱 메인 스레드 부하를 최소화하며 최신 접근성 노드를 캐싱합니다.
+// 역할: 엔트리별 독립 TTL 및 windowId 검증 노드 캐시와 windowEventSeq 기반 루트 재사용 정책을 제공해 추가 Binder IPC 부하를 최소화합니다.
 package com.example.gemgemgen.automation.android
 
 import android.os.SystemClock
@@ -69,5 +69,25 @@ internal class AccessibilityNodeSnapshotCache(
 
     private companion object {
         const val DEFAULT_CACHE_TTL_MS = 400L
+    }
+}
+
+internal object AccessibilityRootCachePolicy {
+    const val MAX_CACHE_AGE_MS = 80L
+
+    /**
+     * 윈도우 변경 이벤트 추적이 켜져 있고 직전 조회 이후 이벤트가 없으며 80ms 이내라면
+     * 중복 clearCache() 및 windows Binder IPC를 생략하고 기존 루트 스냅샷을 재사용합니다.
+     */
+    fun canReuseCachedRoots(
+        isWindowEventTrackingEnabled: Boolean,
+        hasCachedRoots: Boolean,
+        cachedEventSeq: Long,
+        currentEventSeq: Long,
+        elapsedSinceFetchMs: Long
+    ): Boolean {
+        if (!isWindowEventTrackingEnabled || !hasCachedRoots) return false
+        if (cachedEventSeq != currentEventSeq) return false
+        return elapsedSinceFetchMs in 0L..MAX_CACHE_AGE_MS
     }
 }

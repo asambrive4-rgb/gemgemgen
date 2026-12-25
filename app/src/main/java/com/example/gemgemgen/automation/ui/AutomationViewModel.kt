@@ -172,6 +172,14 @@ class AutomationViewModel(
         },
         onPromptCopied = {
             emitSnackbar("프롬프트를 복사했습니다.")
+        },
+        onPromptImported = { isParagraphReplaced ->
+            emitSnackbar(
+                if (isParagraphReplaced) "선택한 문단을 가져왔습니다." else "프롬프트를 가져왔습니다."
+            )
+        },
+        onSearchReplaced = { replacedCount ->
+            emitSnackbar("${replacedCount}곳을 바꿨습니다.")
         }
     )
     val promptTemplateTextFieldState: TextFieldState
@@ -215,14 +223,16 @@ class AutomationViewModel(
         nowProvider = nowProvider,
         createSnackbarMessage = ::createSnackbarMessage,
         executeCleanDeviceMemory = ::executeCleanDeviceMemory,
-        executeMaintenance = { canExecute, unavailableMessage, startingText, canceledText, action, onSuccess ->
+        executeMaintenance = { canExecute, unavailableMessage, startingText, canceledText, action, onSuccess, onFailure, onFinished ->
             executeMaintenance(
                 canExecute = canExecute,
                 unavailableMessage = unavailableMessage,
                 startingText = startingText,
                 canceledText = canceledText,
                 action = action,
-                onSuccess = onSuccess
+                onSuccess = onSuccess,
+                onFailure = onFailure,
+                onFinished = onFinished
             )
         },
         onRefreshNormalPeerDiscovery = { manageRemoteAutomation.refreshNormalPeerDiscovery() },
@@ -406,7 +416,7 @@ class AutomationViewModel(
     }
 
     override fun onCopyGeminiCotOnly() {
-        _uiState.update { it.copy(showCotDebugPromptConfigDialog = false) }
+        _uiState.update { it.copy(showAiToolPromptConfigDialog = false) }
         if (_uiState.value.isCopyingCot) return
         val useCase = copyGeminiCot ?: run {
             emitSnackbar("사고 단계 복사 기능이 준비되지 않았습니다.")
@@ -441,21 +451,31 @@ class AutomationViewModel(
         }
     }
 
-    override fun openCotDebugPromptConfigDialog() =
-        _uiState.update { it.copy(showCotDebugPromptConfigDialog = true) }
+    override fun openAiToolPromptConfigDialog(initialTab: AiToolPromptTab) =
+        _uiState.update {
+            it.copy(
+                showAiToolPromptConfigDialog = true,
+                aiToolPromptConfigDialogInitialTab = initialTab
+            )
+        }
 
-    override fun closeCotDebugPromptConfigDialog() =
-        _uiState.update { it.copy(showCotDebugPromptConfigDialog = false) }
+    override fun closeAiToolPromptConfigDialog() =
+        _uiState.update { it.copy(showAiToolPromptConfigDialog = false) }
 
-    override fun saveCotDebugPromptConfig(config: CotDebugPromptConfig) {
-        if (config.prompt.isBlank()) return
+    override fun saveAiToolPromptConfigs(
+        variationConfig: VariationPromptConfig,
+        cotConfig: CotDebugPromptConfig
+    ) {
+        if (cotConfig.prompt.isBlank()) return
         scope.launch {
-            automationSettingsStore?.setCotDebugPromptConfig(config)
+            automationSettingsStore?.setVariationPromptConfig(variationConfig)
+            automationSettingsStore?.setCotDebugPromptConfig(cotConfig)
         }
         _uiState.update {
             it.copy(
-                cotDebugPromptConfig = config,
-                showCotDebugPromptConfigDialog = false
+                variationPromptConfig = variationConfig,
+                cotDebugPromptConfig = cotConfig,
+                showAiToolPromptConfigDialog = false
             )
         }
     }
@@ -489,6 +509,18 @@ class AutomationViewModel(
         accountUsageCoordinator.toggleGeminiAccountSuspension(accountId, isSuspended, reason)
 
     override fun switchGeminiAccount(accountId: String) = accountUsageCoordinator.switchGeminiAccount(accountId)
+
+    override fun openRecommendedSwitchConfirmDialog(accountId: String) =
+        accountUsageCoordinator.openRecommendedSwitchConfirmDialog(accountId)
+
+    override fun closeRecommendedSwitchConfirmDialog() =
+        accountUsageCoordinator.closeRecommendedSwitchConfirmDialog()
+
+    override fun confirmRecommendedGeminiAccountSwitch(accountId: String) =
+        accountUsageCoordinator.confirmRecommendedGeminiAccountSwitch(accountId)
+
+    override fun dismissRecommendedGeminiAccountSwitch() =
+        accountUsageCoordinator.dismissRecommendedGeminiAccountSwitch()
 
     override fun switchNormalPeerGeminiAccount(accountId: String) =
         accountUsageCoordinator.switchNormalPeerGeminiAccount(accountId)
@@ -817,23 +849,7 @@ class AutomationViewModel(
         }
     }
 
-    override fun openVariationPromptConfigDialog() =
-        _uiState.update { it.copy(showVariationPromptConfigDialog = true) }
 
-    override fun closeVariationPromptConfigDialog() =
-        _uiState.update { it.copy(showVariationPromptConfigDialog = false) }
-
-    override fun saveVariationPromptConfig(config: VariationPromptConfig) {
-        scope.launch {
-            automationSettingsStore?.setVariationPromptConfig(config)
-        }
-        _uiState.update {
-            it.copy(
-                variationPromptConfig = config,
-                showVariationPromptConfigDialog = false
-            )
-        }
-    }
 
     /** 현재 기기에서 Gemini 새 채팅을 열고 변주 프롬프트를 붙여넣기만 합니다. */
     fun runVariation(selectedText: String? = null): VariationStartDecision {
@@ -1036,12 +1052,18 @@ class AutomationViewModel(
         startingText: String,
         canceledText: String,
         action: suspend () -> MaintenanceResult,
-        onSuccess: (() -> Unit)? = null
+        onSuccess: (suspend () -> Unit)? = null,
+        onFailure: ((String) -> Unit)? = null,
+        onFinished: (() -> Unit)? = null
     ) {
         val state = _uiState.value
-        if (state.maintenanceState.isBusy || maintenanceJob?.isActive == true) return
+        if (state.maintenanceState.isBusy || maintenanceJob?.isActive == true) {
+            onFinished?.invoke()
+            return
+        }
         if (!canExecute(state)) {
             _uiState.update { it.copy(maintenanceState = MaintenanceState(isBusy = false, message = unavailableMessage(it))) }
+            onFinished?.invoke()
             return
         }
 
@@ -1062,11 +1084,14 @@ class AutomationViewModel(
                 _uiState.update { it.copy(maintenanceState = MaintenanceState(isBusy = false, message = result.displayMessage)) }
                 if (result is MaintenanceResult.Success) {
                     onSuccess?.invoke()
+                } else if (result is MaintenanceResult.Failure) {
+                    onFailure?.invoke(result.displayMessage)
                 }
             } finally {
                 if (maintenanceJob === coroutineContext[Job]) {
                     maintenanceJob = null
                 }
+                onFinished?.invoke()
             }
         }
     }
@@ -1440,8 +1465,13 @@ class AutomationViewModel(
         isRemoteRunActive = false
         if (mode != AutomationMode.SENDER) {
             _uiState.update {
-                if (it.pendingSenderAccountSwitch != null) {
-                    it.copy(pendingSenderAccountSwitch = null)
+                val nextPending = if (it.pendingSenderAccountSwitch != null) null else it.pendingSenderAccountSwitch
+                val nextConfirming = if (mode == AutomationMode.RECEIVER) null else it.confirmingRecommendedSwitchAccountId
+                if (nextPending != it.pendingSenderAccountSwitch || nextConfirming != it.confirmingRecommendedSwitchAccountId) {
+                    it.copy(
+                        pendingSenderAccountSwitch = nextPending,
+                        confirmingRecommendedSwitchAccountId = nextConfirming
+                    )
                 } else {
                     it
                 }
@@ -1524,7 +1554,9 @@ class AutomationViewModel(
                     isMemoryCleanupScheduled = false,
                     isStartScheduled = false,
                     isPreStartCleanupInProgress = false,
-                    maintenanceState = MaintenanceState()
+                    maintenanceState = MaintenanceState(),
+                    switchingGeminiAccountId = null,
+                    isSwitchingFromRecommendation = false
                 )
             }
         )

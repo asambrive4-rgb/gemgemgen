@@ -31,4 +31,9 @@ interface PromptEditorUiActions {
     fun navigateSearchNext() {}
     fun navigateSearchPrevious() {}
     fun closeSearch() {}
+
+    fun toggleReplaceExpanded(expanded: Boolean? = null) {}
+    fun setReplaceQuery(query: String) {}
+    fun replaceCurrentSearchMatch() {}
+    fun replaceAllSearchMatches() {}
 }

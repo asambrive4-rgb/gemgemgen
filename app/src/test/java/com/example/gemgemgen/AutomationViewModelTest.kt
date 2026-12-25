@@ -1,4 +1,4 @@
-// 역할: 자동화 뷰모델의 상태 변경, 화면 액션 인터페이스, 자동완성 상용구 칩 롱프레스 직행 수정, 수신 기기 선행 예약 생성·송신 단독 계정 전환 흐름 및 비즈니스 이벤트 흐름을 검증합니다.
+// 역할: 자동화 뷰모델의 상태 변경, 화면 액션 인터페이스, 자동완성 상용구 칩 롱프레스 직행 수정, 수신 기기 선행 예약 생성·송신 단독 계정 전환·추천 전환 확인/임시 닫기/불가 차단 및 진행 중 유지 흐름 및 비즈니스 이벤트 흐름을 검증합니다.
 package com.example.gemgemgen
 
 import androidx.compose.ui.text.TextRange
@@ -898,7 +898,12 @@ class AutomationViewModelTest {
         runner.doneCallback?.invoke()
         runner.doneCallback?.invoke()
 
-        // 300ms 지연 후 최신 프롬프트로 2차 자동화가 시작되고 예약은 1회성으로 OFF 복귀
+        // 300ms 지연 후 최신 프롬프트로 2차 자동화가 시작되고(마커 먼저 전송) 예약은 1회성으로 OFF 복귀
+        waitUntil(timeoutMillis = 2000) {
+            runner.sentPrompts.size == 3 &&
+                runner.sentPrompts.last() == ExecuteAutomationLoopUseCase.MARKER_PROMPT
+        }
+        runner.doneCallback?.invoke()
         waitUntil(timeoutMillis = 2000) { runner.sentPrompts.any { it.contains("second prompt") } }
         assertFalse(viewModel.uiState.value.isStartScheduled)
         assertTrue(viewModel.uiState.value.isRunning)
@@ -976,7 +981,13 @@ class AutomationViewModelTest {
         runner.doneCallback?.invoke()
 
         waitUntil(timeoutMillis = 2000) {
-            gateway.cleanCount == 1 && runner.sentPrompts.any { it.contains("after cleanup prompt") }
+            gateway.cleanCount == 1 &&
+                runner.sentPrompts.size == 3 &&
+                runner.sentPrompts.last() == ExecuteAutomationLoopUseCase.MARKER_PROMPT
+        }
+        runner.doneCallback?.invoke()
+        waitUntil(timeoutMillis = 2000) {
+            runner.sentPrompts.any { it.contains("after cleanup prompt") }
         }
         assertEquals(1, gateway.cleanCount)
         assertFalse(viewModel.uiState.value.isStartScheduled)
@@ -1929,8 +1940,10 @@ class AutomationViewModelTest {
     private class HoldingPromptAutomationGateway(
         private val progressState: AutomationRunState
     ) : PromptAutomationGateway {
-        val sentPrompts = mutableListOf<String>()
+        val sentPrompts = java.util.concurrent.CopyOnWriteArrayList<String>()
+        @Volatile
         var stateCallback: ((AutomationRunState) -> Unit)? = null
+        @Volatile
         var doneCallback: (() -> Unit)? = null
 
         override fun sendPrompt(
@@ -2854,6 +2867,150 @@ class AutomationViewModelTest {
         assertEquals(AutomationStartDecision.PermissionRequired, decision)
         assertEquals(0, switchCount)
         assertTrue(viewModel.uiState.value.showMultiGeminiUsageDialog)
+    }
+
+    @Test
+    fun switchGeminiAccount_whenUnavailable_doesNotChangeRepresentativeOrCloseModalAndShowsReason() {
+        val repository = multiUsageRepository(fetched = mutableListOf(), withCache = true)
+        var switchCount = 0
+        val maintenance = AppMaintenanceUseCase(
+            geminiAccountSwitchGateway = GeminiAccountSwitchGateway { _, _, _ ->
+                switchCount += 1
+                SwitchGeminiAccountResult.Success
+            }
+        )
+        val viewModel = viewModel(
+            environmentStatusReader = FakeEnvironmentStatusReader(
+                readyEnvironment().copy(isAccessibilityServiceEnabled = false)
+            ),
+            appMaintenance = maintenance,
+            multiGeminiUsageRepository = repository
+        )
+
+        viewModel.openMultiGeminiUsageDialog()
+        viewModel.switchGeminiAccount("acc_2")
+
+        assertEquals(0, switchCount)
+        assertEquals("acc_1", viewModel.uiState.value.multiGeminiUsageState.selectedAccountId)
+        assertTrue(viewModel.uiState.value.showMultiGeminiUsageDialog)
+        assertEquals(
+            "접근성 서비스를 먼저 켜주세요.",
+            viewModel.uiState.value.snackbarMessage?.text
+        )
+
+        // 추천 확인 팝업 경로도 동일하게 대표 계정 미변경·차단
+        viewModel.closeMultiGeminiUsageDialog()
+        viewModel.openRecommendedSwitchConfirmDialog("acc_2")
+        assertEquals("acc_2", viewModel.uiState.value.confirmingRecommendedSwitchAccountId)
+        viewModel.confirmRecommendedGeminiAccountSwitch("acc_2")
+
+        assertEquals(0, switchCount)
+        assertEquals("acc_1", viewModel.uiState.value.multiGeminiUsageState.selectedAccountId)
+        assertEquals("acc_2", viewModel.uiState.value.confirmingRecommendedSwitchAccountId)
+        assertEquals(
+            "접근성 서비스를 먼저 켜주세요.",
+            viewModel.uiState.value.snackbarMessage?.text
+        )
+    }
+
+    @Test
+    fun recommendedSwitch_keepsCapsuleWhileSwitchingCommitsAtomicallyOnSuccessAndDoesNotStartAutomation() {
+        val switchDeferred = kotlinx.coroutines.CompletableDeferred<SwitchGeminiAccountResult>()
+        val repository = multiUsageRepository(fetched = mutableListOf(), withCache = true)
+        val promptGateway = FakePromptAutomationGateway()
+        val maintenance = AppMaintenanceUseCase(
+            geminiAccountSwitchGateway = GeminiAccountSwitchGateway { _, _, _ ->
+                switchDeferred.await()
+            }
+        )
+        val viewModel = viewModel(
+            appMaintenance = maintenance,
+            multiGeminiUsageRepository = repository,
+            automationRunner = automation(service = promptGateway)
+        )
+
+        // 확인 팝업 열기 -> 취소 시 무변경
+        viewModel.openRecommendedSwitchConfirmDialog("acc_2")
+        assertEquals("acc_2", viewModel.uiState.value.confirmingRecommendedSwitchAccountId)
+        viewModel.closeRecommendedSwitchConfirmDialog()
+        assertNull(viewModel.uiState.value.confirmingRecommendedSwitchAccountId)
+        assertEquals("acc_1", viewModel.uiState.value.multiGeminiUsageState.selectedAccountId)
+
+        // 확인 팝업 열기 -> 전환 시작 -> 완료 전에는 진행 중 유지 & 대표 미변경 & 중복 탭/닫기 차단
+        viewModel.openRecommendedSwitchConfirmDialog("acc_2")
+        viewModel.confirmRecommendedGeminiAccountSwitch("acc_2")
+        waitUntil { viewModel.uiState.value.isMaintenanceBusy }
+
+        assertNull(viewModel.uiState.value.confirmingRecommendedSwitchAccountId)
+        assertEquals("acc_2", viewModel.uiState.value.switchingRecommendedAccountId)
+        assertEquals("acc_1", viewModel.uiState.value.multiGeminiUsageState.selectedAccountId)
+
+        viewModel.openRecommendedSwitchConfirmDialog("acc_3")
+        assertNull(viewModel.uiState.value.confirmingRecommendedSwitchAccountId)
+        viewModel.dismissRecommendedGeminiAccountSwitch()
+        assertEquals(
+            0L,
+            viewModel.uiState.value.multiGeminiUsageState.accounts.first { it.profile.id == "acc_1" }.profile.switchRecommendationDismissedUntilMillis
+        )
+
+        // 성공 완료 -> 대표 원자적 변경 + 진행 상태 해제 + 자동화 미시작
+        switchDeferred.complete(SwitchGeminiAccountResult.Success)
+        waitUntil { !viewModel.uiState.value.isMaintenanceBusy && viewModel.uiState.value.switchingGeminiAccountId == null }
+
+        assertEquals("acc_2", viewModel.uiState.value.multiGeminiUsageState.selectedAccountId)
+        assertEquals(null, viewModel.uiState.value.switchingRecommendedAccountId)
+        assertEquals(false, viewModel.uiState.value.isSwitchingFromRecommendation)
+        assertTrue(promptGateway.sentPrompts.isEmpty())
+    }
+
+    @Test
+    fun recommendedSwitch_onFailure_keepsOriginalRepresentativeAndShowsSnackbar() {
+        val repository = multiUsageRepository(fetched = mutableListOf(), withCache = true)
+        val maintenance = AppMaintenanceUseCase(
+            geminiAccountSwitchGateway = GeminiAccountSwitchGateway { _, _, _ ->
+                SwitchGeminiAccountResult.Failure("계정 전환 실패 테스트")
+            }
+        )
+        val viewModel = viewModel(
+            appMaintenance = maintenance,
+            multiGeminiUsageRepository = repository
+        )
+
+        viewModel.openRecommendedSwitchConfirmDialog("acc_2")
+        viewModel.confirmRecommendedGeminiAccountSwitch("acc_2")
+        waitUntil { !viewModel.uiState.value.isMaintenanceBusy && viewModel.uiState.value.switchingGeminiAccountId == null }
+
+        assertEquals("acc_1", viewModel.uiState.value.multiGeminiUsageState.selectedAccountId)
+        assertEquals("Gemini 계정 전환 실패: 계정 전환 실패 테스트", viewModel.uiState.value.snackbarMessage?.text)
+        assertEquals(null, viewModel.uiState.value.switchingRecommendedAccountId)
+    }
+
+    @Test
+    fun recommendedSwitch_dismissAndReceiverModeTransition() {
+        val nowMillis = 1_760_500_000_000L
+        val repository = multiUsageRepository(
+            fetched = mutableListOf(),
+            withCache = true,
+            updatedAt = nowMillis,
+            nowProvider = { nowMillis }
+        )
+        val viewModel = viewModel(
+            multiGeminiUsageRepository = repository,
+            nowProvider = { nowMillis }
+        )
+
+        // 임시 닫기(✕)는 현재 대표 계정의 5시간 초기화 시점까지 억제
+        viewModel.dismissRecommendedGeminiAccountSwitch()
+        waitUntil {
+            viewModel.uiState.value.multiGeminiUsageState.accounts
+                .first { it.profile.id == "acc_1" }.profile.switchRecommendationDismissedUntilMillis > nowMillis
+        }
+
+        // 확인 팝업을 연 상태에서 수신 모드로 전환하면 확인 팝업 자동 닫힘
+        viewModel.openRecommendedSwitchConfirmDialog("acc_2")
+        assertEquals("acc_2", viewModel.uiState.value.confirmingRecommendedSwitchAccountId)
+        viewModel.onAutomationModeSelected(AutomationMode.RECEIVER)
+        assertNull(viewModel.uiState.value.confirmingRecommendedSwitchAccountId)
     }
 
     @Test

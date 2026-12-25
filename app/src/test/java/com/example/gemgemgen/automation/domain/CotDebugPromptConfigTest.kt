@@ -16,9 +16,23 @@ class CotDebugPromptConfigTest {
         assertTrue(defaultPrompt.contains("트랙 A:"))
         assertTrue(defaultPrompt.contains("트랙 B:"))
         assertTrue(defaultPrompt.contains("이미지 직접 재생성 절대 금지"))
+        assertTrue(defaultPrompt.contains("절대 수정 금지 영역"))
+        assertTrue(defaultPrompt.contains("System Instruction"))
+        assertTrue(defaultPrompt.contains("유명인"))
+        assertTrue(defaultPrompt.contains("몸매"))
+        assertTrue(defaultPrompt.contains("CoT 분석 및 직전 결과 진단"))
+        assertTrue(defaultPrompt.contains("확인 질문"))
         assertTrue(defaultPrompt.contains("[직전 응답의 사고 과정(CoT)]"))
         assertTrue(defaultPrompt.contains("[다음 이미지에서 원하는 변화]"))
         assertTrue(defaultPrompt.endsWith("[다음 이미지에서 원하는 변화]\n- "))
+    }
+
+    @Test
+    fun defaultPrompt_doesNotContainAggressiveRewriteTriggers() {
+        val defaultPrompt = CotDebugPromptConfig.DEFAULT_COT_DEBUG_PROMPT
+
+        assertFalse(defaultPrompt.contains("특정 인물 실존성·얼굴 복제 강제 어휘"))
+        assertFalse(defaultPrompt.contains("원본 위치:** 예) System Instruction"))
     }
 
     @Test

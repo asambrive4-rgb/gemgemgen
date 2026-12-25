@@ -30,10 +30,13 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerticalAlignBottom
 import androidx.compose.material.icons.filled.VerticalAlignTop
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -41,8 +44,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +69,9 @@ import androidx.compose.ui.unit.sp
 import com.example.gemgemgen.automation.domain.AutomationRunState
 import com.example.gemgemgen.automation.domain.InstructionTab
 import com.example.gemgemgen.ui.theme.AppTheme
+import com.example.gemgemgen.ui.theme.NeuDropdownMenu
+import com.example.gemgemgen.ui.theme.NeuDropdownMenuDivider
+import com.example.gemgemgen.ui.theme.NeuDropdownMenuItem
 
 @Composable
 internal fun PromptActionRow(
@@ -89,23 +97,22 @@ internal fun PromptActionRow(
     onOpenInstructionConfigDialog: (InstructionTab) -> Unit,
     onImportFromClipboard: () -> Unit,
     onCopyPromptToClipboard: () -> Unit,
-    showCotCopyButton: Boolean = true,
+    showAiToolsButton: Boolean = true,
     isCotCopyButtonEnabled: Boolean = true,
     isCopyingCot: Boolean = false,
     onRunGeminiCotDebug: () -> Unit = {},
-    onOpenCotDebugPromptConfigDialog: () -> Unit = {},
-    showVariationButton: Boolean = true,
+    onCopyGeminiCotOnly: () -> Unit = {},
     isVariationButtonEnabled: Boolean = true,
     variationAutomationState: AutomationRunState = AutomationRunState.Idle,
     onRunVariation: (String?) -> Unit = {},
-    onOpenVariationPromptConfigDialog: () -> Unit = {},
+    onOpenAiToolPromptConfigDialog: (AiToolPromptTab) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        // 1행: 시스템 & 디바이스 관리 바 (앱 종료, 메모리 정리 ── CoT, 변주, 문단 편집)
+        // 1행: 시스템 & 디바이스 관리 바 (앱 종료, 메모리 정리 ── AI 도구, 문단 편집)
         PromptSystemDeviceBar(
             promptTemplateState = promptTemplateState,
             canCloseSelfApp = canCloseSelfApp,
@@ -116,16 +123,15 @@ internal fun PromptActionRow(
             onTerminateSelfApp = onTerminateSelfApp,
             onCleanDeviceMemory = onCleanDeviceMemory,
             onToggleParagraphSelectionMode = onToggleParagraphSelectionMode,
-            showCotCopyButton = showCotCopyButton,
+            showAiToolsButton = showAiToolsButton,
             isCotCopyButtonEnabled = isCotCopyButtonEnabled,
             isCopyingCot = isCopyingCot,
             onRunGeminiCotDebug = onRunGeminiCotDebug,
-            onOpenCotDebugPromptConfigDialog = onOpenCotDebugPromptConfigDialog,
-            showVariationButton = showVariationButton,
+            onCopyGeminiCotOnly = onCopyGeminiCotOnly,
             isVariationButtonEnabled = isVariationButtonEnabled,
             variationAutomationState = variationAutomationState,
             onRunVariation = onRunVariation,
-            onOpenVariationPromptConfigDialog = onOpenVariationPromptConfigDialog
+            onOpenAiToolPromptConfigDialog = onOpenAiToolPromptConfigDialog
         )
 
         // 2행: 프롬프트 에디터 전용 툴바 (히스토리 네비게이션 ── 삽입 아이콘군 ── 복사 + 가져오기)
@@ -167,19 +173,17 @@ internal fun PromptSystemDeviceBar(
     onTerminateSelfApp: () -> Unit,
     onCleanDeviceMemory: () -> Unit,
     onToggleParagraphSelectionMode: () -> Unit,
-    showCotCopyButton: Boolean = true,
+    showAiToolsButton: Boolean = true,
     isCotCopyButtonEnabled: Boolean = true,
     isCopyingCot: Boolean = false,
     onRunGeminiCotDebug: () -> Unit = {},
-    onOpenCotDebugPromptConfigDialog: () -> Unit = {},
-    showVariationButton: Boolean = true,
+    onCopyGeminiCotOnly: () -> Unit = {},
     isVariationButtonEnabled: Boolean = true,
     variationAutomationState: AutomationRunState = AutomationRunState.Idle,
     onRunVariation: (String?) -> Unit = {},
-    onOpenVariationPromptConfigDialog: () -> Unit = {},
+    onOpenAiToolPromptConfigDialog: (AiToolPromptTab) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val variationSelectedTextAtPress = remember { mutableStateOf<String?>(null) }
 
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -228,51 +232,23 @@ internal fun PromptSystemDeviceBar(
             }
         }
 
-        // 우측: [CoT] + [변주] (일반 버튼 처리) + [문단 편집]
+        // 우측: [AI 도구 ▾] (변주 + CoT 통합 메뉴) + [문단 편집]
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (showCotCopyButton) {
-                CotCopyButton(
+            if (showAiToolsButton) {
+                AiToolsMenuButton(
+                    promptTemplateState = promptTemplateState,
+                    isVariationEnabled = isVariationButtonEnabled,
+                    variationAutomationState = variationAutomationState,
+                    isCotEnabled = isCotCopyButtonEnabled,
                     isCopyingCot = isCopyingCot,
-                    enabled = isCotCopyButtonEnabled,
-                    onClick = onRunGeminiCotDebug,
-                    onLongClick = onOpenCotDebugPromptConfigDialog
+                    onRunVariation = onRunVariation,
+                    onRunGeminiCotDebug = onRunGeminiCotDebug,
+                    onCopyGeminiCotOnly = onCopyGeminiCotOnly,
+                    onOpenAiToolPromptConfigDialog = onOpenAiToolPromptConfigDialog
                 )
-            }
-
-            if (showVariationButton) {
-                PebbleButton(
-                    onClick = {
-                        val selectedText = variationSelectedTextAtPress.value
-                            ?: promptTemplateState.selectedTextOrNull()
-                        variationSelectedTextAtPress.value = null
-                        onRunVariation(selectedText)
-                    },
-                    onPointerDown = {
-                        variationSelectedTextAtPress.value = promptTemplateState.selectedTextOrNull()
-                    },
-                    onLongClick = onOpenVariationPromptConfigDialog,
-                    enabled = isVariationButtonEnabled,
-                    isHighlighted = false,
-                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 2.dp),
-                    modifier = Modifier.semantics {
-                        role = Role.Button
-                        contentDescription = "변주 (길게 눌러 변주 프롬프트 설정)"
-                    }
-                ) {
-                    Text(
-                        text = if (variationAutomationState is AutomationRunState.Running) {
-                            "변주 중"
-                        } else {
-                            "변주"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = AppTheme.colors.textPrimary
-                    )
-                }
             }
 
             ParagraphSelectionModeButton(
@@ -530,41 +506,123 @@ internal fun PebbleButton(
 }
 
 @Composable
-internal fun CotCopyButton(
+internal fun AiToolsMenuButton(
+    promptTemplateState: TextFieldState,
+    isVariationEnabled: Boolean,
+    variationAutomationState: AutomationRunState,
+    isCotEnabled: Boolean,
     isCopyingCot: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit = {},
+    onRunVariation: (String?) -> Unit,
+    onRunGeminiCotDebug: () -> Unit,
+    onCopyGeminiCotOnly: () -> Unit,
+    onOpenAiToolPromptConfigDialog: (AiToolPromptTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    PebbleButton(
-        onClick = onClick,
-        onLongClick = onLongClick,
-        enabled = enabled,
-        isHighlighted = isCopyingCot,
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-        modifier = modifier.semantics {
-            role = Role.Button
-            contentDescription = "CoT 디버깅 프롬프트 붙여넣기 (길게 눌러 설정)"
-        }
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+    var expanded by remember { mutableStateOf(false) }
+    val capturedSelectedText = remember { mutableStateOf<String?>(null) }
+    val isVariationRunning = variationAutomationState is AutomationRunState.Running
+    val isBusy = isVariationRunning || isCopyingCot
+    val buttonLabel = when {
+        isVariationRunning -> "변주 중"
+        isCopyingCot -> "CoT 중"
+        else -> "AI 도구"
+    }
+
+    Box(modifier = modifier) {
+        PebbleButton(
+            onClick = { expanded = true },
+            onPointerDown = {
+                capturedSelectedText.value = promptTemplateState.selectedTextOrNull()
+            },
+            onLongClick = {
+                expanded = false
+                capturedSelectedText.value = null
+                onOpenAiToolPromptConfigDialog(AiToolPromptTab.VARIATION)
+            },
+            isHighlighted = isBusy,
+            contentPadding = PaddingValues(start = 9.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+            modifier = Modifier.semantics {
+                role = Role.Button
+                contentDescription = "AI 도구 메뉴 (변주, CoT 디버깅, 프롬프트 설정)"
+            }
         ) {
-            val baseContentColor = LocalContentColor.current
-            Icon(
-                imageVector = Icons.Outlined.Psychology,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = baseContentColor.copy(alpha = baseContentColor.alpha * 0.6f)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                val baseContentColor = LocalContentColor.current
+                Icon(
+                    imageVector = Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = if (isBusy) baseContentColor else baseContentColor.copy(alpha = 0.72f)
+                )
+                Text(
+                    text = buttonLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                if (!isBusy) {
+                    Icon(
+                        imageVector = Icons.Default.ArrowDropDown,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = baseContentColor.copy(alpha = 0.65f)
+                    )
+                }
+            }
+        }
+
+        NeuDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = {
+                expanded = false
+                capturedSelectedText.value = null
+            }
+        ) {
+            NeuDropdownMenuItem(
+                text = if (isVariationRunning) "변주 실행 중..." else "변주 붙여넣기",
+                leadingIcon = Icons.Outlined.AutoAwesome,
+                enabled = isVariationEnabled,
+                onClick = {
+                    val selectedText = capturedSelectedText.value
+                        ?: promptTemplateState.selectedTextOrNull()
+                    expanded = false
+                    capturedSelectedText.value = null
+                    onRunVariation(selectedText)
+                }
             )
-            Text(
-                text = "CoT",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                softWrap = false
+            NeuDropdownMenuItem(
+                text = if (isCopyingCot) "CoT 추출 중..." else "CoT 디버깅",
+                leadingIcon = Icons.Outlined.Psychology,
+                enabled = isCotEnabled,
+                onClick = {
+                    expanded = false
+                    capturedSelectedText.value = null
+                    onRunGeminiCotDebug()
+                }
+            )
+            NeuDropdownMenuItem(
+                text = "CoT만 복사",
+                leadingIcon = Icons.Default.ContentCopy,
+                enabled = isCotEnabled,
+                onClick = {
+                    expanded = false
+                    capturedSelectedText.value = null
+                    onCopyGeminiCotOnly()
+                }
+            )
+            NeuDropdownMenuDivider()
+            NeuDropdownMenuItem(
+                text = "프롬프트 설정",
+                leadingIcon = Icons.Default.Tune,
+                onClick = {
+                    expanded = false
+                    capturedSelectedText.value = null
+                    onOpenAiToolPromptConfigDialog(AiToolPromptTab.VARIATION)
+                }
             )
         }
     }

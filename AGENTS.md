@@ -215,3 +215,10 @@ UI/UX 기획, 화면 구성, 기능 제안, 원격 송수신 및 자동화 흐�
   - 이전 단계 버튼(예: 앱 정보의 `'강제 중지'`)과 다음 단계 팝업 버튼의 라벨이 겹칠 수 있으므로, 상태 전이 직후 대기 단계에서 이전 화면 하단 바 노드가 재선택되지 않도록 차단합니다.
 - **타이밍·상태 전이·노드 매칭 판단 로직은 순수 Kotlin 정책 객체로 분리해 JVM 단위 테스트로 검증합니다**:
   - `AccessibilityNodeInfo`·`SystemClock`에 직접 의존하는 제어문 안에 핵심 쿨다운·재실행·오클릭 방어 조건을 묻어두지 말고, 순수 정책/매처 객체(`*Policy`, `*Planner`, `*Matcher`)로 분리해 OEM/태블릿 실측 케이스를 단위 테스트로 고정합니다.
+- **단일 화면 상태 분류기(`GeminiScreenState`)로 분기하고, 임시 채팅(`TemporaryChat`)은 1급 상태로 분리합니다**:
+  - 각 단계(`openNewChat`, `recoverFromInputFailure` 등)에서 흩어진 boolean 조건을 제각각 조회하지 않고, `observeScreen()` → `GeminiScreenClassifier.classify(...)` → `GeminiPromptActionPlanner` 단일 경로로 판단합니다.
+  - 기존 대화방 상단 `'새 채팅'`과 정규 빈 새 채팅방 상단 `'새 임시 채팅'`이 같은 좌표에 놓이므로, 임시 채팅은 정규 빈 새 채팅방(`RegularEmptyZeroState`)과 상호 배타적인 1급 상태로 분리하고 항상 사이드바 경유 탈출로 계획합니다.
+- **3계층 ID 독립 탐색과 중앙 집중 부정 불변식(`GeminiNegativeInvariants`)을 유지합니다**:
+  - 모든 노드 탐색은 ① View ID 고속 경로 → ② 영역 스코프/의미 라벨(상단 20% 툴바 밴드·하단 25% 푸터 밴드 등) → ③ 쓰로틀링된 폴백 순서를 따르며, 임시 채팅·마이크/음성/Live/중지·업그레이드/구독/설정·`thread_item`·`expand` 아이콘 차단 규칙은 `GeminiNegativeInvariants` 단일 저장소에서만 관리합니다.
+- **사후 조건(Post-condition) 정착 검증과 자가 치유(Self-Healing) 재적용을 강제합니다**:
+  - 단발성 `refresh()` 통과나 `0ms` 고정 대기에 의존하지 않고, 최소 정착 대기(`MIN_SETTLE_MS`/`confirmWaitMillisAfterApply`)로 앱 내부 ViewModel 리셋 과도기를 보호하며, 전송 대기 중 입력값이 초기화된 경우 쿨다운 기반 재적용(`PromptSendReapplyPolicy`)으로 자가 복구합니다.

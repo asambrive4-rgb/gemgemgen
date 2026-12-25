@@ -27,7 +27,9 @@ class PromptEditorCoordinatorTest {
         clipboardText: String = "",
         onPromptTextChanged: ((String) -> Unit)? = null,
         onEmptyClipboardImport: (() -> Unit)? = null,
-        onPromptCopied: (() -> Unit)? = null
+        onPromptCopied: (() -> Unit)? = null,
+        onPromptImported: ((Boolean) -> Unit)? = null,
+        onSearchReplaced: ((Int) -> Unit)? = null
     ): PromptEditorCoordinator {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         return PromptEditorCoordinator(
@@ -40,7 +42,9 @@ class PromptEditorCoordinatorTest {
             initialPrompt = initialPrompt,
             onPromptTextChanged = onPromptTextChanged,
             onEmptyClipboardImport = onEmptyClipboardImport,
-            onPromptCopied = onPromptCopied
+            onPromptCopied = onPromptCopied,
+            onPromptImported = onPromptImported,
+            onSearchReplaced = onSearchReplaced
         )
     }
 
@@ -212,15 +216,18 @@ class PromptEditorCoordinatorTest {
     @Test
     fun importPromptFromClipboard_whenBlank_keepsExistingTextAndNotifies() {
         var emptyNotified = false
+        var importedNotified = false
         val coordinator = createCoordinator(
             initialPrompt = "keep me",
             clipboardText = "   ",
-            onEmptyClipboardImport = { emptyNotified = true }
+            onEmptyClipboardImport = { emptyNotified = true },
+            onPromptImported = { importedNotified = true }
         )
 
         coordinator.importPromptFromClipboard()
 
         assertTrue(emptyNotified)
+        assertFalse(importedNotified)
         assertEquals("keep me", coordinator.currentPromptTemplateText())
         assertEquals("keep me", coordinator.textFieldState.text.toString())
         assertEquals(0, coordinator.editorUiState.value.scrollToBottomTrigger)
@@ -228,9 +235,11 @@ class PromptEditorCoordinatorTest {
 
     @Test
     fun importPromptFromClipboard_inWholeMode_requestsScrollToBottomEvenWhenSameText() {
+        val importedFlags = mutableListOf<Boolean>()
         val coordinator = createCoordinator(
             initialPrompt = "same prompt",
-            clipboardText = "same prompt"
+            clipboardText = "same prompt",
+            onPromptImported = { importedFlags += it }
         )
         assertEquals(0, coordinator.editorUiState.value.scrollToBottomTrigger)
 
@@ -239,6 +248,7 @@ class PromptEditorCoordinatorTest {
 
         coordinator.importPromptFromClipboard()
         assertEquals(2, coordinator.editorUiState.value.scrollToBottomTrigger)
+        assertEquals(listOf(false, false), importedFlags)
     }
 
     @Test
@@ -278,9 +288,11 @@ class PromptEditorCoordinatorTest {
 
     @Test
     fun importPromptFromClipboard_inParagraphMode_replacesSelectedParagraphOnly() {
+        val importedFlags = mutableListOf<Boolean>()
         val coordinator = createCoordinator(
             initialPrompt = "첫째\n둘째\n셋째",
-            clipboardText = "붙여넣기"
+            clipboardText = "붙여넣기",
+            onPromptImported = { importedFlags += it }
         )
         coordinator.toggleParagraphSelectionMode()
         coordinator.selectPromptParagraphAt(4)
@@ -291,5 +303,112 @@ class PromptEditorCoordinatorTest {
         assertEquals(TextRange(7), coordinator.textFieldState.selection)
         assertFalse(coordinator.editorUiState.value.isParagraphSelectionMode)
         assertEquals(0, coordinator.editorUiState.value.scrollToBottomTrigger)
+        assertEquals(listOf(true), importedFlags)
+    }
+
+    @Test
+    fun importPromptFromClipboard_inParagraphModeWithoutSelection_doesNotNotifyImported() {
+        val importedFlags = mutableListOf<Boolean>()
+        val coordinator = createCoordinator(
+            initialPrompt = "첫째\n둘째\n셋째",
+            clipboardText = "붙여넣기",
+            onPromptImported = { importedFlags += it }
+        )
+        coordinator.toggleParagraphSelectionMode()
+
+        coordinator.importPromptFromClipboard()
+
+        assertEquals("첫째\n둘째\n셋째", coordinator.textFieldState.text.toString())
+        assertTrue(importedFlags.isEmpty())
+    }
+
+    @Test
+    fun closeSearch_resetsReplaceExpandedAndReplaceQuery() {
+        val coordinator = createCoordinator("red dress, red shoes")
+        coordinator.toggleSearch(true)
+        coordinator.setSearchQuery("red")
+        coordinator.toggleReplaceExpanded(true)
+        coordinator.setReplaceQuery("blue")
+
+        assertTrue(coordinator.editorUiState.value.isReplaceExpanded)
+        assertEquals("blue", coordinator.editorUiState.value.replaceQuery)
+
+        coordinator.closeSearch()
+        val state = coordinator.editorUiState.value
+        assertFalse(state.isSearchActive)
+        assertFalse(state.isReplaceExpanded)
+        assertEquals("", state.replaceQuery)
+    }
+
+    @Test
+    fun replaceCurrentSearchMatch_replacesActiveMatchAndAdvancesWithoutLooping() {
+        val coordinator = createCoordinator("red hat, RED dress, red shoes")
+        coordinator.toggleSearch(true)
+        coordinator.setSearchQuery("red")
+        coordinator.setReplaceQuery("dark red")
+
+        // 첫 번째 매치(0..3)를 "dark red"로 치환 -> 새로 삽입된 "red"를 건너뛰고 두 번째 "RED"(14..17)로 이동해야 함
+        coordinator.replaceCurrentSearchMatch()
+        assertEquals("dark red hat, RED dress, red shoes", coordinator.textFieldState.text.toString())
+        assertEquals(3, coordinator.editorUiState.value.searchMatches.size)
+        assertEquals(1, coordinator.editorUiState.value.activeSearchMatchIndex)
+        assertEquals(14, coordinator.editorUiState.value.searchMatches[1].start)
+
+        // 두 번째 매치(RED)를 치환 -> 세 번째 매치로 이동
+        coordinator.replaceCurrentSearchMatch()
+        assertEquals("dark red hat, dark red dress, red shoes", coordinator.textFieldState.text.toString())
+        assertEquals(2, coordinator.editorUiState.value.activeSearchMatchIndex)
+    }
+
+    @Test
+    fun replaceCurrentSearchMatch_withEmptyReplacement_deletesMatchAndWrapsToFirst() {
+        val coordinator = createCoordinator("blue sky, blue sea")
+        coordinator.toggleSearch(true)
+        coordinator.setSearchQuery("blue ")
+        coordinator.navigateSearchNext() // 두 번째 매치 선택
+        coordinator.setReplaceQuery("")
+
+        coordinator.replaceCurrentSearchMatch()
+        assertEquals("blue sky, sea", coordinator.textFieldState.text.toString())
+        assertEquals(1, coordinator.editorUiState.value.searchMatches.size)
+        assertEquals(0, coordinator.editorUiState.value.activeSearchMatchIndex)
+    }
+
+    @Test
+    fun replaceAllSearchMatches_replacesAllCaseInsensitiveMatchesAndNotifiesCount() {
+        val replacedCounts = mutableListOf<Int>()
+        val coordinator = createCoordinator(
+            initialPrompt = "red coat, RED scarf, Red boots",
+            onSearchReplaced = { replacedCounts += it }
+        )
+        coordinator.toggleSearch(true)
+        coordinator.setSearchQuery("red")
+        coordinator.setReplaceQuery("navy")
+
+        coordinator.replaceAllSearchMatches()
+
+        assertEquals("navy coat, navy scarf, navy boots", coordinator.textFieldState.text.toString())
+        assertEquals("navy coat, navy scarf, navy boots", coordinator.currentPromptTemplateText())
+        assertTrue(coordinator.editorUiState.value.searchMatches.isEmpty())
+        assertEquals(-1, coordinator.editorUiState.value.activeSearchMatchIndex)
+        assertEquals(listOf(3), replacedCounts)
+    }
+
+    @Test
+    fun replaceAllSearchMatches_withSelfContainingReplacement_doesNotLoopInfinitely() {
+        val replacedCounts = mutableListOf<Int>()
+        val coordinator = createCoordinator(
+            initialPrompt = "red dress and red bag",
+            onSearchReplaced = { replacedCounts += it }
+        )
+        coordinator.toggleSearch(true)
+        coordinator.setSearchQuery("red")
+        coordinator.setReplaceQuery("deep red")
+
+        coordinator.replaceAllSearchMatches()
+
+        assertEquals("deep red dress and deep red bag", coordinator.textFieldState.text.toString())
+        assertEquals(2, coordinator.editorUiState.value.searchMatches.size)
+        assertEquals(listOf(2), replacedCounts)
     }
 }

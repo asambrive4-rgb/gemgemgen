@@ -1,9 +1,10 @@
-// 역할: 다중 제미나이 계정(5개 이상, 메인/서브 그룹 분리)의 CRUD, 메인/서브 그룹 전용 사용 모드 및 대표 자동 위임, 이메일/세션 교차 오염 방지, 비차단 인메모리 즉시 반응 및 비동기 DataStore 영속화 기반 계정 그룹 이동·수동 소진/복구·당분간 사용 금지, DataStore Warm Start 캐시 즉시 방출, 원격 대표 계정 동기화, 스마트(신선도 기반) 및 강제 새로고침을 조율하는 저장소입니다.
+// 역할: 다중 제미나이 계정(5개 이상, 메인/서브 그룹 분리)의 CRUD, 메인/서브 그룹 전용 사용 모드 및 대표 자동 위임, 이메일/세션 교차 오염 방지, 비차단 인메모리 즉시 반응 및 비동기 DataStore 영속화 기반 계정 그룹 이동·수동 소진/복구·당분간 사용 금지·추천 전환 임시 닫기 억제, DataStore Warm Start 캐시 즉시 방출, 원격 대표 계정 동기화, 스마트(신선도 기반) 및 강제 새로고침을 조율하는 저장소입니다.
 package com.example.gemgemgen.usage.usecase
 
 import com.example.gemgemgen.core.AppDispatchers
 import com.example.gemgemgen.usage.domain.GeminiAccountGroup
 import com.example.gemgemgen.usage.domain.GeminiAccountProfile
+import com.example.gemgemgen.usage.domain.GeminiAccountSwitchRecommendationPolicy
 import com.example.gemgemgen.usage.domain.GeminiAccountUsageEntry
 import com.example.gemgemgen.usage.domain.GeminiUsageParser
 import com.example.gemgemgen.usage.domain.GeminiUsageState
@@ -325,7 +326,8 @@ class MultiGeminiUsageRepository(
             val nextResetAt = now + (target.nextFiveHourResetRemainingMillis(now)
                 ?: GeminiUsageParser.FIVE_HOUR_WINDOW_MILLIS)
             val updatedProfile = target.profile.copy(
-                manualExhaustedUntilMillis = if (isExhausted) nextResetAt else 0L
+                manualExhaustedUntilMillis = if (isExhausted) nextResetAt else 0L,
+                switchRecommendationDismissedUntilMillis = if (!isExhausted) 0L else target.profile.switchRecommendationDismissedUntilMillis
             )
             val updatedAccounts = currentAccounts.toMutableList().apply {
                 set(index, target.copy(profile = updatedProfile))
@@ -364,6 +366,49 @@ class MultiGeminiUsageRepository(
     }
 
     /**
+     * 대표 계정의 추천 전환 캡슐을 현재 계정의 5시간 한도 초기화 시점까지 임시 닫기(숨김) 처리합니다.
+     * 앱 재실행 후에도 5시간 창이 초기화되기 전에는 다시 나타나지 않도록 DataStore에 영속화합니다.
+     */
+    suspend fun dismissSwitchRecommendation(accountId: String): GeminiAccountProfile? {
+        val (updatedProfile, toPersist) = mutationMutex.withLock {
+            val currentAccounts = _state.value.accounts
+            val index = currentAccounts.indexOfFirst { it.profile.id == accountId }
+            if (index < 0) return@withLock null to null
+
+            val target = currentAccounts[index]
+            val now = nowProvider()
+            val suppressUntilMillis = GeminiAccountSwitchRecommendationPolicy.computeDismissUntilMillis(
+                representative = target,
+                nowMillis = now
+            )
+            if (target.profile.switchRecommendationDismissedUntilMillis == suppressUntilMillis) {
+                return@withLock target.profile to null
+            }
+
+            val updatedProfile = target.profile.copy(
+                switchRecommendationDismissedUntilMillis = suppressUntilMillis
+            )
+            val updatedAccounts = currentAccounts.toMutableList().apply {
+                set(index, target.copy(profile = updatedProfile))
+            }
+            val selectedId = _state.value.selectedAccountId
+            _state.update { it.copy(accounts = updatedAccounts) }
+            updatedProfile to (updatedAccounts.map { it.profile } to selectedId)
+        }
+
+        if (toPersist != null) {
+            persistProfilesAsync(toPersist.first, toPersist.second)
+        }
+        return updatedProfile
+    }
+
+    fun triggerDismissSwitchRecommendation(accountId: String) {
+        scope.launch {
+            dismissSwitchRecommendation(accountId)
+        }
+    }
+
+    /**
      * 특정 계정을 '당분간 사용 금지' 상태로 전환하거나 사유 메모를 수정/해제합니다.
      * 사용 금지 상태인 계정은 수동으로 해제하기 전까지 자동으로 복구되지 않습니다.
      * 만약 현재 대표 계정을 사용 금지한 경우 남은 사용 가능 1위 계정에게 대표 자리를 자동 위임합니다.
@@ -388,7 +433,8 @@ class MultiGeminiUsageRepository(
 
             val updatedProfile = target.profile.copy(
                 isSuspended = isSuspended,
-                suspendedReason = normalizedReason
+                suspendedReason = normalizedReason,
+                switchRecommendationDismissedUntilMillis = if (!isSuspended) 0L else target.profile.switchRecommendationDismissedUntilMillis
             )
             val updatedAccounts = currentAccounts.toMutableList().apply {
                 set(index, target.copy(profile = updatedProfile))

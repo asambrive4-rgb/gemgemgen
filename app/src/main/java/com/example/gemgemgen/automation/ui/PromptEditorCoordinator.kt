@@ -33,6 +33,8 @@ data class PromptEditorUiState(
     val paragraphSelectionMessage: String = "",
     val isSearchActive: Boolean = false,
     val searchQuery: String = "",
+    val isReplaceExpanded: Boolean = false,
+    val replaceQuery: String = "",
     val searchMatches: List<TextHighlightRange> = emptyList(),
     val activeSearchMatchIndex: Int = -1,
     val canNavigateHistoryBack: Boolean = false,
@@ -54,7 +56,9 @@ class PromptEditorCoordinator(
     initialPrompt: String = "",
     private val onPromptTextChanged: ((String) -> Unit)? = null,
     private val onEmptyClipboardImport: (() -> Unit)? = null,
-    private val onPromptCopied: (() -> Unit)? = null
+    private val onPromptCopied: (() -> Unit)? = null,
+    private val onPromptImported: ((isParagraphReplaced: Boolean) -> Unit)? = null,
+    private val onSearchReplaced: ((replacedCount: Int) -> Unit)? = null
 ) : PromptEditorUiActions {
     val textFieldState = TextFieldState()
     private val promptHistoryNavigator = PromptHistoryNavigator(initialDraft = initialPrompt)
@@ -194,6 +198,8 @@ class PromptEditorCoordinator(
             it.copy(
                 isSearchActive = false,
                 searchQuery = "",
+                isReplaceExpanded = false,
+                replaceQuery = "",
                 searchMatches = emptyList(),
                 activeSearchMatchIndex = -1
             )
@@ -212,6 +218,111 @@ class PromptEditorCoordinator(
         )
     }
 
+    override fun toggleReplaceExpanded(expanded: Boolean?) {
+        val nextExpanded = expanded ?: !_editorUiState.value.isReplaceExpanded
+        _editorUiState.update { it.copy(isReplaceExpanded = nextExpanded) }
+    }
+
+    override fun setReplaceQuery(query: String) {
+        _editorUiState.update { it.copy(replaceQuery = query) }
+    }
+
+    override fun replaceCurrentSearchMatch() {
+        syncPromptTemplateFromTextField()
+        val state = _editorUiState.value
+        val query = state.searchQuery
+        if (query.isEmpty()) return
+
+        val currentText = textFieldState.text.toString()
+        var matches = state.searchMatches
+        var activeIndex = state.activeSearchMatchIndex
+        val isCurrentMatchValid = activeIndex in matches.indices &&
+            matches[activeIndex].start >= 0 &&
+            matches[activeIndex].endExclusive <= currentText.length &&
+            currentText.substring(matches[activeIndex].start, matches[activeIndex].endExclusive)
+                .equals(query, ignoreCase = true)
+
+        if (!isCurrentMatchValid) {
+            recalculateSearchMatches(query = query, text = currentText, resetToFirst = true, moveCursor = false)
+            val refreshed = _editorUiState.value
+            matches = refreshed.searchMatches
+            activeIndex = refreshed.activeSearchMatchIndex
+            if (activeIndex !in matches.indices) return
+        }
+
+        val target = matches[activeIndex]
+        val replacement = state.replaceQuery
+        val originalSegment = currentText.substring(target.start, target.endExclusive)
+        if (originalSegment == replacement) {
+            if (matches.size > 1) { navigateSearchNext() }
+            return
+        }
+
+        val newText = currentText.substring(0, target.start) + replacement + currentText.substring(target.endExclusive)
+        val afterReplacementOffset = (target.start + replacement.length).coerceIn(0, newText.length)
+
+        commitProgrammaticEdit(
+            session = promptEditorSession.afterWholeReplace(newText),
+            selection = TextRange(afterReplacementOffset),
+            replaceStart = target.start,
+            replaceEnd = target.endExclusive,
+            replacementText = replacement
+        )
+        recalculateSearchMatches(
+            query = query,
+            text = newText,
+            moveCursor = true,
+            preferredMinStartOffset = afterReplacementOffset
+        )
+    }
+
+    override fun replaceAllSearchMatches() {
+        syncPromptTemplateFromTextField()
+        val state = _editorUiState.value
+        val query = state.searchQuery
+        if (query.isEmpty()) return
+
+        val currentText = textFieldState.text.toString()
+        val matches = findSearchMatches(query = query, text = currentText)
+        if (matches.isEmpty()) {
+            recalculateSearchMatches(query = query, text = currentText, resetToFirst = true, moveCursor = false)
+            return
+        }
+
+        val replacement = state.replaceQuery
+        val builder = StringBuilder(currentText.length)
+        var lastEnd = 0
+        var changedCount = 0
+        for (match in matches) {
+            builder.append(currentText, lastEnd, match.start)
+            builder.append(replacement)
+            if (currentText.substring(match.start, match.endExclusive) != replacement) {
+                changedCount += 1
+            }
+            lastEnd = match.endExclusive
+        }
+        builder.append(currentText, lastEnd, currentText.length)
+        val newText = builder.toString()
+
+        if (changedCount == 0 || newText == currentText) return
+
+        val lastMatch = matches.last()
+        val cursorAfter = (newText.length - (currentText.length - lastMatch.endExclusive))
+            .coerceIn(0, newText.length)
+
+        commitProgrammaticEdit(
+            session = promptEditorSession.afterWholeReplace(newText),
+            selection = TextRange(cursorAfter)
+        )
+        recalculateSearchMatches(
+            query = query,
+            text = newText,
+            resetToFirst = true,
+            moveCursor = false
+        )
+        onSearchReplaced?.invoke(changedCount)
+    }
+
     override fun navigateSearchNext() {
         val state = _editorUiState.value
         if (state.searchMatches.isEmpty()) return
@@ -228,19 +339,8 @@ class PromptEditorCoordinator(
         selectSearchMatch(state.searchMatches[prevIndex])
     }
 
-    private fun recalculateSearchMatches(
-        query: String,
-        text: String,
-        resetToFirst: Boolean = false,
-        moveCursor: Boolean = true
-    ) {
-        if (query.isEmpty() || text.isEmpty()) {
-            _editorUiState.update {
-                it.copy(searchMatches = emptyList(), activeSearchMatchIndex = -1)
-            }
-            return
-        }
-
+    private fun findSearchMatches(query: String, text: String): List<TextHighlightRange> {
+        if (query.isEmpty() || text.isEmpty()) return emptyList()
         val matches = mutableListOf<TextHighlightRange>()
         var startIndex = 0
         while (startIndex < text.length) {
@@ -254,14 +354,35 @@ class PromptEditorCoordinator(
             )
             startIndex = foundIndex + query.length
         }
+        return matches
+    }
 
-        val currentIndex = if (matches.isEmpty()) {
-            -1
-        } else if (resetToFirst) {
-            0
-        } else {
-            val previousIndex = _editorUiState.value.activeSearchMatchIndex
-            if (previousIndex in matches.indices) previousIndex else 0
+    private fun recalculateSearchMatches(
+        query: String,
+        text: String,
+        resetToFirst: Boolean = false,
+        moveCursor: Boolean = true,
+        preferredMinStartOffset: Int? = null
+    ) {
+        val matches = findSearchMatches(query = query, text = text)
+        if (matches.isEmpty()) {
+            _editorUiState.update {
+                it.copy(searchMatches = emptyList(), activeSearchMatchIndex = -1)
+            }
+            return
+        }
+
+        val currentIndex = when {
+            preferredMinStartOffset != null -> {
+                matches.indexOfFirst { it.start >= preferredMinStartOffset }.let { idx ->
+                    if (idx >= 0) idx else 0
+                }
+            }
+            resetToFirst -> 0
+            else -> {
+                val previousIndex = _editorUiState.value.activeSearchMatchIndex
+                if (previousIndex in matches.indices) previousIndex else 0
+            }
         }
 
         _editorUiState.update {
@@ -370,9 +491,12 @@ class PromptEditorCoordinator(
             if (!wasParagraphMode) {
                 replaceWholePromptTemplate(text)
                 _editorUiState.update { it.copy(scrollToBottomTrigger = it.scrollToBottomTrigger + 1) }
+                onPromptImported?.invoke(false)
                 return@launch
             }
-            replaceSelectedPromptParagraph(text)
+            if (applySelectedPromptParagraphReplacement(text)) {
+                onPromptImported?.invoke(true)
+            }
         }
     }
 
@@ -493,16 +617,26 @@ class PromptEditorCoordinator(
     }
 
     override fun replaceSelectedPromptParagraph(replacement: String) {
+        applySelectedPromptParagraphReplacement(replacement)
+    }
+
+    private fun applySelectedPromptParagraphReplacement(replacement: String): Boolean {
         syncEditorTextFromCurrent()
         val targetRange = promptEditorSession.selectedParagraphRange
-        when (val result = promptEditorSession.prepareReplaceSelected(replacement)) {
-            PromptParagraphActionResult.NoOp -> Unit
-            is PromptParagraphActionResult.SessionOnly -> publishEditorSession(result.session)
-            is PromptParagraphActionResult.Mutated -> applyTextMutation(
-                mutation = result.mutation,
-                targetRange = targetRange,
-                replacementText = replacement
-            )
+        return when (val result = promptEditorSession.prepareReplaceSelected(replacement)) {
+            PromptParagraphActionResult.NoOp -> false
+            is PromptParagraphActionResult.SessionOnly -> {
+                publishEditorSession(result.session)
+                false
+            }
+            is PromptParagraphActionResult.Mutated -> {
+                applyTextMutation(
+                    mutation = result.mutation,
+                    targetRange = targetRange,
+                    replacementText = replacement
+                )
+                true
+            }
         }
     }
 

@@ -1,4 +1,4 @@
-// 역할: 제미나이 다중 계정 관리, 사용량 새로고침, 단독·송신 지연·일반 모드 피어 원격 계정 전환 및 자동화 완료 후 사용량 추적 동기화를 전담하는 코디네이터입니다.
+// 역할: 제미나이 다중 계정 관리, 사용량 새로고침, 전환 불가 시 대표 계정 선변경 차단 및 성공 시 원자적 대표 교체 기반 단독·추천 전환 확인/임시 닫기·송신 지연·일반 모드 피어 원격 계정 전환, 자동화 완료 후 사용량 추적 동기화를 전담하는 코디네이터입니다.
 package com.example.gemgemgen.automation.ui
 
 import com.example.gemgemgen.automation.domain.AutomationExecutionPolicy
@@ -39,7 +39,9 @@ internal class GeminiAccountUsageCoordinator(
         startingText: String,
         canceledText: String,
         action: suspend () -> MaintenanceResult,
-        onSuccess: (() -> Unit)?
+        onSuccess: (suspend () -> Unit)?,
+        onFailure: ((String) -> Unit)?,
+        onFinished: (() -> Unit)?
     ) -> Unit,
     private val onRefreshNormalPeerDiscovery: () -> Unit = {},
     private val emitSnackbar: (String) -> Unit = { message ->
@@ -50,7 +52,12 @@ internal class GeminiAccountUsageCoordinator(
 
     fun openMultiGeminiUsageDialog() {
         val currentState = uiState.value
-        uiState.update { it.copy(showMultiGeminiUsageDialog = true) }
+        uiState.update {
+            it.copy(
+                showMultiGeminiUsageDialog = true,
+                confirmingRecommendedSwitchAccountId = null
+            )
+        }
         if (currentState.automationMode == AutomationMode.NORMAL && !currentState.isNormalPeerConnected) {
             onRefreshNormalPeerDiscovery()
         }
@@ -96,10 +103,25 @@ internal class GeminiAccountUsageCoordinator(
     fun removeGeminiAccount(accountId: String) {
         cancelPostAutomationUsageRefresh(accountId)
         uiState.update { current ->
-            if (current.pendingSenderAccountSwitch?.accountId == accountId) {
-                current.copy(pendingSenderAccountSwitch = null)
+            val nextPending = if (current.pendingSenderAccountSwitch?.accountId == accountId) {
+                null
             } else {
+                current.pendingSenderAccountSwitch
+            }
+            val nextConfirming = if (current.confirmingRecommendedSwitchAccountId == accountId) {
+                null
+            } else {
+                current.confirmingRecommendedSwitchAccountId
+            }
+            if (nextPending == current.pendingSenderAccountSwitch &&
+                nextConfirming == current.confirmingRecommendedSwitchAccountId
+            ) {
                 current
+            } else {
+                current.copy(
+                    pendingSenderAccountSwitch = nextPending,
+                    confirmingRecommendedSwitchAccountId = nextConfirming
+                )
             }
         }
         multiGeminiUsageRepository?.triggerRemoveAccount(accountId)
@@ -121,39 +143,99 @@ internal class GeminiAccountUsageCoordinator(
         multiGeminiUsageRepository?.triggerSetAccountSuspended(accountId, isSuspended, reason)
     }
 
-    fun switchGeminiAccount(accountId: String) {
+    fun openRecommendedSwitchConfirmDialog(accountId: String) {
+        val currentState = uiState.value
+        if (currentState.isMaintenanceBusy ||
+            currentState.switchingGeminiAccountId != null ||
+            !currentState.isRecommendedSwitchSupportedMode
+        ) {
+            return
+        }
+        val exists = currentState.multiGeminiUsageState.accounts
+            .any { it.profile.id == accountId }
+        if (!exists) return
+        uiState.update {
+            it.copy(confirmingRecommendedSwitchAccountId = accountId)
+        }
+    }
+
+    fun closeRecommendedSwitchConfirmDialog() {
+        uiState.update {
+            if (it.confirmingRecommendedSwitchAccountId == null) {
+                it
+            } else {
+                it.copy(confirmingRecommendedSwitchAccountId = null)
+            }
+        }
+    }
+
+    fun confirmRecommendedGeminiAccountSwitch(accountId: String) {
+        switchGeminiAccount(accountId = accountId, fromRecommendation = true)
+    }
+
+    fun dismissRecommendedGeminiAccountSwitch() {
+        val currentState = uiState.value
+        if (currentState.isSwitchingFromRecommendation) return
+        val representativeId = currentState.multiGeminiUsageState.representativeAccount?.profile?.id
+            ?: return
+        uiState.update {
+            if (it.confirmingRecommendedSwitchAccountId == null) {
+                it
+            } else {
+                it.copy(confirmingRecommendedSwitchAccountId = null)
+            }
+        }
+        multiGeminiUsageRepository?.triggerDismissSwitchRecommendation(representativeId)
+    }
+
+    fun switchGeminiAccount(accountId: String, fromRecommendation: Boolean = false) {
         val currentState = uiState.value
         val targetEntry = currentState.multiGeminiUsageState.accounts
             .firstOrNull { it.profile.id == accountId }
         if (targetEntry == null) {
+            val notFoundMessage = "전환할 계정을 찾지 못했습니다."
             uiState.update {
                 it.copy(
                     maintenanceState = MaintenanceState(
                         isBusy = false,
-                        message = "전환할 계정을 찾지 못했습니다."
+                        message = notFoundMessage
+                    ),
+                    confirmingRecommendedSwitchAccountId = if (fromRecommendation) {
+                        null
+                    } else {
+                        it.confirmingRecommendedSwitchAccountId
+                    }
+                )
+            }
+            emitSnackbar(notFoundMessage)
+            return
+        }
+
+        if (!currentState.canSwitchGeminiAccount) {
+            val unavailableReason = AutomationUiText.geminiAccountSwitchUnavailableMessage(currentState)
+            uiState.update {
+                it.copy(
+                    maintenanceState = MaintenanceState(
+                        isBusy = false,
+                        message = unavailableReason
                     )
                 )
             }
+            emitSnackbar(unavailableReason)
             return
         }
 
         val profile = targetEntry.profile
-        val willStartSwitch = currentState.canSwitchGeminiAccount
-        selectRepresentativeGeminiAccount(accountId)
+        val mode = currentState.automationMode
         uiState.update {
             it.copy(
                 showMultiGeminiUsageDialog = false,
-                pendingSenderAccountSwitch = if (willStartSwitch) null else it.pendingSenderAccountSwitch
+                confirmingRecommendedSwitchAccountId = null,
+                switchingGeminiAccountId = accountId,
+                isSwitchingFromRecommendation = fromRecommendation
             )
         }
 
-        val mode = uiState.value.automationMode
-        if (mode == AutomationMode.SENDER && willStartSwitch) {
-            multiGeminiUsageRepository?.triggerRefreshAccountIfStale(
-                accountId = accountId,
-                maxAgeMillis = MultiGeminiUsageRepository.DEFAULT_ACCOUNT_SWITCH_STALE_MS
-            )
-        }
         executeMaintenance(
             AutomationUiState::canSwitchGeminiAccount,
             AutomationUiText::geminiAccountSwitchUnavailableMessage,
@@ -166,15 +248,37 @@ internal class GeminiAccountUsageCoordinator(
                     mode = mode
                 )
             },
-            if (mode != AutomationMode.SENDER) {
-                {
-                    multiGeminiUsageRepository?.triggerRefreshAccountIfStale(
-                        accountId = accountId,
-                        maxAgeMillis = MultiGeminiUsageRepository.DEFAULT_ACCOUNT_SWITCH_STALE_MS
+            {
+                multiGeminiUsageRepository?.selectRepresentativeAccount(accountId)
+                uiState.update { current ->
+                    current.copy(
+                        multiGeminiUsageState = current.multiGeminiUsageState.copy(
+                            selectedAccountId = accountId
+                        ),
+                        pendingSenderAccountSwitch = null,
+                        switchingGeminiAccountId = null,
+                        isSwitchingFromRecommendation = false
                     )
                 }
-            } else {
-                null
+                multiGeminiUsageRepository?.triggerRefreshAccountIfStale(
+                    accountId = accountId,
+                    maxAgeMillis = MultiGeminiUsageRepository.DEFAULT_ACCOUNT_SWITCH_STALE_MS
+                )
+            },
+            { failureMessage ->
+                emitSnackbar(failureMessage)
+            },
+            {
+                uiState.update { current ->
+                    if (current.switchingGeminiAccountId == accountId) {
+                        current.copy(
+                            switchingGeminiAccountId = null,
+                            isSwitchingFromRecommendation = false
+                        )
+                    } else {
+                        current
+                    }
+                }
             }
         )
     }

@@ -31,6 +31,7 @@ description: >-
      2. **2순위**: 다중 키워드 후보군(한국어 + 영어, `.trim()`, `ignoreCase = true`)
      3. **3순위**: 상대 위치/좌표 Fallback (**오클릭 방지 가드 필수** — 예: `옵션 더보기`, `chat_mode_toggle`, `thread_item`, 마이크/음성/중지 제외)
    - 기존 레거시 Fallback은 새 실측으로 완전히 불필요함이 입증되지 않는 한 함부로 삭제하지 않고, **신규 1순위 + 구형 2순위** 구조를 유지합니다.
+   - **임시 boolean 덧댐 금지 & 정책 레이어 중심 패치**: 새로운 예외·팝업·상태 분기를 `GeminiAccessibilityNodeFinder.kt`나 `GeminiPromptAutomation.kt`에 즉흥적 boolean 조건으로 덧붙이지 않고, 순수 Kotlin 정책 모듈(`GeminiScreenPolicy.kt`의 `GeminiScreenClassifier`, `GeminiPromptActionPlanner`, `GeminiNegativeInvariants`, `GeminiBlockingOverlayPolicy`, `GeminiToolbarRegionPolicy`)에 단일 규칙으로 통합한 뒤 단위 테스트로 고정합니다.
 4. **동일 버전 내 계정별 A/B UI 공존 전제**
    - `com.google.android.apps.bard` / `googlequicksearchbox` 버전이 완전히 같아도 **계정마다 다른 사이드바 UI**가 섞여 노출됩니다.
      - **구형 UI**: 사이드바 상단 `'새 채팅'` + 하단 프로필 카드(내부에 `'설정'` 버튼 중첩)
@@ -64,7 +65,8 @@ description: >-
 | 영역 | 프로덕션 파일 | 관련 단위 테스트 |
 | :--- | :--- | :--- |
 | **View ID 단일 레지스트리** | `app/src/main/java/com/example/gemgemgen/automation/android/GeminiNodeDescriptors.kt` | `GeminiNodeDescriptorsTest.kt` |
-| **노드 탐색/Fallback/제외 규칙** | `app/src/main/java/com/example/gemgemgen/automation/android/GeminiAccessibilityNodeFinder.kt` | `GeminiAccessibilityNodeFinderTest.kt` |
+| **순수 화면 상태/불변식/플래너 정책** | `app/src/main/java/com/example/gemgemgen/automation/android/GeminiScreenPolicy.kt` | `GeminiScreenPolicyTest.kt` |
+| **노드 탐색/Fallback 어댑터** | `app/src/main/java/com/example/gemgemgen/automation/android/GeminiAccessibilityNodeFinder.kt` | `GeminiAccessibilityNodeFinderTest.kt` |
 | **새 채팅/입력/복구 흐름** | `app/src/main/java/com/example/gemgemgen/automation/android/GeminiPromptAutomation.kt` | `AccessibilityPromptAutomationFailurePropagationTest.kt` |
 | **계정 전환 라벨/좌표 계산** | `app/src/main/java/com/example/gemgemgen/automation/android/GeminiAccountSwitchPlanner.kt` | `GeminiAccountSwitchAutomationTest.kt` |
 | **계정 전환 노드 탐색** | `app/src/main/java/com/example/gemgemgen/automation/android/GeminiAccountSwitchNodeFinder.kt` | `GeminiAccountSwitchAutomationTest.kt` |

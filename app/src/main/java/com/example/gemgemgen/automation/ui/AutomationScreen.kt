@@ -1,4 +1,4 @@
-// 역할: 화면 액션 인터페이스 지원, 가상 키보드 반응형 에디터 및 추천 칩 롱프레스 직행 편집 연결, 실험(연금술) 관리 모달 연동, 상용구·카테고리 관리 및 일괄 치환 모달 연동, 다중 제미나이 계정 사용량 요약 버튼·송신 대기 계정 전환 캡슐·수직 목록 모달(일반 모드 원격 전환 포함)·스낵바, 하단 네비게이션 바 위에 고정되는 시작·수신 제어 바를 구성합니다.
+// 역할: 화면 액션 인터페이스 지원, 가상 키보드 반응형 에디터 및 추천 칩 롱프레스 직행 편집 연결, 실험(연금술) 관리 모달 연동, 상용구·카테고리 관리 및 일괄 치환 모달 연동, 다중 제미나이 계정 사용량 요약 버튼·추천 전환 캡슐/확인 팝업·송신 대기 계정 전환 캡슐·수직 목록 모달(일반 모드 원격 전환 포함)·스낵바, 하단 네비게이션 바 위에 고정되는 시작·수신 제어 바를 구성합니다.
 package com.example.gemgemgen.automation.ui
 
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +30,7 @@ import com.example.gemgemgen.ui.theme.dismissSnackbarOnOutsideTouch
 import com.example.gemgemgen.ui.theme.rememberNeuSnackbarHostState
 import com.example.gemgemgen.usage.ui.GeminiUsageSummaryButton
 import com.example.gemgemgen.usage.ui.MultiGeminiUsageDialog
+import com.example.gemgemgen.usage.ui.RecommendedSwitchConfirmDialog
 
 /** 스크롤 본문·키보드 하단 고정 패널이 같은 가로 폭을 쓰도록 공통 패딩 */
 private val AutomationScreenContentPadding = 12.dp
@@ -96,9 +97,14 @@ internal fun AutomationScreen(
                                 isPendingUsageSync = uiState.isRepresentativePendingUsageSync,
                                 pendingSwitchAlias = uiState.pendingSenderAccountSwitch?.displayLabel,
                                 isPendingSwitchEnabled = uiState.canSwitchPendingSenderAccount,
-                                isSwitchingPendingAccount = uiState.isMaintenanceBusy,
+                                isSwitchingPendingAccount = uiState.isMaintenanceBusy && !uiState.isSwitchingFromRecommendation,
                                 onSwitchPendingSenderAccount = actions::switchSenderToPendingAccount,
-                                onDismissPendingSenderAccount = actions::dismissPendingSenderAccountSwitch
+                                onDismissPendingSenderAccount = actions::dismissPendingSenderAccountSwitch,
+                                isRecommendedSwitchSupportedMode = uiState.isRecommendedSwitchSupportedMode,
+                                isRecommendedSwitchEnabled = uiState.canSwitchGeminiAccount,
+                                switchingRecommendedAccountId = uiState.switchingRecommendedAccountId,
+                                onRecommendedSwitchClick = actions::openRecommendedSwitchConfirmDialog,
+                                onDismissRecommendedSwitch = actions::dismissRecommendedGeminiAccountSwitch
                             )
                         }
                     }
@@ -178,7 +184,6 @@ internal fun AutomationScreen(
                             KeyboardPromptAccessoryBar(
                                 uiState = uiState,
                                 automationBarUiState = automationBarUiState,
-                                promptTemplateState = promptTemplateState,
                                 actions = actions
                             )
                         }
@@ -194,20 +199,13 @@ internal fun AutomationScreen(
                     onDismiss = actions::closeInstructionConfigDialog
                 )
             }
-            if (uiState.showVariationPromptConfigDialog) {
-                VariationPromptDialog(
-                    config = uiState.variationPromptConfig,
-                    onSave = actions::saveVariationPromptConfig,
-                    onDismiss = actions::closeVariationPromptConfigDialog
-                )
-            }
-            if (uiState.showCotDebugPromptConfigDialog) {
-                CotDebugPromptDialog(
-                    config = uiState.cotDebugPromptConfig,
-                    canCopyCotOnly = uiState.canCopyCot,
-                    onSave = actions::saveCotDebugPromptConfig,
-                    onCopyCotOnly = actions::onCopyGeminiCotOnly,
-                    onDismiss = actions::closeCotDebugPromptConfigDialog
+            if (uiState.showAiToolPromptConfigDialog) {
+                AiToolPromptDialog(
+                    variationConfig = uiState.variationPromptConfig,
+                    cotDebugConfig = uiState.cotDebugPromptConfig,
+                    initialTab = uiState.aiToolPromptConfigDialogInitialTab,
+                    onSave = actions::saveAiToolPromptConfigs,
+                    onDismiss = actions::closeAiToolPromptConfigDialog
                 )
             }
 
@@ -277,6 +275,8 @@ internal fun AutomationScreen(
                     onTabSelected = actions::refreshStaleGeminiUsageForGroup,
                     pendingSyncAccountIds = uiState.pendingPostRunSyncAccountIds,
                     onSwitchAccount = actions::switchGeminiAccount,
+                    isSwitchAccountEnabled = uiState.canSwitchGeminiAccount,
+                    switchingAccountId = uiState.switchingGeminiAccountId,
                     onSwitchAndStartAccount = if (uiState.automationMode != AutomationMode.RECEIVER) {
                         actions::switchGeminiAccountAndStartAutomation
                     } else {
@@ -308,6 +308,23 @@ internal fun AutomationScreen(
                     onConsumeSnackbarMessage = actions::consumeSnackbarMessage,
                     onDismiss = actions::closeMultiGeminiUsageDialog
                 )
+            }
+
+            if (uiState.isRecommendedSwitchSupportedMode) {
+                uiState.confirmingRecommendedSwitchEntry?.let { entry ->
+                    val exclusiveGroup = uiState.multiGeminiUsageState.exclusiveAccountGroup
+                    val isFallbackOtherGroup = exclusiveGroup != null && entry.profile.group != exclusiveGroup
+                    RecommendedSwitchConfirmDialog(
+                        entry = entry,
+                        automationMode = uiState.automationMode,
+                        isFallbackOtherGroup = isFallbackOtherGroup,
+                        canSwitch = uiState.canSwitchGeminiAccount,
+                        isSwitching = uiState.switchingRecommendedAccountId == entry.profile.id,
+                        unavailableReason = uiState.switchGeminiAccountUnavailableReason,
+                        onConfirm = { actions.confirmRecommendedGeminiAccountSwitch(entry.profile.id) },
+                        onDismiss = actions::closeRecommendedSwitchConfirmDialog
+                    )
+                }
             }
         }
     }

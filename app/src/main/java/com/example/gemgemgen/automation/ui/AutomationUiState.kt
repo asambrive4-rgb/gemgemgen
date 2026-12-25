@@ -1,4 +1,4 @@
-// 역할: 자동화 메인 화면의 프롬프트 편집, 실험(연금술) 모드·프리셋 상태, 실행 및 종료 후 시작 예약 상태, 다중 제미나이 계정 사용량 한도·자동화 후 반영 수렴 추적 상태 및 모달 가시성, CoT 디버깅 지침 및 설정 모달, 일반 모드 피어 계정 전환 상태, 송신 기기 대기 계정 전환 상태·일시 알림(Snackbar), 상용구·카테고리 목록 및 직행 수정 대상, 추천 후보, 자동/예약 메모리 정리 등 UI 상태를 정의합니다.
+// 역할: 자동화 메인 화면의 프롬프트 편집, 실험(연금술) 모드·프리셋 상태, 실행 및 종료 후 시작 예약 상태, 다중 제미나이 계정 사용량 한도·자동화 후 반영 수렴 추적·추천 전환 확인/진행 상태 및 모달 가시성, CoT 디버깅 지침 및 설정 모달, 일반 모드 피어 계정 전환 상태, 송신 기기 대기 계정 전환 상태·일시 알림(Snackbar), 상용구·카테고리 목록 및 직행 수정 대상, 추천 후보, 자동/예약 메모리 정리 등 UI 상태를 정의합니다.
 package com.example.gemgemgen.automation.ui
 
 import com.example.gemgemgen.automation.domain.AutomationExecutionPolicy
@@ -65,9 +65,9 @@ data class AutomationUiState(
         com.example.gemgemgen.automation.domain.InstructionTab.TOP,
     val variationPromptConfig: VariationPromptConfig = VariationPromptConfig.DEFAULT,
     val variationAutomationState: AutomationRunState = AutomationRunState.Idle,
-    val showVariationPromptConfigDialog: Boolean = false,
     val cotDebugPromptConfig: CotDebugPromptConfig = CotDebugPromptConfig.DEFAULT,
-    val showCotDebugPromptConfigDialog: Boolean = false,
+    val showAiToolPromptConfigDialog: Boolean = false,
+    val aiToolPromptConfigDialogInitialTab: AiToolPromptTab = AiToolPromptTab.VARIATION,
     val isCopyingCot: Boolean = false,
     val isStartScheduled: Boolean = false,
     val isPreStartCleanupInProgress: Boolean = false,
@@ -82,6 +82,12 @@ data class AutomationUiState(
     val pendingPostRunSyncAccountIds: Set<String> = emptySet(),
     /** 다중 계정 사용량 수직 목록 모달 다이얼로그 표시 여부 */
     val showMultiGeminiUsageDialog: Boolean = false,
+    /** 요약 바 추천 전환 캡슐 탭 시 확인 팝업으로 띄울 추천 계정 ID */
+    val confirmingRecommendedSwitchAccountId: String? = null,
+    /** 현재 전환 작업이 진행 중인 Gemini 계정 ID */
+    val switchingGeminiAccountId: String? = null,
+    /** 현재 진행 중인 전환이 요약 바 추천 전환 캡슐에서 시작됐는지 여부 */
+    val isSwitchingFromRecommendation: Boolean = false,
     /** 일반(NORMAL) 모드에서 상대 기기 원격 Gemini 계정 전환 명령 진행 여부 */
     val isNormalPeerAccountSwitching: Boolean = false,
     /** 일반(NORMAL) 모드에서 현재 원격 전환 요청 중인 계정 ID */
@@ -211,6 +217,24 @@ data class AutomationUiState(
             isVariationRunning = isVariationRunning,
             isMaintenanceBusy = isMaintenanceBusy
         )
+
+    val isRecommendedSwitchSupportedMode: Boolean
+        get() = automationMode == AutomationMode.SENDER || automationMode == AutomationMode.NORMAL
+
+    val confirmingRecommendedSwitchEntry: GeminiAccountUsageEntry?
+        get() = confirmingRecommendedSwitchAccountId?.let { targetId ->
+            multiGeminiUsageState.accounts.firstOrNull { it.profile.id == targetId }
+        }
+
+    val switchingRecommendedAccountId: String?
+        get() = if (isSwitchingFromRecommendation) switchingGeminiAccountId else null
+
+    val switchGeminiAccountUnavailableReason: String?
+        get() = if (canSwitchGeminiAccount) {
+            null
+        } else {
+            AutomationUiText.geminiAccountSwitchUnavailableMessage(this)
+        }
 
     fun reserveAccountBlockReason(
         exhaustionReason: GeminiQuotaExhaustionReason?,

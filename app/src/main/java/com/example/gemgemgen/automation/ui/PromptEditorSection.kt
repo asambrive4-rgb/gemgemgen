@@ -135,7 +135,13 @@ internal fun PromptEditorSection(
                         currentMatchIndex = uiState.editor.activeSearchMatchIndex,
                         onNavigateNext = actions.promptEditor::navigateSearchNext,
                         onNavigatePrevious = actions.promptEditor::navigateSearchPrevious,
-                        onClose = actions.promptEditor::closeSearch
+                        onClose = actions.promptEditor::closeSearch,
+                        replaceQuery = uiState.editor.replaceQuery,
+                        onReplaceQueryChange = actions.promptEditor::setReplaceQuery,
+                        isReplaceExpanded = uiState.editor.isReplaceExpanded,
+                        onToggleReplaceExpanded = { actions.promptEditor.toggleReplaceExpanded() },
+                        onReplaceCurrent = actions.promptEditor::replaceCurrentSearchMatch,
+                        onReplaceAll = actions.promptEditor::replaceAllSearchMatches
                     )
                 }
 
@@ -214,22 +220,24 @@ internal fun PromptEditorSection(
                         onOpenInstructionConfigDialog = actions::openInstructionConfigDialog,
                         onImportFromClipboard = actions.promptEditor::importPromptFromClipboard,
                         onCopyPromptToClipboard = actions.promptEditor::copyPromptToClipboard,
-                        showCotCopyButton = uiState.automationMode != AutomationMode.RECEIVER,
+                        showAiToolsButton = uiState.automationMode != AutomationMode.RECEIVER,
                         isCotCopyButtonEnabled = uiState.canCopyCot,
                         isCopyingCot = uiState.isCopyingCot,
                         onRunGeminiCotDebug = {
                             actions.onClearFocus()
                             actions.onRunGeminiCotDebug()
                         },
-                        onOpenCotDebugPromptConfigDialog = actions::openCotDebugPromptConfigDialog,
-                        showVariationButton = uiState.automationMode != AutomationMode.RECEIVER,
+                        onCopyGeminiCotOnly = {
+                            actions.onClearFocus()
+                            actions.onCopyGeminiCotOnly()
+                        },
                         isVariationButtonEnabled = uiState.canInteractWithVariation,
                         variationAutomationState = uiState.variationAutomationState,
                         onRunVariation = { selectedText ->
                             actions.onClearFocus()
                             actions.onRunVariation(selectedText)
                         },
-                        onOpenVariationPromptConfigDialog = actions::openVariationPromptConfigDialog
+                        onOpenAiToolPromptConfigDialog = actions::openAiToolPromptConfigDialog
                     )
                 }
             }

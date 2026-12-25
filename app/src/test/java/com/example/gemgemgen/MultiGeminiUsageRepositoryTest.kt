@@ -1,4 +1,4 @@
-// 역할: 5개 이상의 다중 제미나이 계정 추가·삭제(CRUD), 메인/서브 그룹 분리, 메인/서브 그룹 전용 사용 모드(메인만 사용·서브만 사용) 및 비상 예외 허용, 수동 소진/복구 및 당분간 사용 금지, 대표 자동 위임, 선택 탭 우선 스마트·강제 새로고침, 유휴 WebView 메모리 즉시 해제 및 독립 쿠키 세션/이메일 오염 방지 규칙을 검증합니다.
+// 역할: 5개 이상의 다중 제미나이 계정 추가·삭제(CRUD), 메인/서브 그룹 분리, 메인/서브 그룹 전용 사용 모드(메인만 사용·서브만 사용) 및 비상 예외 허용, 수동 소진/복구 및 당분간 사용 금지·추천 전환 임시 닫기 억제 영속화, 대표 자동 위임, 선택 탭 우선 스마트·강제 새로고침, 유휴 WebView 메모리 즉시 해제 및 독립 쿠키 세션/이메일 오염 방지 규칙을 검증합니다.
 package com.example.gemgemgen
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
@@ -1070,6 +1070,66 @@ class MultiGeminiUsageRepositoryTest {
         assertTrue(maxObservedConcurrency.get() <= 2)
         assertEquals(false, repository.state.value.isRefreshingAll)
         assertTrue(repository.state.value.accounts.none { it.isRefreshing })
+    }
+
+    @Test
+    fun dismissSwitchRecommendation_persistsSuppressionAndResetsOnManualOrSuspensionRelease() = runBlocking {
+        val nowMillis = 1_760_500_000_000L
+        val profiles = listOf(
+            GeminiAccountProfile(id = "rep", alias = "대표", sortOrder = 0, group = GeminiAccountGroup.MAIN),
+            GeminiAccountProfile(id = "cand", alias = "후보", sortOrder = 1, group = GeminiAccountGroup.MAIN)
+        )
+        val cached = mapOf(
+            "rep" to GeminiUsageState.Success(
+                fiveHourPercent = 95,
+                fiveHourResetText = "20분 후",
+                weeklyPercent = 30,
+                weeklyResetText = "5일 후",
+                updatedAt = nowMillis
+            )
+        )
+        val fakeLocal = InMemoryMultiUsageLocalDataSource(
+            PersistedMultiGeminiUsageSnapshot(
+                profiles = profiles,
+                cachedUsageByAccountId = cached,
+                selectedAccountId = "rep"
+            )
+        )
+        val repository = MultiGeminiUsageRepository(
+            remoteDataSource = MultiProfileGeminiUsageRemoteDataSource {
+                GeminiUsageFetchResult(GeminiUsageState.Loading)
+            },
+            localDataSource = fakeLocal,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            dispatchers = AppDispatchers(io = Dispatchers.Unconfined, main = Dispatchers.Unconfined),
+            nowProvider = { nowMillis },
+            autoRefreshOnInit = false
+        )
+
+        val updated = repository.dismissSwitchRecommendation("rep")
+        val expectedUntil = nowMillis + 20 * 60_000L
+        assertEquals(expectedUntil, updated?.switchRecommendationDismissedUntilMillis)
+        assertEquals(
+            expectedUntil,
+            fakeLocal.loadSnapshot().profiles.first { it.id == "rep" }.switchRecommendationDismissedUntilMillis
+        )
+
+        // 수동 제외 후 복구 시 억제 시각 초기화
+        repository.setAccountManuallyExhausted("rep", true)
+        repository.setAccountManuallyExhausted("rep", false)
+        assertEquals(
+            0L,
+            repository.state.value.accounts.first { it.profile.id == "rep" }.profile.switchRecommendationDismissedUntilMillis
+        )
+
+        // 다시 억제 후 사용 금지 해제 시 억제 시각 초기화
+        repository.dismissSwitchRecommendation("rep")
+        repository.setAccountSuspended("rep", true, "테스트")
+        repository.setAccountSuspended("rep", false, "")
+        assertEquals(
+            0L,
+            repository.state.value.accounts.first { it.profile.id == "rep" }.profile.switchRecommendationDismissedUntilMillis
+        )
     }
 
     private class InMemoryMultiUsageLocalDataSource(

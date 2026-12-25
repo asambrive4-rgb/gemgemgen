@@ -1,4 +1,4 @@
-// 역할: AccessibilityPromptAutomation에서 전송·붙여넣기 플로우 실패 전파, 실패 진단 로그 콜백 1회 호출 보장, 취소 시 Stopped 상태 전달 및 실행 중 대상 앱 이탈(비정상 종료) 조기 감지 정책을 검증하는 단위 테스트
+// 역할: AccessibilityPromptAutomation에서 전송·붙여넣기 플로우 실패 전파, 실패 진단 로그 콜백 1회 호출 보장, 취소 시 Stopped 상태 전달, 차단 오버레이 해제 복구 및 실행 중 대상 앱 이탈(비정상 종료) 조기 감지 정책을 검증하는 단위 테스트
 package com.example.gemgemgen
 
 import android.view.accessibility.AccessibilityNodeInfo
@@ -376,10 +376,195 @@ class AccessibilityPromptAutomationFailurePropagationTest {
         assertTrue(observedStates.none { it is AutomationRunState.Failure })
     }
 
+    @Test
+    fun sendPrompt_whenOverlayBlocksSendButton_dismissesOverlayAndRecoversSend() = runBlocking {
+        var overlayVisible = true
+        var dismissCalls = 0
+        var sendLookupCount = 0
+        val fakeNode = sun.misc.Unsafe::class.java
+            .getDeclaredField("theUnsafe")
+            .apply { isAccessible = true }
+            .get(null)
+            .let { it as sun.misc.Unsafe }
+            .allocateInstance(AccessibilityNodeInfo::class.java) as AccessibilityNodeInfo
+        val doneDeferred = CompletableDeferred<Unit>()
+        val states = mutableListOf<AutomationRunState>()
+
+        val automation = FakeAccessibilityPromptAutomation(
+            coroutineScope = this,
+            targetAppName = "Gemini",
+            onOpenNewChat = { _, _ -> true },
+            onFindInputNode = { fakeNode },
+            onFindSendNode = {
+                sendLookupCount += 1
+                if (overlayVisible) null else fakeNode
+            },
+            onDismissOverlay = {
+                if (overlayVisible) {
+                    dismissCalls += 1
+                    overlayVisible = false
+                    true
+                } else {
+                    false
+                }
+            },
+            onPerformSendClick = { true },
+            onIsSendConfirmed = { true },
+            onApplyPromptText = { _, _ -> true },
+            onIsNodeTextApplied = { _, _ -> true }
+        )
+
+        automation.sendPrompt(
+            prompt = "ping",
+            newChatMode = NewChatMode.Subsequent,
+            onStateChange = { states += it },
+            onDone = { doneDeferred.complete(Unit) }
+        )
+
+        withTimeout(3000) { doneDeferred.await() }
+        assertEquals(1, dismissCalls)
+        assertTrue(sendLookupCount >= 2)
+        assertTrue(states.none { it is AutomationRunState.Failure })
+    }
+
+    @Test
+    fun sendPrompt_whenFirstAttemptSucceeds_neverChecksBlockingOverlay() = runBlocking {
+        var dismissCalls = 0
+        val fakeNode = sun.misc.Unsafe::class.java
+            .getDeclaredField("theUnsafe")
+            .apply { isAccessible = true }
+            .get(null)
+            .let { it as sun.misc.Unsafe }
+            .allocateInstance(AccessibilityNodeInfo::class.java) as AccessibilityNodeInfo
+        val doneDeferred = CompletableDeferred<Unit>()
+
+        val automation = FakeAccessibilityPromptAutomation(
+            coroutineScope = this,
+            targetAppName = "Gemini",
+            onOpenNewChat = { _, _ -> true },
+            onFindInputNode = { fakeNode },
+            onFindSendNode = { fakeNode },
+            onDismissOverlay = {
+                dismissCalls += 1
+                false
+            },
+            onPerformSendClick = { true },
+            onIsSendConfirmed = { true },
+            onApplyPromptText = { _, _ -> true },
+            onIsNodeTextApplied = { _, _ -> true }
+        )
+
+        automation.sendPrompt(
+            prompt = "ping",
+            newChatMode = NewChatMode.Subsequent,
+            onStateChange = {},
+            onDone = { doneDeferred.complete(Unit) }
+        )
+
+        withTimeout(3000) { doneDeferred.await() }
+        assertEquals(0, dismissCalls)
+    }
+
+    @Test
+    fun sendPrompt_passesIncrementingAttemptToFindSendNode() = runBlocking {
+        val observedAttempts = mutableListOf<Int>()
+        val fakeNode = sun.misc.Unsafe::class.java
+            .getDeclaredField("theUnsafe")
+            .apply { isAccessible = true }
+            .get(null)
+            .let { it as sun.misc.Unsafe }
+            .allocateInstance(AccessibilityNodeInfo::class.java) as AccessibilityNodeInfo
+        val doneDeferred = CompletableDeferred<Unit>()
+
+        val automation = FakeAccessibilityPromptAutomation(
+            coroutineScope = this,
+            targetAppName = "Gemini",
+            onOpenNewChat = { _, _ -> true },
+            onFindInputNode = { fakeNode },
+            onFindSendNodeWithAttempt = { attempt ->
+                observedAttempts += attempt
+                if (attempt >= 3) fakeNode else null
+            },
+            onPerformSendClick = { true },
+            onIsSendConfirmed = { true },
+            onApplyPromptText = { _, _ -> true },
+            onIsNodeTextApplied = { _, _ -> true }
+        )
+
+        automation.sendPrompt(
+            prompt = "ping",
+            newChatMode = NewChatMode.Subsequent,
+            onStateChange = {},
+            onDone = { doneDeferred.complete(Unit) }
+        )
+
+        withTimeout(3000) { doneDeferred.await() }
+        assertEquals(listOf(1, 2, 3), observedAttempts)
+    }
+
+    @Test
+    fun sendPrompt_whenInputTextResetDuringSendWait_reappliesPromptAndSucceeds() = runBlocking {
+        var applyCalls = 0
+        var textPresent = false
+        val fakeNode = sun.misc.Unsafe::class.java
+            .getDeclaredField("theUnsafe")
+            .apply { isAccessible = true }
+            .get(null)
+            .let { it as sun.misc.Unsafe }
+            .allocateInstance(AccessibilityNodeInfo::class.java) as AccessibilityNodeInfo
+        val doneDeferred = CompletableDeferred<Unit>()
+        val states = mutableListOf<AutomationRunState>()
+
+        val automation = FakeAccessibilityPromptAutomation(
+            coroutineScope = this,
+            targetAppName = "Gemini",
+            onOpenNewChat = { _, _ -> true },
+            onFindInputNode = { fakeNode },
+            onFindSendNodeWithAttempt = { attempt ->
+                // 1회차 이후 Zero State 리셋으로 텍스트가 지워져 보내기 버튼이 사라졌다고 가정
+                if (attempt == 1 && applyCalls == 1) {
+                    textPresent = false
+                    null
+                } else if (textPresent) {
+                    fakeNode
+                } else {
+                    null
+                }
+            },
+            onApplyPromptText = { _, _ ->
+                applyCalls += 1
+                textPresent = true
+                true
+            },
+            onIsNodeTextApplied = { _, _ -> textPresent },
+            onPerformSendClick = { true },
+            onIsSendConfirmed = { true }
+        )
+
+        automation.sendPrompt(
+            prompt = "ping",
+            newChatMode = NewChatMode.Subsequent,
+            onStateChange = { states += it },
+            onDone = { doneDeferred.complete(Unit) }
+        )
+
+        withTimeout(3000) { doneDeferred.await() }
+        assertEquals(2, applyCalls)
+        assertTrue(states.none { it is AutomationRunState.Failure })
+    }
+
     private class FakeAccessibilityPromptAutomation(
         coroutineScope: CoroutineScope,
         targetAppName: String = "TestTarget",
         private val onOpenNewChat: suspend (NewChatMode, suspend (AutomationRunState) -> Unit) -> Boolean,
+        private val onFindInputNode: () -> AccessibilityNodeInfo? = { null },
+        private val onFindSendNode: () -> AccessibilityNodeInfo? = { null },
+        private val onFindSendNodeWithAttempt: ((Int) -> AccessibilityNodeInfo?)? = null,
+        private val onDismissOverlay: suspend (suspend (AutomationRunState) -> Unit) -> Boolean = { false },
+        private val onPerformSendClick: (AccessibilityNodeInfo) -> Boolean = { false },
+        private val onIsSendConfirmed: (String) -> Boolean = { false },
+        private val onApplyPromptText: (suspend (AccessibilityNodeInfo, String) -> Boolean)? = null,
+        private val onIsNodeTextApplied: ((AccessibilityNodeInfo, String) -> Boolean)? = null,
         isTargetAppForeground: (() -> Boolean)? = null,
         relaunchTargetApp: (() -> Boolean)? = null,
         uptimeMillisProvider: () -> Long = { System.currentTimeMillis() },
@@ -417,7 +602,34 @@ class AccessibilityPromptAutomationFailurePropagationTest {
             return onOpenNewChat(newChatMode, notifyState)
         }
 
-        override fun findInputNode(): AccessibilityNodeInfo? = null
-        override fun findSendNode(): AccessibilityNodeInfo? = null
+        override suspend fun dismissBlockingOverlayIfPresent(
+            notifyState: suspend (AutomationRunState) -> Unit
+        ): Boolean = onDismissOverlay(notifyState)
+
+        override fun findInputNode(): AccessibilityNodeInfo? = onFindInputNode()
+        override fun findSendNode(): AccessibilityNodeInfo? = onFindSendNode()
+        override fun findSendNode(attempt: Int): AccessibilityNodeInfo? =
+            onFindSendNodeWithAttempt?.invoke(attempt) ?: onFindSendNode()
+        override fun performSendClick(sendNode: AccessibilityNodeInfo): Boolean = onPerformSendClick(sendNode)
+        override fun isSendConfirmed(prompt: String): Boolean = onIsSendConfirmed(prompt)
+
+        override suspend fun applyPromptText(
+            inputNode: AccessibilityNodeInfo,
+            prompt: String
+        ): Boolean {
+            return if (onApplyPromptText != null) {
+                onApplyPromptText.invoke(inputNode, prompt)
+            } else {
+                super.applyPromptText(inputNode, prompt)
+            }
+        }
+
+        override fun isNodeTextApplied(node: AccessibilityNodeInfo, prompt: String): Boolean {
+            return if (onIsNodeTextApplied != null) {
+                onIsNodeTextApplied.invoke(node, prompt)
+            } else {
+                super.isNodeTextApplied(node, prompt)
+            }
+        }
     }
 }

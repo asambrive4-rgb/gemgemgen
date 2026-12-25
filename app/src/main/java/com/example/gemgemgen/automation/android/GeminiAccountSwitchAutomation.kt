@@ -1,4 +1,4 @@
-// 역할: 코루틴·이벤트 반응형 대기, 콜드스타트·메모리 정리 직후 재진입 복구 및 격리된 구형 UI 폴백으로 Gemini Google 계정 자동 전환(앱 실행 → 프로필 메뉴 열기 → 계정 목록 펼치기 → 선택·검증 → 복귀)을 오케스트레이션합니다.
+// 역할: 코루틴·이벤트 반응형 대기, 네이티브 루트 기반 탐색(.toList() 실체화 제거), 캐시 무효화 연계, 콜드스타트·메모리 정리 직후 재진입 복구, 차단 오버레이 자동 해제 및 격리된 구형 UI 폴백으로 Gemini Google 계정 자동 전환(앱 실행 → 프로필 메뉴 열기 → 계정 목록 펼치기 → 선택·검증 → 복귀)을 오케스트레이션합니다.
 package com.example.gemgemgen.automation.android
 
 import android.os.SystemClock
@@ -21,7 +21,8 @@ internal class GeminiAccountSwitchAutomation(
     private val tapCoordinates: (Float, Float, (() -> Unit)?) -> Boolean,
     private val launchGemini: () -> Boolean,
     private val launchHostApp: () -> Boolean,
-    private val waitForNextCheck: suspend (Long) -> Unit = { delay(it) }
+    private val waitForNextCheck: suspend (Long) -> Unit = { delay(it) },
+    private val onInvalidateRootCache: (() -> Unit)? = null
 ) {
     private val displayLabel: String
         get() = targetAlias.trim().ifBlank { targetEmail.trim().ifBlank { "선택한 계정" } }
@@ -97,6 +98,7 @@ internal class GeminiAccountSwitchAutomation(
                 GeminiForegroundWaitAction.ReadyFallback -> return null
 
                 GeminiForegroundWaitAction.Relaunch -> {
+                    onInvalidateRootCache?.invoke()
                     launchGemini()
                     relaunchCount += 1
                     lastLaunchAtMillis = now
@@ -119,6 +121,7 @@ internal class GeminiAccountSwitchAutomation(
         val startedAt = SystemClock.uptimeMillis()
         var lastProfileTapAtMillis = 0L
         var lastSidebarTapAtMillis = 0L
+        var lastOverlayDismissAtMillis = 0L
         var lastOverlayEscapeBackAtMillis = 0L
         var overlayEscapeBackCount = 0
         var unobservableSinceMillis = 0L
@@ -137,33 +140,55 @@ internal class GeminiAccountSwitchAutomation(
         // endregion
 
         while (true) {
-            val nodeList = nodeFinder.allNodes().toList()
-            val nodes = nodeList.asSequence()
-
-            val isBentoVisible = nodeFinder.isBentoMenuVisible(nodes)
-            val isSidebarOpen = if (!isBentoVisible) nodeFinder.isSidebarCurrentlyOpen(nodes) else false
+            val roots = nodeFinder.currentTargetRoots()
+            val toolbarNode = nodeFinder.findToolbarNode(roots)
+            val isBentoVisible = nodeFinder.isBentoMenuVisible(roots)
+            val drawerNode = if (!isBentoVisible) nodeFinder.findSidebarDrawerNode(roots) else null
+            val isSidebarOpen = if (!isBentoVisible) {
+                nodeFinder.isSidebarCurrentlyOpen(roots, drawerNode = drawerNode)
+            } else {
+                false
+            }
             val sidebarChatFab = if (isSidebarOpen) {
-                nodeFinder.findSidebarChatFabNode(nodeList, assumeSidebarOpen = true)
+                nodeFinder.findSidebarChatFabNode(roots, drawerNode = drawerNode, assumeSidebarOpen = true)
             } else {
                 null
             }
             val explicitProfileNode = if (!isBentoVisible && (!isSidebarOpen || sidebarHasNoProfileCard)) {
-                nodeFinder.findExplicitProfileButtonNode(nodes)
+                nodeFinder.findExplicitProfileButtonNode(roots, toolbarNode = toolbarNode)
             } else {
                 null
             }
             val zeroStateTap = if (!isBentoVisible && (!isSidebarOpen || sidebarHasNoProfileCard) && explicitProfileNode == null) {
-                nodeFinder.findZeroStateToolbarProfileTapPoint(nodes)
+                nodeFinder.findZeroStateToolbarProfileTapPoint(toolbarNode)
             } else {
                 null
             }
             val toolbarNewChatNode = if (!isBentoVisible && !isSidebarOpen && explicitProfileNode == null && zeroStateTap == null) {
-                nodeFinder.findToolbarNewChatNode(nodes)
+                nodeFinder.findToolbarNewChatNode(toolbarNode)
+            } else {
+                null
+            }
+            val overlayDismissNode = if (!isBentoVisible && !isSidebarOpen &&
+                explicitProfileNode == null && zeroStateTap == null && toolbarNewChatNode == null
+            ) {
+                nodeFinder.findBlockingOverlayDismissNode(roots)
             } else {
                 null
             }
 
             val now = SystemClock.uptimeMillis()
+            if (overlayDismissNode != null) {
+                unobservableSinceMillis = 0L
+                if (now - lastOverlayDismissAtMillis >= OVERLAY_DISMISS_COOLDOWN_MS) {
+                    lastOverlayDismissAtMillis = now
+                    if (clickOrTapNode(overlayDismissNode, useAccessibilityClick = true)) {
+                        onInvalidateRootCache?.invoke()
+                        delay(POST_TAP_SETTLE_MS)
+                        continue
+                    }
+                }
+            }
             val preliminarySnapshot = GeminiAccountSwitchScreenSnapshot(
                 isBentoMenuVisible = isBentoVisible,
                 isSidebarOpen = isSidebarOpen,
@@ -195,7 +220,9 @@ internal class GeminiAccountSwitchAutomation(
 
             val legacyProbe = if (shouldProbeLegacyUi) {
                 probeLegacyProfileMenuNodes(
-                    nodes = nodes,
+                    roots = roots,
+                    drawerNode = drawerNode,
+                    toolbarNode = toolbarNode,
                     isBentoVisible = isBentoVisible,
                     isSidebarOpen = isSidebarOpen,
                     sidebarChatFab = sidebarChatFab,
@@ -225,7 +252,7 @@ internal class GeminiAccountSwitchAutomation(
                 }
             } else {
                 val currentPkg = nodeFinder.currentPackageName()
-                val isGeminiVisible = nodeFinder.isGeminiPackage(currentPkg) || nodeFinder.isGeminiScreenVisible(nodes)
+                val isGeminiVisible = nodeFinder.isGeminiPackage(currentPkg) || nodeFinder.isGeminiScreenVisible(roots)
                 val isTrampolinePackage = currentPkg.equals(AppDefaults.GEMINI_PACKAGE_NAME, ignoreCase = true)
                 if (!isGeminiVisible) {
                     unobservableSinceMillis = 0L
@@ -235,12 +262,13 @@ internal class GeminiAccountSwitchAutomation(
                     ) {
                         lastMenuRelaunchAtMillis = now
                         menuRelaunchCount += 1
+                        onInvalidateRootCache?.invoke()
                         launchGemini()
                         delay(POST_RELAUNCH_SETTLE_MS)
                         continue
                     }
                 } else if (!isTrampolinePackage &&
-                    nodeList.size > GeminiForegroundWaitPolicy.MIN_CONTENT_NODE_COUNT
+                    nodeFinder.hasMoreNodesThan(roots, GeminiForegroundWaitPolicy.MIN_CONTENT_NODE_COUNT)
                 ) {
                     if (unobservableSinceMillis == 0L) {
                         unobservableSinceMillis = now
@@ -252,6 +280,7 @@ internal class GeminiAccountSwitchAutomation(
                         overlayEscapeBackCount += 1
                         unobservableSinceMillis = now
                         if (performBack()) {
+                            onInvalidateRootCache?.invoke()
                             delay(POST_CLOSE_SETTLE_MS)
                             continue
                         }
@@ -305,6 +334,7 @@ internal class GeminiAccountSwitchAutomation(
                                 (GeminiAccountSwitchEntryPlanner.MAX_ZERO_STATE_PROFILE_ATTEMPTS - 2).coerceAtLeast(0)
                         }
                         if (clickOrTapNode(fabNode, useAccessibilityClick)) {
+                            onInvalidateRootCache?.invoke()
                             delay(POST_SIDEBAR_OPEN_SETTLE_MS)
                             continue
                         }
@@ -320,6 +350,7 @@ internal class GeminiAccountSwitchAutomation(
                         val useAccessibilityClick = directToolbarProfileAttemptCount < ACCESSIBILITY_CLICK_ATTEMPTS
                         directToolbarProfileAttemptCount += 1
                         if (clickOrTapNode(profileNode, useAccessibilityClick)) {
+                            onInvalidateRootCache?.invoke()
                             delay(POST_TAP_SETTLE_MS)
                             continue
                         }
@@ -334,6 +365,7 @@ internal class GeminiAccountSwitchAutomation(
                         lastProfileTapAtMillis = now
                         directToolbarProfileAttemptCount += 1
                         tapAndAwait(tapPoint.first, tapPoint.second)
+                        onInvalidateRootCache?.invoke()
                         delay(POST_TAP_SETTLE_MS)
                         continue
                     }
@@ -349,6 +381,7 @@ internal class GeminiAccountSwitchAutomation(
                         toolbarNewChatAttemptCount += 1
                         newUiObservationStartedAtMillis = 0L
                         if (clickOrTapNode(newChatNode, useAccessibilityClick)) {
+                            onInvalidateRootCache?.invoke()
                             delay(POST_SIDEBAR_OPEN_SETTLE_MS)
                             continue
                         }
@@ -452,7 +485,9 @@ internal class GeminiAccountSwitchAutomation(
     }
 
     private fun probeLegacyProfileMenuNodes(
-        nodes: Sequence<AccessibilityNodeInfo>,
+        roots: List<AccessibilityNodeInfo>,
+        drawerNode: AccessibilityNodeInfo?,
+        toolbarNode: AccessibilityNodeInfo?,
         isBentoVisible: Boolean,
         isSidebarOpen: Boolean,
         sidebarChatFab: AccessibilityNodeInfo?,
@@ -462,24 +497,24 @@ internal class GeminiAccountSwitchAutomation(
         toolbarNewChatNode: AccessibilityNodeInfo?
     ): LegacyProfileMenuProbe {
         val sidebarProfileNode = if (isSidebarOpen && sidebarChatFab == null) {
-            nodeFinder.findSidebarProfileNode(nodes)
+            nodeFinder.findSidebarProfileNode(roots, drawerNode = drawerNode)
         } else {
             null
         }
         val openSidebarNode = if (!isBentoVisible && !isSidebarOpen && !sidebarHasNoProfileCard) {
-            nodeFinder.findOpenSidebarNode(nodes)
+            nodeFinder.findOpenSidebarNode(roots, toolbarNode = toolbarNode)
         } else {
             null
         }
         val toolbarSidebarTapPoint = if (!isBentoVisible && !isSidebarOpen && !sidebarHasNoProfileCard && openSidebarNode == null) {
-            nodeFinder.findToolbarSidebarTapPoint(nodes)
+            nodeFinder.findToolbarSidebarTapPoint(toolbarNode)
         } else {
             null
         }
         val fallbackToolbarProfileTapPoint = if (!isBentoVisible && !isSidebarOpen &&
             explicitProfileNode == null && zeroStateTap == null && toolbarNewChatNode == null
         ) {
-            nodeFinder.findToolbarProfileTapPoint(nodes)
+            nodeFinder.findToolbarProfileTapPoint(toolbarNode)
         } else {
             null
         }
@@ -498,20 +533,20 @@ internal class GeminiAccountSwitchAutomation(
         var expandAttemptCount = 0
 
         while (true) {
-            val nodes = nodeFinder.allNodes().toList().asSequence()
-            val headerCandidate = nodeFinder.extractCurrentHeaderCandidate(nodes)
+            val roots = nodeFinder.currentTargetRoots()
+            val headerCandidate = nodeFinder.extractCurrentHeaderCandidate(roots)
             if (headerCandidate != null &&
                 GeminiAccountMatcher.isExactMatch(headerCandidate, targetEmail, targetAlias)
             ) {
                 return ExpandAccountsOutcome.AlreadyMatched
             }
-            if (nodeFinder.isAccountListExpanded(nodes)) {
+            if (nodeFinder.isAccountListExpanded(roots)) {
                 return ExpandAccountsOutcome.Expanded
             }
 
-            val headerClickNode = nodeFinder.findExpandableHeaderClickNode(nodes)
-            val headerContainer = headerClickNode ?: nodeFinder.findAccountHeaderContainerNode(nodes)
-            val expandTapPoint = nodeFinder.findExpandHeaderTapPoint(nodes, headerContainer)
+            val headerClickNode = nodeFinder.findExpandableHeaderClickNode(roots)
+            val headerContainer = headerClickNode ?: nodeFinder.findAccountHeaderContainerNode(roots)
+            val expandTapPoint = nodeFinder.findExpandHeaderTapPoint(roots, headerContainer)
             if (headerClickNode != null || expandTapPoint != null) {
                 val now = SystemClock.uptimeMillis()
                 if (now - lastExpandTapAtMillis >= EXPAND_TAP_COOLDOWN_MS) {
@@ -525,10 +560,12 @@ internal class GeminiAccountSwitchAutomation(
                             maxDepth = MAX_ANCESTOR_SEARCH_DEPTH
                         )
                     if (nodeClicked) {
+                        onInvalidateRootCache?.invoke()
                         delay(POST_EXPAND_SETTLE_MS)
                         continue
                     } else if (expandTapPoint != null) {
                         tapAndAwait(expandTapPoint.first, expandTapPoint.second)
+                        onInvalidateRootCache?.invoke()
                         delay(POST_EXPAND_SETTLE_MS)
                         continue
                     }
@@ -550,19 +587,18 @@ internal class GeminiAccountSwitchAutomation(
             var scrollingForward = true
 
             while (true) {
-                val nodeList = nodeFinder.allNodes().toList()
-                val nodes = nodeList.asSequence()
-                val headerCandidate = nodeFinder.extractCurrentHeaderCandidate(nodes)
+                val roots = nodeFinder.currentTargetRoots()
+                val headerCandidate = nodeFinder.extractCurrentHeaderCandidate(roots)
                 if (headerCandidate != null &&
                     GeminiAccountMatcher.isExactMatch(headerCandidate, targetEmail, targetAlias)
                 ) {
                     return SelectAccountOutcome.AlreadyMatched
                 }
 
-                val scrollableNode = nodeFinder.findBentoScrollableNode(nodes)
+                val scrollableNode = nodeFinder.findBentoScrollableNode(roots)
                 val scrollableBounds = scrollableNode?.nodeBounds()
 
-                val scoredRows = nodeFinder.findAvailableAccountRows(nodes)
+                val scoredRows = nodeFinder.findAvailableAccountRows(roots)
                     .map { (rowNode, candidate) ->
                         Triple(
                             rowNode,
@@ -582,6 +618,7 @@ internal class GeminiAccountSwitchAutomation(
                     val useAccessibilityClick = accountRowClickAttemptCount < ACCESSIBILITY_CLICK_ATTEMPTS
                     accountRowClickAttemptCount += 1
                     if (clickOrTapNode(exactRow.first, useAccessibilityClick)) {
+                        onInvalidateRootCache?.invoke()
                         when (waitForSwitchSettled()) {
                             SwitchSettledResult.Switched -> return SelectAccountOutcome.Switched
                             SwitchSettledResult.HeaderMatched -> return SelectAccountOutcome.AlreadyMatched
@@ -603,6 +640,7 @@ internal class GeminiAccountSwitchAutomation(
                     }
                     scrollCount += 1
                     if (scrolled) {
+                        onInvalidateRootCache?.invoke()
                         startedAt = SystemClock.uptimeMillis()
                         delay(POST_SCROLL_SETTLE_MS)
                         continue
@@ -627,6 +665,7 @@ internal class GeminiAccountSwitchAutomation(
                         val useAccessibilityClick = accountRowClickAttemptCount < ACCESSIBILITY_CLICK_ATTEMPTS
                         accountRowClickAttemptCount += 1
                         if (clickOrTapNode(bestPartialRow.first, useAccessibilityClick)) {
+                            onInvalidateRootCache?.invoke()
                             when (waitForSwitchSettled()) {
                                 SwitchSettledResult.Switched -> return SelectAccountOutcome.Switched
                                 SwitchSettledResult.HeaderMatched -> return SelectAccountOutcome.AlreadyMatched
@@ -651,14 +690,14 @@ internal class GeminiAccountSwitchAutomation(
         val startedAt = SystemClock.uptimeMillis()
         while (true) {
             val elapsed = SystemClock.uptimeMillis() - startedAt
-            val nodes = nodeFinder.allNodes().toList().asSequence()
-            val bentoVisible = nodeFinder.isBentoMenuVisible(nodes)
-            val isGeminiVisible = nodeFinder.isGeminiForeground() || nodeFinder.isGeminiScreenVisible(nodes)
+            val roots = nodeFinder.currentTargetRoots()
+            val bentoVisible = nodeFinder.isBentoMenuVisible(roots)
+            val isGeminiVisible = nodeFinder.isGeminiForeground() || nodeFinder.isGeminiScreenVisible(roots)
             if (!bentoVisible && isGeminiVisible && elapsed >= MIN_SWITCH_SETTLE_MS) {
                 return SwitchSettledResult.Switched
             }
             if (elapsed >= MAX_SWITCH_SETTLE_MS) {
-                val headerCandidate = nodeFinder.extractCurrentHeaderCandidate(nodes)
+                val headerCandidate = nodeFinder.extractCurrentHeaderCandidate(roots)
                 return if (!bentoVisible && isGeminiVisible) {
                     SwitchSettledResult.Switched
                 } else if (headerCandidate != null &&
@@ -674,15 +713,16 @@ internal class GeminiAccountSwitchAutomation(
     }
 
     private suspend fun closeMenuIfVisible() {
-        val nodes = nodeFinder.allNodes().toList().asSequence()
-        if (!nodeFinder.isBentoMenuVisible(nodes)) return
-        val closeBtn = nodeFinder.findBentoCloseButtonNode(nodes)
+        val roots = nodeFinder.currentTargetRoots()
+        if (!nodeFinder.isBentoMenuVisible(roots)) return
+        val closeBtn = nodeFinder.findBentoCloseButtonNode(roots)
         val closed = if (closeBtn != null) {
             AccessibilityNodeTraversal.clickNodeOrParent(closeBtn, maxDepth = MAX_ANCESTOR_SEARCH_DEPTH)
         } else {
             performBack()
         }
         if (closed) {
+            onInvalidateRootCache?.invoke()
             delay(POST_CLOSE_SETTLE_MS)
         }
     }
@@ -761,6 +801,7 @@ internal class GeminiAccountSwitchAutomation(
         const val MAX_MENU_RELAUNCH_ATTEMPTS = 2
         const val MAX_RETURN_BACKS = 2
         const val POST_RELAUNCH_SETTLE_MS = 250L
+        const val OVERLAY_DISMISS_COOLDOWN_MS = 650L
         const val OVERLAY_ESCAPE_BACK_WAIT_MS = 2_500L
         const val OVERLAY_ESCAPE_BACK_COOLDOWN_MS = 900L
         const val SIDEBAR_TAP_COOLDOWN_MS = 600L

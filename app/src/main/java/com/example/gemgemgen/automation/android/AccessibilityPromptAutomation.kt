@@ -1,4 +1,4 @@
-// 역할: 코루틴 실행 제어, 초기 앱 이탈 재실행 복구, 실행 중 대상 앱 비정상 종료(이탈) 조기 감지, 상위 노드 클릭 위임 및 텍스트 주입·전송 검증을 공통화하여 프롬프트를 안전하게 전송/붙여넣기하는 베이스 자동화 클래스
+// 역할: 코루틴 실행 제어, 초기 앱 이탈 재실행 복구, 실행 중 대상 앱 비정상 종료(이탈) 조기 감지, 지연 트리거 기반 차단 오버레이 해제 훅, Optimistic Direct SET_TEXT 및 이벤트 반응형 정착으로 프롬프트를 안전하게 전송/붙여넣기하는 베이스 자동화 클래스
 package com.example.gemgemgen.automation.android
 
 import android.os.Bundle
@@ -43,6 +43,49 @@ internal object SendConfirmWaitPolicy {
         if (elapsedMs >= MAX_WAIT_MS) return null
         return minOf(POLL_INTERVAL_MS, (MAX_WAIT_MS - elapsedMs).coerceAtLeast(1L))
     }
+}
+
+internal object PromptInputApplyPolicy {
+    const val LONG_PROMPT_CONFIRM_THRESHOLD = 2_000
+    const val SHORT_PROMPT_CONFIRM_WAIT_MS = 60L
+    const val LONG_PROMPT_CONFIRM_WAIT_MS = 120L
+    const val FALLBACK_FOCUS_WAIT_MAX_MS = 250L
+
+    /** EditText/입력 가능 노드는 클릭·포커스 대기 없이 Optimistic Direct ACTION_SET_TEXT를 우선 시도합니다. */
+    fun shouldAttemptOptimisticDirectSetText(
+        isEditable: Boolean,
+        isInputLike: Boolean
+    ): Boolean = isEditable || isInputLike
+
+    /** 직접 반영 확인이 끝나도 Zero State ViewModel 리셋을 놓치지 않도록 짧은 프롬프트는 60ms, 긴 프롬프트(2,000자+)는 120ms 확인 대기를 유지합니다. */
+    fun confirmWaitMillisAfterApply(
+        promptLength: Int,
+        appliedDirectly: Boolean
+    ): Long {
+        if (!appliedDirectly) return LONG_PROMPT_CONFIRM_WAIT_MS
+        return if (promptLength >= LONG_PROMPT_CONFIRM_THRESHOLD) {
+            LONG_PROMPT_CONFIRM_WAIT_MS
+        } else {
+            SHORT_PROMPT_CONFIRM_WAIT_MS
+        }
+    }
+}
+
+internal object PromptSendReapplyPolicy {
+    const val MIN_ATTEMPT = 2
+    const val MAX_REAPPLY_ATTEMPTS = 2
+    const val REAPPLY_COOLDOWN_MS = 500L
+
+    /** 보내기 버튼 대기 중 Gemini 내부 리셋으로 입력창이 비워졌을 때 쿨다운 기반으로 최대 2회 자가 재입력합니다. */
+    fun shouldReapply(
+        attempt: Int,
+        isPromptApplied: Boolean,
+        reapplyCount: Int,
+        elapsedSinceLastReapplyMs: Long
+    ): Boolean = attempt >= MIN_ATTEMPT &&
+        !isPromptApplied &&
+        reapplyCount < MAX_REAPPLY_ATTEMPTS &&
+        elapsedSinceLastReapplyMs >= REAPPLY_COOLDOWN_MS
 }
 
 internal object TargetAppUnexpectedExitPolicy {
@@ -206,6 +249,8 @@ internal abstract class AccessibilityPromptAutomation(
 
     protected abstract fun findSendNode(): AccessibilityNodeInfo?
 
+    protected open fun findSendNode(attempt: Int): AccessibilityNodeInfo? = findSendNode()
+
     protected open fun performSendClick(sendNode: AccessibilityNodeInfo): Boolean {
         val clickableNode = AccessibilityNodeTraversal.findClickableNodeOrParent(
             sendNode,
@@ -224,9 +269,15 @@ internal abstract class AccessibilityPromptAutomation(
         notifyState: suspend (AutomationRunState) -> Unit
     ) = Unit
 
+    protected open suspend fun dismissBlockingOverlayIfPresent(
+        notifyState: suspend (AutomationRunState) -> Unit
+    ): Boolean = false
+
     protected fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
         return AccessibilityNodeTraversal.clickNodeOrParent(node, MAX_CLICKABLE_PARENT_DEPTH)
     }
+
+    protected open fun isInitialScreenReady(): Boolean = findInputNode() != null
 
     protected open fun invalidateInputCache() = Unit
 
@@ -240,8 +291,12 @@ internal abstract class AccessibilityPromptAutomation(
                 prompt
             )
         }
-        // 이미 편집 가능하고 포커스까지 잡혀 있으면 클릭·확장 대기·재탐색을 생략하고 바로 입력을 시도합니다.
-        if (inputNode.isEditable && inputNode.isFocused) {
+        // 1순위: EditText/입력 가능 노드면 클릭·100ms·포커스 대기 없이 Optimistic Direct ACTION_SET_TEXT 즉시 시도
+        if (PromptInputApplyPolicy.shouldAttemptOptimisticDirectSetText(
+                isEditable = inputNode.isEditable,
+                isInputLike = inputNode.isInputLike()
+            )
+        ) {
             val fastSetResult = inputNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
             if (fastSetResult && runCatching {
                     inputNode.refresh()
@@ -253,8 +308,9 @@ internal abstract class AccessibilityPromptAutomation(
             }
         }
 
+        // 2순위 폴백: 직접 입력이 거절된 경우에만 클릭 + 이벤트 반응형 정착 대기 후 포커스 확보 및 재시도
         clickNodeOrParent(inputNode)
-        delay(INPUT_CLICK_SETTLE_MS)
+        waitForRetry(INPUT_CLICK_SETTLE_MS)
 
         // 클릭 후 뷰 전환(예: collapsed -> expanded)이 일어날 수 있으므로 최신 입력 노드를 우선 취득
         invalidateInputCache()
@@ -281,13 +337,28 @@ internal abstract class AccessibilityPromptAutomation(
         return isPromptTextApplied(prompt)
     }
 
-    /** 클릭 직후 포커스 반영이 늦어도 SET_TEXT가 실패하지 않도록 포커스가 잡힐 때까지 잠시 기다립니다. */
+    /** 클릭 직후 포커스 반영이 늦을 때 이벤트 반응형으로 짧게(최대 250ms) 대기합니다. */
     private suspend fun awaitInputFocus(node: AccessibilityNodeInfo) {
-        val deadline = uptimeMillisProvider() + INPUT_FOCUS_WAIT_MAX_MS
+        val deadline = uptimeMillisProvider() + PromptInputApplyPolicy.FALLBACK_FOCUS_WAIT_MAX_MS
         while (uptimeMillisProvider() < deadline) {
             val focused = runCatching { node.refresh(); node.isFocused }.getOrDefault(false)
             if (focused) return
-            delay(INPUT_FOCUS_POLL_MS)
+            val remaining = (deadline - uptimeMillisProvider()).coerceAtLeast(1L)
+            waitForRetry(minOf(INPUT_FOCUS_POLL_MS, remaining))
+        }
+    }
+
+    /** 이미 대상 앱 화면과 입력/툴바가 준비되어 있으면 초기 고정 대기를 건너뜁니다. */
+    private suspend fun awaitInitialLaunchReady() {
+        val deadline = uptimeMillisProvider() + LAUNCH_SETTLE_WAIT_MS
+        while (true) {
+            val isForeground = isTargetAppForeground?.invoke() != false
+            if (isForeground && isInitialScreenReady()) {
+                return
+            }
+            val remaining = deadline - uptimeMillisProvider()
+            if (remaining <= 0L) return
+            waitForRetry(minOf(LAUNCH_READY_POLL_MS, remaining))
         }
     }
 
@@ -378,7 +449,7 @@ internal abstract class AccessibilityPromptAutomation(
         notifyState: suspend (AutomationRunState) -> Unit
     ): Boolean {
         if (newChatMode == NewChatMode.Initial) {
-            delay(LAUNCH_SETTLE_WAIT_MS)
+            awaitInitialLaunchReady()
         }
         val newChatSuccess = openNewChat(newChatMode, notifyState)
         if (!newChatSuccess) return false
@@ -396,7 +467,7 @@ internal abstract class AccessibilityPromptAutomation(
         prompt: String,
         notifyState: suspend (AutomationRunState) -> Unit
     ): Boolean {
-        delay(LAUNCH_SETTLE_WAIT_MS)
+        awaitInitialLaunchReady()
         val newChatSuccess = openNewChat(NewChatMode.Initial, notifyState)
         if (!newChatSuccess) return false
 
@@ -415,18 +486,31 @@ internal abstract class AccessibilityPromptAutomation(
             detectUnexpectedExit = true
         ) { attempt ->
             val node = findInputNode()
-            if (node == null && attempt >= MIN_RECOVER_ATTEMPTS && (attempt - lastRecoverAttempt >= MIN_RECOVER_ATTEMPTS)) {
-                lastRecoverAttempt = attempt
-                recoverFromInputFailure(notifyState)
+            if (node == null) {
+                if (OverlayDismissTriggerPolicy.shouldCheckOverlay(attempt) &&
+                    dismissBlockingOverlayIfPresent(notifyState)
+                ) {
+                    return@retryUntilFound null
+                }
+                if (attempt >= MIN_RECOVER_ATTEMPTS && (attempt - lastRecoverAttempt >= MIN_RECOVER_ATTEMPTS)) {
+                    lastRecoverAttempt = attempt
+                    recoverFromInputFailure(notifyState)
+                }
             }
             node
         } ?: return false
 
-        applyPromptText(inputNode, prompt)
-
-        delay(INPUT_CONFIRM_WAIT_MS)
-
-        if (isPromptTextApplied(prompt)) {
+        val appliedDirectly = applyPromptText(inputNode, prompt)
+        val confirmWaitMs = PromptInputApplyPolicy.confirmWaitMillisAfterApply(
+            promptLength = prompt.length,
+            appliedDirectly = appliedDirectly
+        )
+        if (confirmWaitMs > 0L) {
+            delay(confirmWaitMs)
+            if (isPromptTextApplied(prompt)) {
+                return true
+            }
+        } else {
             return true
         }
 
@@ -461,16 +545,48 @@ internal abstract class AccessibilityPromptAutomation(
         prompt: String,
         notifyState: suspend (AutomationRunState) -> Unit
     ): Boolean {
+        var sendReapplyCount = 0
+        var lastSendReapplyAtMillis = 0L
         val sendSuccess = retryUntilFound(
             actionName = "보내기 버튼 활성화 대기 중",
             failureMessage = "$targetAppName 보내기 못 찾음",
             notifyState = notifyState,
             detectUnexpectedExit = true
-        ) {
-            val node = findSendNode()
+        ) { attempt ->
+            val node = findSendNode(attempt)
             if (node != null && performSendClick(node)) {
                 true
             } else {
+                if (node == null) {
+                    val dismissedOverlay = OverlayDismissTriggerPolicy.shouldCheckOverlay(attempt) &&
+                        dismissBlockingOverlayIfPresent(notifyState)
+                    if (dismissedOverlay) {
+                        invalidateInputCache()
+                        if (!isPromptTextApplied(prompt)) {
+                            findInputNode()?.let { inputNode ->
+                                applyPromptText(inputNode, prompt)
+                            }
+                        }
+                    } else {
+                        val now = uptimeMillisProvider()
+                        val elapsed = if (lastSendReapplyAtMillis == 0L) Long.MAX_VALUE else now - lastSendReapplyAtMillis
+                        if (PromptSendReapplyPolicy.shouldReapply(
+                                attempt = attempt,
+                                isPromptApplied = isPromptTextApplied(prompt),
+                                reapplyCount = sendReapplyCount,
+                                elapsedSinceLastReapplyMs = elapsed
+                            )
+                        ) {
+                            sendReapplyCount += 1
+                            lastSendReapplyAtMillis = now
+                            invalidateInputCache()
+                            findInputNode()?.let { inputNode ->
+                                applyPromptText(inputNode, prompt)
+                            }
+                            delay(PromptInputApplyPolicy.SHORT_PROMPT_CONFIRM_WAIT_MS)
+                        }
+                    }
+                }
                 null
             }
         } ?: return false
@@ -484,11 +600,11 @@ internal abstract class AccessibilityPromptAutomation(
             failureMessage = "$targetAppName 보내기 클릭 후 전송 완료를 확인하지 못함",
             notifyState = notifyState,
             detectUnexpectedExit = true
-        ) {
+        ) { attempt ->
             if (isSendConfirmed(prompt)) return@retryUntilFound true
 
             // 이전 클릭이 씹혔거나 무시된 경우 최신 보내기 버튼을 찾아 재클릭
-            val node = findSendNode()
+            val node = findSendNode(attempt)
             if (node != null) {
                 performSendClick(node)
                 if (awaitSendConfirmed(prompt)) return@retryUntilFound true
@@ -512,7 +628,7 @@ internal abstract class AccessibilityPromptAutomation(
         }
     }
 
-    private fun isNodeTextApplied(node: AccessibilityNodeInfo, prompt: String): Boolean {
+    protected open fun isNodeTextApplied(node: AccessibilityNodeInfo, prompt: String): Boolean {
         val text = node.text ?: return false
         val hint = node.hintText
         if (hint != null && text.contentEquals(hint)) {
@@ -531,12 +647,11 @@ internal abstract class AccessibilityPromptAutomation(
         const val MIN_RECOVER_ATTEMPTS = 3
         const val MAX_CLICKABLE_PARENT_DEPTH = 8
         const val LAUNCH_SETTLE_WAIT_MS = 240L
+        const val LAUNCH_READY_POLL_MS = 40L
         const val POST_RELAUNCH_SETTLE_MS = 250L
         const val STATE_NOTIFY_THROTTLE_MS = 1200L
         const val INPUT_CLICK_SETTLE_MS = 100L
-        const val INPUT_FOCUS_WAIT_MAX_MS = 1000L
         const val INPUT_FOCUS_POLL_MS = 50L
         const val INPUT_PASTE_SETTLE_MS = 100L
-        const val INPUT_CONFIRM_WAIT_MS = 120L
     }
 }

@@ -38,6 +38,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -210,43 +211,63 @@ fun AppMultilineTextField(
     val searchHighlightColorLatest by rememberUpdatedState(AppTheme.colors.searchHighlight)
     val activeSearchHighlightColorLatest by rememberUpdatedState(AppTheme.colors.activeSearchHighlight)
 
-    val isUserDragged by scrollState.interactionSource.collectIsDraggedAsState()
+    val isFieldDragged by interactionSource.collectIsDraggedAsState()
+    val isScrollStateDragged by scrollState.interactionSource.collectIsDraggedAsState()
+    val isUserDragged = isFieldDragged || isScrollStateDragged
     val isUserDraggedLatest by rememberUpdatedState(isUserDragged)
 
-    // 사용자가 드래그·플링·타이핑·검색으로 실제 보고 있던 마지막 뷰포트 스크롤 위치를 기록한다.
+    // BasicTextField는 내부 scrollable에 자체 interactionSource를 연결하므로
+    // interactionSource와 scrollState.interactionSource 양쪽에서 드래그를 감지한다.
     // 문단 편집 버튼 탭 시 ClearFocusOnTapModifier가 1프레임 먼저 포커스를 해제해
-    // paragraphSelectionEnabled 반영 전에 scrollState.value가 커서로 점프하더라도
-    // 직전 사용자 뷰포트 값을 잃지 않는다.
-    var lastUserViewportScroll by remember(scrollState) { mutableIntStateOf(scrollState.value) }
-    LaunchedEffect(scrollState) {
-        var isTrackingUserGesture = false
+    // paragraphSelectionEnabled 반영 전에 scrollState.value가 커서/최상단으로 점프하더라도
+    // 직전 사용자 뷰포트 값을 잃지 않도록 포커스 해제 보호 구간을 둔다.
+    val viewportScrollTracker = remember(scrollState) { ViewportScrollTracker(scrollState.value) }
+    var isViewportLockRunning by remember(scrollState) { mutableStateOf(false) }
+    var hadFocus by remember(state) { mutableStateOf(false) }
+    var previousParagraphSelectionEnabled by remember { mutableStateOf(paragraphSelectionEnabled) }
+    var pendingViewportScrollRestore by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(scrollState, interactionSource) {
+        launch {
+            interactionSource.interactions.collect { interaction ->
+                if (interaction is DragInteraction.Start) {
+                    viewportScrollTracker.onUserDragStart()
+                }
+            }
+        }
         launch {
             scrollState.interactionSource.interactions.collect { interaction ->
                 if (interaction is DragInteraction.Start) {
-                    isTrackingUserGesture = true
+                    viewportScrollTracker.onUserDragStart()
                 }
             }
         }
         snapshotFlow { scrollState.value to scrollState.isScrollInProgress }
             .distinctUntilChanged()
             .collect { (value, inProgress) ->
-                if (isTrackingUserGesture) {
-                    lastUserViewportScroll = value
-                    if (!inProgress && !isUserDraggedLatest) {
-                        isTrackingUserGesture = false
-                    }
-                }
+                viewportScrollTracker.onScrollObserved(
+                    scrollValue = value,
+                    isScrollInProgress = inProgress,
+                    isDragged = isUserDraggedLatest,
+                    isViewportLockActive = pendingViewportScrollRestore != null || isViewportLockRunning,
+                    nowMillis = monotonicMillis()
+                )
             }
     }
 
-    var previousParagraphSelectionEnabled by remember { mutableStateOf(paragraphSelectionEnabled) }
-    var pendingViewportScrollRestore by remember { mutableStateOf<Int?>(null) }
     if (previousParagraphSelectionEnabled != paragraphSelectionEnabled) {
         val enteringParagraphMode = !previousParagraphSelectionEnabled && paragraphSelectionEnabled
         previousParagraphSelectionEnabled = paragraphSelectionEnabled
         // 문단 편집 모드로 진입할 때만 현재 뷰포트를 고정한다.
         // 종료(입력/삭제/붙여넣기 완료 포함) 시에는 방금 수정한 커서와 스크롤을 건드리지 않는다.
-        pendingViewportScrollRestore = if (enteringParagraphMode) lastUserViewportScroll else null
+        pendingViewportScrollRestore = if (enteringParagraphMode) {
+            viewportScrollTracker.resolveRestoreTargetOnEnter(
+                currentScrollValue = scrollState.value,
+                nowMillis = monotonicMillis()
+            )
+        } else {
+            null
+        }
     }
 
     LaunchedEffect(pendingFocusAfterParagraphTap, highlightRange) {
@@ -258,46 +279,50 @@ fun AppMultilineTextField(
 
     LaunchedEffect(paragraphSelectionEnabled) {
         val targetScroll = pendingViewportScrollRestore ?: return@LaunchedEffect
+        isViewportLockRunning = true
         pendingViewportScrollRestore = null
-
-        // 커서가 현재 보고 있는 화면(viewport) 밖에 있으면 화면 안쪽 줄로 기준 커서를 맞춰
-        // BasicTextField 내부 포커스·키보드·레이아웃 변화 시 커서 위치로 화면이 점프하지 않게 한다.
-        val layout = textLayoutResult
-        if (layout != null) {
-            val anchorOffset = resolveVisibleAnchorOffset(
-                layout = layout,
-                scrollOffsetPx = targetScroll,
-                viewportHeightPx = scrollState.viewportSize,
-                maxVisibleLines = maxLines,
-                currentSelectionOffset = state.selection.end,
-                maxTextLength = state.text.length
-            )
-            if (anchorOffset != null) {
-                try {
-                    state.edit {
-                        selection = TextRange(anchorOffset)
+        try {
+            // 커서가 현재 보고 있는 화면(viewport) 밖에 있으면 화면 안쪽 줄로 기준 커서를 맞춰
+            // BasicTextField 내부 포커스·키보드·레이아웃 변화 시 커서 위치로 화면이 점프하지 않게 한다.
+            val layout = textLayoutResult
+            if (layout != null) {
+                val anchorOffset = resolveVisibleAnchorOffset(
+                    layout = layout,
+                    scrollOffsetPx = targetScroll,
+                    viewportHeightPx = scrollState.viewportSize,
+                    maxVisibleLines = maxLines,
+                    currentSelectionOffset = state.selection.end,
+                    maxTextLength = state.text.length
+                )
+                if (anchorOffset != null) {
+                    try {
+                        state.edit {
+                            selection = TextRange(anchorOffset)
+                        }
+                    } catch (_: Throwable) {
+                        // JUnit 테스트 등 snapshot 미구동 환경 예외 방어
                     }
-                } catch (_: Throwable) {
-                    // JUnit 테스트 등 snapshot 미구동 환경 예외 방어
                 }
             }
-        }
 
-        // 즉시 1차 복원 후, 모드 전환 직후(키보드 하강·포커스 해제·레이아웃 갱신 포함) 300ms 동안
-        // 사용자 직접 드래그 전까지 현재 보고 있던 화면(viewport) 위치를 고정 유지한다.
-        val initialClamped = targetScroll.coerceIn(0, scrollState.maxValue)
-        if (!isUserDraggedLatest && scrollState.value != initialClamped) {
-            scrollState.scrollTo(initialClamped)
-        }
-        val startNanos = withFrameNanos { it }
-        var nowNanos = startNanos
-        while (nowNanos - startNanos <= VIEWPORT_LOCK_DURATION_NANOS) {
-            if (isUserDraggedLatest) break
-            val clampedTarget = targetScroll.coerceIn(0, scrollState.maxValue)
-            if (scrollState.value != clampedTarget) {
-                scrollState.scrollTo(clampedTarget)
+            // 즉시 1차 복원 후, 모드 전환 직후(키보드 하강·포커스 해제·레이아웃 갱신 포함) 300ms 동안
+            // 사용자 직접 드래그 전까지 현재 보고 있던 화면(viewport) 위치를 고정 유지한다.
+            val initialClamped = targetScroll.coerceIn(0, scrollState.maxValue)
+            if (!isUserDraggedLatest && scrollState.value != initialClamped) {
+                scrollState.scrollTo(initialClamped)
             }
-            nowNanos = withFrameNanos { it }
+            val startNanos = withFrameNanos { it }
+            var nowNanos = startNanos
+            while (nowNanos - startNanos <= VIEWPORT_LOCK_DURATION_NANOS) {
+                if (isUserDraggedLatest) break
+                val clampedTarget = targetScroll.coerceIn(0, scrollState.maxValue)
+                if (scrollState.value != clampedTarget) {
+                    scrollState.scrollTo(clampedTarget)
+                }
+                nowNanos = withFrameNanos { it }
+            }
+        } finally {
+            isViewportLockRunning = false
         }
     }
 
@@ -306,9 +331,6 @@ fun AppMultilineTextField(
             .distinctUntilChanged()
             .debounce(TEXT_CHANGE_DEBOUNCE_MILLIS)
             .collect {
-                if (!paragraphSelectionEnabledLatest) {
-                    lastUserViewportScroll = scrollState.value
-                }
                 onValueChangeLatest(it)
             }
     }
@@ -351,7 +373,7 @@ fun AppMultilineTextField(
         if (scrollState.value != target) {
             scrollState.scrollTo(target)
         }
-        lastUserViewportScroll = scrollState.value
+        viewportScrollTracker.onExplicitViewportMove(scrollState.value)
     }
 
     LaunchedEffect(activeSearchMatchIndex, searchHighlightRanges, textLayoutResult) {
@@ -366,7 +388,7 @@ fun AppMultilineTextField(
                 // 주황색 글자가 있는 줄이 상단에서 딱 1줄 여유를 두고 바로 아래에 위치하도록 함
                 val targetScroll = (lineTop - lineHeight).toInt().coerceAtLeast(0)
                 scrollState.animateScrollTo(targetScroll.coerceIn(0, scrollState.maxValue))
-                lastUserViewportScroll = scrollState.value
+                viewportScrollTracker.onExplicitViewportMove(scrollState.value)
             } else {
                 val text = state.text.toString()
                 if (text.isNotEmpty() && scrollState.maxValue > 0) {
@@ -374,7 +396,7 @@ fun AppMultilineTextField(
                     val matchLine = text.substring(0, match.start.coerceIn(0, text.length)).count { it == '\n' }
                     val targetScroll = (((matchLine - 1).coerceAtLeast(0).toFloat() / totalLines.coerceAtLeast(1)) * scrollState.maxValue).toInt()
                     scrollState.animateScrollTo(targetScroll.coerceIn(0, scrollState.maxValue))
-                    lastUserViewportScroll = scrollState.value
+                    viewportScrollTracker.onExplicitViewportMove(scrollState.value)
                 }
             }
         }
@@ -510,6 +532,16 @@ fun AppMultilineTextField(
             modifier = modifier
                 .graphicsLayer()
                 .focusRequester(focusRequester)
+                .onFocusChanged { focusState ->
+                    val hasFocus = focusState.hasFocus
+                    if (hadFocus && !hasFocus) {
+                        viewportScrollTracker.onFocusLost(
+                            isDragged = isUserDraggedLatest,
+                            nowMillis = monotonicMillis()
+                        )
+                    }
+                    hadFocus = hasFocus
+                }
                 .onGloballyPositioned { outerCoordsHolder.value = it }
                 .then(paragraphTapModifier),
             enabled = enabled,
@@ -575,6 +607,72 @@ fun AppMultilineTextField(
 
 private const val TEXT_CHANGE_DEBOUNCE_MILLIS = 75L
 private const val VIEWPORT_LOCK_DURATION_NANOS = 300_000_000L
+internal const val UNFOCUS_SCROLL_GUARD_MILLIS = 250L
+
+private fun monotonicMillis(): Long = System.nanoTime() / 1_000_000L
+
+internal class ViewportScrollTracker(initialScroll: Int = 0) {
+    var lastViewportScroll: Int = initialScroll
+        private set
+    private var isUserGestureActive: Boolean = false
+    private var suppressNonGestureUpdatesUntilMillis: Long? = null
+
+    private fun isUnfocusGuardActive(nowMillis: Long): Boolean {
+        val until = suppressNonGestureUpdatesUntilMillis ?: return false
+        return (until - nowMillis) > 0L
+    }
+
+    fun onUserDragStart() {
+        isUserGestureActive = true
+        suppressNonGestureUpdatesUntilMillis = null
+    }
+
+    fun onFocusLost(isDragged: Boolean, nowMillis: Long) {
+        if (!isDragged) {
+            isUserGestureActive = false
+            suppressNonGestureUpdatesUntilMillis = nowMillis + UNFOCUS_SCROLL_GUARD_MILLIS
+        }
+    }
+
+    fun onExplicitViewportMove(scrollValue: Int) {
+        suppressNonGestureUpdatesUntilMillis = null
+        lastViewportScroll = scrollValue
+    }
+
+    fun onScrollObserved(
+        scrollValue: Int,
+        isScrollInProgress: Boolean,
+        isDragged: Boolean,
+        isViewportLockActive: Boolean,
+        nowMillis: Long
+    ) {
+        if (isDragged) {
+            isUserGestureActive = true
+            suppressNonGestureUpdatesUntilMillis = null
+        }
+        if (isViewportLockActive) {
+            if (isUserGestureActive) {
+                lastViewportScroll = scrollValue
+            }
+            return
+        }
+        if (isUserGestureActive) {
+            lastViewportScroll = scrollValue
+            if (!isScrollInProgress && !isDragged) {
+                isUserGestureActive = false
+            }
+        } else if (!isUnfocusGuardActive(nowMillis)) {
+            lastViewportScroll = scrollValue
+        }
+    }
+
+    fun resolveRestoreTargetOnEnter(currentScrollValue: Int, nowMillis: Long): Int {
+        if (isUserGestureActive || !isUnfocusGuardActive(nowMillis)) {
+            lastViewportScroll = currentScrollValue
+        }
+        return lastViewportScroll
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 private val ParagraphModeNoAutoBringIntoViewSpec = object : BringIntoViewSpec {

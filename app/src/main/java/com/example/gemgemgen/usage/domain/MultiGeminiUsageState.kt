@@ -408,6 +408,13 @@ data class MultiGeminiUsageState(
             }
             val groupAvailable = availableAccountsSorted(targetGroup)
             if (groupAvailable.isNotEmpty()) {
+                val hasHealthyInTargetGroup = groupAvailable.any { entry ->
+                    entry.displayedSuccess == null ||
+                        entry.effectiveFiveHourPercent() < GeminiUsageWarningLevel.CAUTION_THRESHOLD_PERCENT
+                }
+                if (selected != null && selected.profile.group != targetGroup && !hasHealthyInTargetGroup) {
+                    return selected
+                }
                 return groupAvailable.first()
             }
             val firstInGroup = accountsForGroup(targetGroup).firstOrNull()

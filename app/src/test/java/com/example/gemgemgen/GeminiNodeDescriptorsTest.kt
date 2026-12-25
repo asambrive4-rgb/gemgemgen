@@ -1,4 +1,4 @@
-// 역할: Gemini, Google 앱, Android 설정의 접근성 노드 리소스 식별자 레지스트리의 무결성 및 기본 ID 구성을 검증합니다.
+// 역할: Gemini, Google 앱, 차단 오버레이, Android 설정의 접근성 노드 리소스 식별자 레지스트리의 무결성 및 기본 ID 구성을 검증합니다.
 package com.example.gemgemgen
 
 import com.example.gemgemgen.automation.android.ForceStopNodeLabels
@@ -23,12 +23,51 @@ class GeminiNodeDescriptorsTest {
         )
 
         assertEquals(
+            "com.google.android.googlequicksearchbox:id/assistant_robin_input_collapsed_action_bar",
+            GeminiNodeDescriptors.Input.INPUT_COLLAPSED_ACTION_BAR
+        )
+        assertEquals(
+            "com.google.android.googlequicksearchbox:id/assistant_robin_chat_input_container",
+            GeminiNodeDescriptors.Input.CHAT_INPUT_CONTAINER
+        )
+        assertEquals(
+            listOf(
+                GeminiNodeDescriptors.Input.INPUT_COLLAPSED_ACTION_BAR,
+                GeminiNodeDescriptors.Input.CHAT_INPUT_CONTAINER
+            ),
+            GeminiNodeDescriptors.Input.DEFAULT_INPUT_BAR_CONTAINER_IDS
+        )
+        assertEquals(
             "com.google.android.googlequicksearchbox:id/gemini_chat_input_chat_mode_toggle",
             GeminiNodeDescriptors.Input.CHAT_MODE_TOGGLE
         )
         assertEquals(
             listOf(GeminiNodeDescriptors.Input.CHAT_MODE_TOGGLE),
             GeminiNodeDescriptors.Input.CHAT_MODE_TOGGLE_IDS
+        )
+    }
+
+    @Test
+    fun zeroStateDescriptors_containExpectedDefaultIds() {
+        assertEquals(
+            "com.google.android.googlequicksearchbox:id/assistant_zero_state_container",
+            GeminiNodeDescriptors.ZeroState.ZERO_STATE_CONTAINER
+        )
+        assertEquals(
+            "com.google.android.googlequicksearchbox:id/assistant_robin_zero_state_content_sheet",
+            GeminiNodeDescriptors.ZeroState.ZERO_STATE_CONTENT_SHEET
+        )
+        assertEquals(
+            "com.google.android.googlequicksearchbox:id/assistant_robin_zero_state_input_frame_layout",
+            GeminiNodeDescriptors.ZeroState.ZERO_STATE_INPUT_FRAME
+        )
+        assertEquals(
+            listOf(
+                GeminiNodeDescriptors.ZeroState.ZERO_STATE_CONTAINER,
+                GeminiNodeDescriptors.ZeroState.ZERO_STATE_CONTENT_SHEET,
+                GeminiNodeDescriptors.ZeroState.ZERO_STATE_INPUT_FRAME
+            ),
+            GeminiNodeDescriptors.ZeroState.DEFAULT_ZERO_STATE_CONTAINER_IDS
         )
     }
 
@@ -50,6 +89,33 @@ class GeminiNodeDescriptorsTest {
         assertEquals(
             listOf(GeminiNodeDescriptors.Send.INPUT_SEND_BUTTON_COMPOSE),
             GeminiNodeDescriptors.Send.DEFAULT_COMPOSE_SEND_CONTAINER_IDS
+        )
+        assertEquals(
+            "com.google.android.googlequicksearchbox:id/assistant_robin_input_voice_chat_button_compose",
+            GeminiNodeDescriptors.Send.VOICE_CHAT_BUTTON_COMPOSE
+        )
+        assertEquals(
+            "com.google.android.googlequicksearchbox:id/assistant_robin_input_button_container",
+            GeminiNodeDescriptors.Send.INPUT_BUTTON_CONTAINER
+        )
+        assertEquals(
+            "com.google.android.googlequicksearchbox:id/assistant_robin_input_combined_buttons",
+            GeminiNodeDescriptors.Send.INPUT_COMBINED_BUTTONS
+        )
+        assertEquals(
+            listOf(
+                GeminiNodeDescriptors.Send.INPUT_BUTTON_CONTAINER,
+                GeminiNodeDescriptors.Send.INPUT_COMBINED_BUTTONS
+            ),
+            GeminiNodeDescriptors.Send.DEFAULT_SEND_SLOT_CONTAINER_IDS
+        )
+        assertEquals(
+            listOf(GeminiNodeDescriptors.Send.STOP_ICON_BUTTON_COMPOSE),
+            GeminiNodeDescriptors.Send.DEFAULT_STOP_CONTAINER_IDS
+        )
+        assertEquals(
+            listOf(GeminiNodeDescriptors.Send.VOICE_CHAT_BUTTON_COMPOSE),
+            GeminiNodeDescriptors.Send.DEFAULT_VOICE_CONTAINER_IDS
         )
     }
 
@@ -88,6 +154,40 @@ class GeminiNodeDescriptorsTest {
 
         val headerTextContainerIds = GeminiNodeDescriptors.AccountSwitch.DEFAULT_COMPACT_HEADER_TEXT_CONTAINER_IDS
         assertTrue(headerTextContainerIds.contains("com.google.android.googlequicksearchbox:id/og_compact_header_text_container"))
+    }
+
+    @Test
+    fun overlayDescriptors_containExpectedDefaultIds() {
+        assertEquals(
+            "com.google.android.googlequicksearchbox:id/assistant_robin_zero_state_server_driven_discovery_card_main_scroll_view",
+            GeminiNodeDescriptors.Overlay.DISCOVERY_CARD_MAIN_SCROLL_VIEW
+        )
+        assertEquals(
+            "com.google.android.googlequicksearchbox:id/assistant_robin_zero_state_server_driven_discovery_card_bottom_buttons_container",
+            GeminiNodeDescriptors.Overlay.DISCOVERY_CARD_BOTTOM_BUTTONS
+        )
+        assertEquals(
+            "com.google.android.googlequicksearchbox:id/assistant_robin_zero_state_server_driven_discovery_card_primary_button",
+            GeminiNodeDescriptors.Overlay.DISCOVERY_CARD_PRIMARY_BUTTON
+        )
+        assertEquals(
+            "com.google.android.googlequicksearchbox:id/assistant_robin_zero_state_server_driven_discovery_card_secondary_button",
+            GeminiNodeDescriptors.Overlay.DISCOVERY_CARD_SECONDARY_BUTTON
+        )
+        assertEquals(
+            "com.google.android.googlequicksearchbox:id/assistant_robin_onboarding_root_layout",
+            GeminiNodeDescriptors.Overlay.ONBOARDING_ROOT_LAYOUT
+        )
+        assertEquals(
+            "com.google.android.googlequicksearchbox:id/assistant_robin_onboarding_screen_content_footer_button_bar",
+            GeminiNodeDescriptors.Overlay.ONBOARDING_FOOTER_BUTTON_BAR
+        )
+        assertTrue(GeminiNodeDescriptors.Overlay.DISCOVERY_CARD_CONTAINER_IDS.contains(GeminiNodeDescriptors.Overlay.DISCOVERY_CARD_MAIN_SCROLL_VIEW))
+        assertTrue(GeminiNodeDescriptors.Overlay.DISCOVERY_CARD_CONTAINER_IDS.contains(GeminiNodeDescriptors.Overlay.DISCOVERY_CARD_BOTTOM_BUTTONS))
+        assertEquals(listOf(GeminiNodeDescriptors.Overlay.DISCOVERY_CARD_PRIMARY_BUTTON), GeminiNodeDescriptors.Overlay.DISCOVERY_CARD_PRIMARY_BUTTON_IDS)
+        assertEquals(listOf(GeminiNodeDescriptors.Overlay.DISCOVERY_CARD_SECONDARY_BUTTON), GeminiNodeDescriptors.Overlay.DISCOVERY_CARD_SECONDARY_BUTTON_IDS)
+        assertEquals(listOf(GeminiNodeDescriptors.Overlay.ONBOARDING_ROOT_LAYOUT), GeminiNodeDescriptors.Overlay.ONBOARDING_CONTAINER_IDS)
+        assertEquals(listOf(GeminiNodeDescriptors.Overlay.ONBOARDING_FOOTER_BUTTON_BAR), GeminiNodeDescriptors.Overlay.ONBOARDING_FOOTER_CONTAINER_IDS)
     }
 
     @Test

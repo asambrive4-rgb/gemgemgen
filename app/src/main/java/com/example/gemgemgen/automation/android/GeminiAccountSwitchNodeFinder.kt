@@ -1,4 +1,4 @@
-// 역할: Gemini 앱 접근성 트리에서 단일 패스 포그라운드 프로브, 프로필 버튼, OneGoogle Bento 계정 메뉴·헤더·행·스크롤 영역 및 구형 사이드바 폴백 노드(추후 삭제 용이하게 격리)를 탐색합니다.
+// 역할: Gemini 앱 접근성 트리에서 네이티브 ViewId·텍스트 인덱스 우선 조회(전체 트리 .toList() 실체화 제거), 공용 FAB·오버레이 매처 위임, 단일 패스 포그라운드 프로브 및 격리된 구형 사이드바 폴백 탐색을 수행합니다.
 package com.example.gemgemgen.automation.android
 
 import android.view.accessibility.AccessibilityNodeInfo
@@ -18,26 +18,48 @@ internal class GeminiAccountSwitchNodeFinder(
     private val allRootsProvider: () -> List<AccessibilityNodeInfo>,
     private val currentPackageProvider: () -> String?
 ) {
+    private val bentoPresenceIds: List<String> = (
+        labels.bentoMenuContainerIds +
+            labels.accountHeaderContainerIds +
+            labels.compactHeaderPrimaryTextIds +
+            labels.compactHeaderSecondaryTextIds +
+            labels.bentoCloseButtonIds +
+            labels.availableAccountRowIds
+        ).distinct()
+
+    private val expandedAccountContainerIds: List<String> = (
+        labels.accountsListContainerIds + labels.availableAccountRowIds
+        ).distinct()
+
+    private val bentoScrollableIds: List<String> = (
+        labels.bentoScrollContainerIds + labels.accountsListContainerIds
+        ).distinct()
+
     fun currentPackageName(): String? = currentPackageProvider()
+
+    fun currentTargetRoots(): List<AccessibilityNodeInfo> {
+        val roots = allRootsProvider().ifEmpty { listOfNotNull(rootProvider()) }
+        val geminiRoots = roots.filter { isGeminiPackage(it.packageName) }
+        return geminiRoots.ifEmpty { roots }
+    }
 
     fun isGeminiForeground(): Boolean {
         val pkg = currentPackageProvider() ?: return false
         return labels.geminiPackageNames.any { it.equals(pkg, ignoreCase = true) }
     }
 
-    fun isGeminiScreenVisible(nodes: Sequence<AccessibilityNodeInfo>): Boolean {
-        return nodes.any { node ->
-            val pkg = node.packageName?.toString()
-            pkg != null && labels.geminiPackageNames.any { it.equals(pkg, ignoreCase = true) }
-        }
+    fun isGeminiScreenVisible(roots: List<AccessibilityNodeInfo>): Boolean {
+        return roots.any { isGeminiPackage(it.packageName) }
     }
 
-    /**
-     * 반투명 런처(BardEntryPointActivity)만 뜬 콜드 스타트 초기를 건너뛰고,
-     * 실제 조작 가능한 Gemini UI 요소가 접근성 트리에 올라왔는지 확인합니다.
-     */
-    fun isGeminiUiReady(nodes: Sequence<AccessibilityNodeInfo>): Boolean {
-        return nodes.any(::isGeminiUiReadyNode)
+    fun hasMoreNodesThan(roots: List<AccessibilityNodeInfo>, threshold: Int): Boolean {
+        if (roots.isEmpty()) return false
+        var count = 0
+        for (node in allNodesFrom(roots)) {
+            count += 1
+            if (count > threshold) return true
+        }
+        return false
     }
 
     /**
@@ -48,10 +70,11 @@ internal class GeminiAccountSwitchNodeFinder(
         val currentPkg = currentPackageProvider()
         val isForegroundPkg = isGeminiPackage(currentPkg)
         val isTrampolinePackage = currentPkg.equals(AppDefaults.GEMINI_PACKAGE_NAME, ignoreCase = true)
+        val roots = currentTargetRoots()
         var hasGeminiNode = false
         var nodeCount = 0
 
-        for (node in allNodes()) {
+        for (node in allNodesFrom(roots)) {
             nodeCount += 1
             if (!hasGeminiNode && isGeminiPackage(node.packageName)) {
                 hasGeminiNode = true
@@ -80,7 +103,9 @@ internal class GeminiAccountSwitchNodeFinder(
                     labels.sidebarDrawerContainerIds.contains(viewId) ||
                     labels.bentoMenuContainerIds.contains(viewId) ||
                     labels.accountHeaderContainerIds.contains(viewId) ||
-                    GeminiNodeDescriptors.Input.DEFAULT_INPUT_VIEW_IDS.contains(viewId)
+                    GeminiNodeDescriptors.Input.DEFAULT_INPUT_VIEW_IDS.contains(viewId) ||
+                    GeminiNodeDescriptors.Overlay.ONBOARDING_CONTAINER_IDS.contains(viewId) ||
+                    GeminiNodeDescriptors.Overlay.DISCOVERY_CARD_CONTAINER_IDS.contains(viewId)
                 )
         ) {
             return true
@@ -92,100 +117,84 @@ internal class GeminiAccountSwitchNodeFinder(
             )
     }
 
-    fun allNodes(): Sequence<AccessibilityNodeInfo> {
-        val roots = allRootsProvider().ifEmpty { listOfNotNull(rootProvider()) }
-        val geminiRoots = roots.filter { isGeminiPackage(it.packageName) }
-        val targetRoots = geminiRoots.ifEmpty { roots }
-        return targetRoots.asSequence().flatMap { root ->
+    private fun allNodesFrom(roots: List<AccessibilityNodeInfo>): Sequence<AccessibilityNodeInfo> {
+        return roots.asSequence().flatMap { root ->
             AccessibilityNodeTraversal.lazyTraverse(root, ::isGeminiPackage)
         }
     }
 
-    fun isBentoMenuVisible(nodes: Sequence<AccessibilityNodeInfo>): Boolean {
-        return nodes.any { node ->
-            val id = node.viewIdResourceName ?: return@any false
-            labels.bentoMenuContainerIds.contains(id) ||
-                labels.accountHeaderContainerIds.contains(id) ||
-                labels.compactHeaderPrimaryTextIds.contains(id) ||
-                labels.compactHeaderSecondaryTextIds.contains(id) ||
-                labels.bentoCloseButtonIds.contains(id) ||
-                labels.availableAccountRowIds.contains(id)
-        }
+    fun findToolbarNode(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        return findFirstNodeByViewIds(roots, labels.toolbarViewIds)
     }
 
-    fun isAccountListExpanded(nodes: Sequence<AccessibilityNodeInfo>): Boolean {
-        var compactHeaderTextDesc: String? = null
-        var compactHeaderDesc: String? = null
-        for (node in nodes) {
-            val id = node.viewIdResourceName
-            if (id != null) {
-                if (labels.accountsListContainerIds.contains(id) || labels.availableAccountRowIds.contains(id)) {
-                    return true
-                }
-                if (compactHeaderTextDesc == null && id in labels.compactHeaderTextContainerIds) {
-                    compactHeaderTextDesc = node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
-                }
-                if (compactHeaderDesc == null && id in labels.accountHeaderContainerIds) {
-                    compactHeaderDesc = node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
-                }
-            }
-        }
-        val desc = compactHeaderTextDesc ?: compactHeaderDesc.orEmpty()
-        return desc.contains("계정 목록을 펼쳤습니다") ||
-            desc.contains("계정 목록을 접습니다") ||
-            desc.contains("collapse account list", ignoreCase = true) ||
-            desc.contains("account list expanded", ignoreCase = true)
+    fun findSidebarDrawerNode(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        return findFirstNodeByViewIds(roots, labels.sidebarDrawerContainerIds)
     }
 
-    fun isSidebarCurrentlyOpen(nodes: Sequence<AccessibilityNodeInfo>): Boolean {
-        for (node in nodes) {
-            val viewId = node.viewIdResourceName?.trim().orEmpty()
-            if (viewId.isNotEmpty() && labels.sidebarDrawerContainerIds.any { it.equals(viewId, ignoreCase = true) }) {
-                return true
-            }
+    fun isBentoMenuVisible(roots: List<AccessibilityNodeInfo>): Boolean {
+        return findFirstNodeByViewIds(roots, bentoPresenceIds) != null
+    }
+
+    fun isAccountListExpanded(roots: List<AccessibilityNodeInfo>): Boolean {
+        if (findFirstNodeByViewIds(roots, expandedAccountContainerIds) != null) {
+            return true
+        }
+        val headerTextDesc = findFirstNodeByViewIds(roots, labels.compactHeaderTextContainerIds)
+            ?.contentDescription?.toString()?.takeIf { it.isNotBlank() }
+        val headerDesc = headerTextDesc
+            ?: findFirstNodeByViewIds(roots, labels.accountHeaderContainerIds)
+                ?.contentDescription?.toString().orEmpty()
+        return headerDesc.contains("계정 목록을 펼쳤습니다") ||
+            headerDesc.contains("계정 목록을 접습니다") ||
+            headerDesc.contains("collapse account list", ignoreCase = true) ||
+            headerDesc.contains("account list expanded", ignoreCase = true)
+    }
+
+    fun isSidebarCurrentlyOpen(
+        roots: List<AccessibilityNodeInfo>,
+        drawerNode: AccessibilityNodeInfo? = findSidebarDrawerNode(roots)
+    ): Boolean {
+        if (drawerNode != null) return true
+        return findFirstExactDescriptionByCandidates(roots, labels.closeSidebarCandidates) != null
+    }
+
+    fun findExplicitProfileButtonNode(
+        roots: List<AccessibilityNodeInfo>,
+        toolbarNode: AccessibilityNodeInfo? = null
+    ): AccessibilityNodeInfo? {
+        findFirstNodeByViewIds(roots, labels.profileButtonViewIds)?.let { return it }
+
+        val searchSequence = if (toolbarNode != null) {
+            AccessibilityNodeTraversal.lazyTraverse(toolbarNode, ::isGeminiPackage)
+        } else {
+            allNodesFrom(roots)
+        }
+        return searchSequence.firstOrNull { node ->
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
-            if (desc.isNotEmpty() && labels.closeSidebarCandidates.any { desc.equals(it, ignoreCase = true) }) {
-                return true
-            }
+            desc.isNotBlank() &&
+                labels.profileButtonDescriptions.any { desc.contains(it, ignoreCase = true) } &&
+                node.viewIdResourceName !in labels.accountHeaderContainerIds &&
+                node.viewIdResourceName !in labels.compactHeaderTextContainerIds
         }
-        return false
     }
 
-    fun findExplicitProfileButtonNode(nodes: Sequence<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
-        var descMatch: AccessibilityNodeInfo? = null
-        for (node in nodes) {
-            val viewId = node.viewIdResourceName
-            if (viewId != null && labels.profileButtonViewIds.contains(viewId)) {
-                return node
-            }
-            if (descMatch == null) {
-                val desc = node.contentDescription?.toString()?.trim().orEmpty()
-                if (desc.isNotBlank() &&
-                    labels.profileButtonDescriptions.any { desc.contains(it, ignoreCase = true) } &&
-                    node.viewIdResourceName !in labels.accountHeaderContainerIds &&
-                    node.viewIdResourceName !in labels.compactHeaderTextContainerIds
-                ) {
-                    descMatch = node
-                }
-            }
-        }
-        return descMatch
+    fun findBlockingOverlayDismissNode(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        return GeminiBlockingOverlayAdapter.findDismissNodeInRoots(
+            roots = roots,
+            isTargetPackage = ::isGeminiPackage,
+            maxAncestorDepth = MAX_ANCESTOR_SEARCH_DEPTH
+        )
     }
 
-    fun findZeroStateToolbarProfileTapPoint(nodes: Sequence<AccessibilityNodeInfo>): Pair<Float, Float>? {
-        val toolbarNode = nodes.firstOrNull { node ->
-            node.viewIdResourceName != null && labels.toolbarViewIds.contains(node.viewIdResourceName)
-        } ?: return null
-        val toolbarBounds = toolbarNode.nodeBounds() ?: return null
-        return findZeroStateToolbarProfileTapPointFromToolbar(toolbarNode, toolbarBounds)
+    fun findZeroStateToolbarProfileTapPoint(toolbarNode: AccessibilityNodeInfo?): Pair<Float, Float>? {
+        val targetToolbar = toolbarNode ?: return null
+        val toolbarBounds = targetToolbar.nodeBounds() ?: return null
+        return findZeroStateToolbarProfileTapPointFromToolbar(targetToolbar, toolbarBounds)
     }
 
-    fun findToolbarNewChatNode(nodes: Sequence<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
-        val toolbarNode = nodes.firstOrNull { node ->
-            node.viewIdResourceName != null && labels.toolbarViewIds.contains(node.viewIdResourceName)
-        } ?: return null
-
-        return AccessibilityNodeTraversal.lazyTraverse(toolbarNode, ::isGeminiPackage).firstOrNull { node ->
+    fun findToolbarNewChatNode(toolbarNode: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        val targetToolbar = toolbarNode ?: return null
+        return AccessibilityNodeTraversal.lazyTraverse(targetToolbar, ::isGeminiPackage).firstOrNull { node ->
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
             val text = node.text?.toString()?.trim().orEmpty()
             labels.newChatCandidates.any { candidate ->
@@ -195,89 +204,37 @@ internal class GeminiAccountSwitchNodeFinder(
     }
 
     fun findSidebarChatFabNode(
-        nodeList: List<AccessibilityNodeInfo>,
+        roots: List<AccessibilityNodeInfo>,
+        drawerNode: AccessibilityNodeInfo? = findSidebarDrawerNode(roots),
         assumeSidebarOpen: Boolean = false
     ): AccessibilityNodeInfo? {
-        if (!assumeSidebarOpen && !isSidebarCurrentlyOpen(nodeList.asSequence())) return null
-
-        val drawerNode = nodeList.firstOrNull { node ->
-            val viewId = node.viewIdResourceName?.trim().orEmpty()
-            viewId.isNotEmpty() && labels.sidebarDrawerContainerIds.any { it.equals(viewId, ignoreCase = true) }
+        if (drawerNode == null && !assumeSidebarOpen && !isSidebarCurrentlyOpen(roots, drawerNode = null)) {
+            return null
         }
-        val searchNodes: Sequence<AccessibilityNodeInfo> = if (drawerNode != null) {
-            AccessibilityNodeTraversal.lazyTraverseReverse(drawerNode, ::isGeminiPackage)
-        } else {
-            nodeList.asSequence()
+        val searchRoots = if (drawerNode != null) listOf(drawerNode) else roots
+        for (searchRoot in searchRoots) {
+            GeminiSidebarNewChatFabAdapter.findInRoot(
+                searchRoot = searchRoot,
+                isTargetPackage = ::isGeminiPackage,
+                labelCandidates = labels.sidebarChatFabCandidates,
+                chatModeToggleIds = labels.chatModeToggleIds,
+                maxFabAncestorDepth = MAX_ANCESTOR_SEARCH_DEPTH,
+                maxChatModeToggleDepth = MAX_CHAT_MODE_TOGGLE_ANCESTOR_DEPTH
+            )?.let { return it }
         }
-        val drawerBounds = drawerNode?.nodeBounds()
-        val drawerBottomHalfTop = drawerBounds?.let { it.top + (it.bottom - it.top) / 2 }
-
-        var bestCandidate: AccessibilityNodeInfo? = null
-        var bestBottom = Int.MIN_VALUE
-
-        for (node in searchNodes) {
-            val text = node.text?.toString()?.trim().orEmpty()
-            val desc = node.contentDescription?.toString()?.trim().orEmpty()
-            val labelMatched = labels.sidebarChatFabCandidates.any { candidate ->
-                text.equals(candidate, ignoreCase = true) || desc.equals(candidate, ignoreCase = true)
-            }
-            if (!labelMatched || isInsideChatModeToggle(node)) continue
-
-            val clickable = AccessibilityNodeTraversal.findClickableNodeOrParent(node, MAX_ANCESTOR_SEARCH_DEPTH)
-                ?: continue
-            if (!clickable.isClickable || clickable.isCheckable) continue
-
-            val viewId = clickable.viewIdResourceName?.trim().orEmpty()
-            if (viewId.isNotEmpty() && labels.sidebarThreadItemIds.any {
-                    viewId.equals(it, ignoreCase = true) || viewId.endsWith("/$it", ignoreCase = true)
-                }
-            ) {
-                continue
-            }
-
-            val bounds = clickable.nodeBounds()
-            if (drawerBottomHalfTop != null && bounds != null && bounds.top < drawerBottomHalfTop) {
-                continue
-            }
-
-            val bottom = bounds?.bottom ?: 0
-            if (bottom > bestBottom) {
-                bestBottom = bottom
-                bestCandidate = clickable
-            }
-        }
-        return bestCandidate
+        return null
     }
 
-    fun extractCurrentHeaderCandidate(nodes: Sequence<AccessibilityNodeInfo>): GeminiAccountNodeCandidate? {
-        var primaryNode: AccessibilityNodeInfo? = null
-        var secondaryNode: AccessibilityNodeInfo? = null
-        var headerTextNode: AccessibilityNodeInfo? = null
-        var headerNode: AccessibilityNodeInfo? = null
-
-        for (node in nodes) {
-            val id = node.viewIdResourceName ?: continue
-            if (primaryNode == null && labels.compactHeaderPrimaryTextIds.contains(id)) {
-                primaryNode = node
-            }
-            if (secondaryNode == null && labels.compactHeaderSecondaryTextIds.contains(id)) {
-                secondaryNode = node
-            }
-            if (headerTextNode == null && labels.compactHeaderTextContainerIds.contains(id)) {
-                headerTextNode = node
-            }
-            if (headerNode == null && labels.accountHeaderContainerIds.contains(id)) {
-                headerNode = node
-            }
-            if (primaryNode != null && secondaryNode != null && headerTextNode != null && headerNode != null) {
-                break
-            }
+    fun extractCurrentHeaderCandidate(roots: List<AccessibilityNodeInfo>): GeminiAccountNodeCandidate? {
+        val primaryNode = findFirstNodeByViewIds(roots, labels.compactHeaderPrimaryTextIds)
+        val secondaryNode = findFirstNodeByViewIds(roots, labels.compactHeaderSecondaryTextIds)
+        val headerTextNode = findFirstNodeByViewIds(roots, labels.compactHeaderTextContainerIds)
+        val headerNode = findFirstNodeByViewIds(roots, labels.accountHeaderContainerIds)
+        if (primaryNode == null && secondaryNode == null && headerTextNode == null && headerNode == null) {
+            return null
         }
-        if (primaryNode == null && secondaryNode == null && headerTextNode == null && headerNode == null) return null
-
         val resolvedDescription = headerTextNode?.contentDescription?.toString()?.takeIf { it.isNotBlank() }
             ?: headerNode?.contentDescription?.toString().orEmpty()
-
         return GeminiAccountNodeCandidate(
             primaryText = primaryNode?.text?.toString().orEmpty(),
             secondaryText = secondaryNode?.text?.toString().orEmpty(),
@@ -285,51 +242,29 @@ internal class GeminiAccountSwitchNodeFinder(
         )
     }
 
-    fun findAccountHeaderContainerNode(nodes: Sequence<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
-        return nodes.firstOrNull { node ->
-            node.viewIdResourceName != null && labels.accountHeaderContainerIds.contains(node.viewIdResourceName)
-        }
+    fun findAccountHeaderContainerNode(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        return findFirstNodeByViewIds(roots, labels.accountHeaderContainerIds)
     }
 
     /**
      * 계정 목록을 펼칠 때 실제 클릭 가능한 헤더 텍스트 컨테이너(og_compact_header_text_container)를
      * 1순위로, 기존 헤더 컨테이너를 2순위로 반환합니다.
      */
-    fun findExpandableHeaderClickNode(nodes: Sequence<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
-        var headerContainerFallback: AccessibilityNodeInfo? = null
-        for (node in nodes) {
-            val viewId = node.viewIdResourceName ?: continue
-            if (labels.compactHeaderTextContainerIds.contains(viewId)) {
-                return node
-            }
-            if (headerContainerFallback == null && labels.accountHeaderContainerIds.contains(viewId)) {
-                headerContainerFallback = node
-            }
-        }
-        return headerContainerFallback
+    fun findExpandableHeaderClickNode(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        return findFirstNodeByViewIds(roots, labels.compactHeaderTextContainerIds)
+            ?: findFirstNodeByViewIds(roots, labels.accountHeaderContainerIds)
     }
 
     fun findExpandHeaderTapPoint(
-        nodes: Sequence<AccessibilityNodeInfo>,
+        roots: List<AccessibilityNodeInfo>,
         headerContainer: AccessibilityNodeInfo?
     ): Pair<Float, Float>? {
-        var chevronBounds: NodeBounds? = null
-        var secondaryTextBounds: NodeBounds? = null
-
-        for (node in nodes) {
-            val id = node.viewIdResourceName ?: continue
-            if (chevronBounds == null && labels.accountHeaderChevronIds.contains(id)) {
-                chevronBounds = node.nodeBounds()
-                if (chevronBounds != null) {
-                    return chevronBounds.centerX.toFloat() to chevronBounds.centerY.toFloat()
-                }
-            }
-            if (secondaryTextBounds == null && labels.compactHeaderSecondaryTextIds.contains(id)) {
-                secondaryTextBounds = node.nodeBounds()
-            }
+        val chevronBounds = findFirstNodeByViewIds(roots, labels.accountHeaderChevronIds)?.nodeBounds()
+        if (chevronBounds != null) {
+            return chevronBounds.centerX.toFloat() to chevronBounds.centerY.toFloat()
         }
-
-        val headerBounds = headerContainer?.nodeBounds() ?: secondaryTextBounds
+        val headerBounds = headerContainer?.nodeBounds()
+            ?: findFirstNodeByViewIds(roots, labels.compactHeaderSecondaryTextIds)?.nodeBounds()
         if (headerBounds != null) {
             return headerBounds.centerX.toFloat() to headerBounds.centerY.toFloat()
         }
@@ -337,77 +272,49 @@ internal class GeminiAccountSwitchNodeFinder(
     }
 
     fun findAvailableAccountRows(
-        nodes: Sequence<AccessibilityNodeInfo>
+        roots: List<AccessibilityNodeInfo>
     ): List<Pair<AccessibilityNodeInfo, GeminiAccountNodeCandidate>> {
-        val rowNodes = nodes.filter { node ->
-            node.viewIdResourceName != null && labels.availableAccountRowIds.contains(node.viewIdResourceName)
-        }.toList()
+        val rowNodes = findAllNodesByViewIds(roots, labels.availableAccountRowIds)
         return rowNodes.map { rowNode ->
-            var primaryText: String? = null
-            var secondaryText: String? = null
-            val fallbackTexts = mutableListOf<String>()
+            var primaryText = findFirstNodeByViewIds(listOf(rowNode), labels.accountPrimaryInfoIds)
+                ?.text?.toString()
+            var secondaryText = findFirstNodeByViewIds(listOf(rowNode), labels.accountSecondaryInfoIds)
+                ?.text?.toString()
 
-            for (child in AccessibilityNodeTraversal.lazyTraverse(rowNode)) {
-                val id = child.viewIdResourceName
-                if (id != null) {
-                    if (primaryText == null && labels.accountPrimaryInfoIds.contains(id)) {
-                        primaryText = child.text?.toString()
-                    }
-                    if (secondaryText == null && labels.accountSecondaryInfoIds.contains(id)) {
-                        secondaryText = child.text?.toString()
+            if (primaryText.isNullOrBlank() || secondaryText.isNullOrBlank()) {
+                val fallbackTexts = mutableListOf<String>()
+                for (child in AccessibilityNodeTraversal.lazyTraverse(rowNode)) {
+                    val t = child.text?.toString()?.trim()
+                    if (!t.isNullOrBlank()) {
+                        fallbackTexts.add(t)
                     }
                 }
-                val t = child.text?.toString()?.trim()
-                if (!t.isNullOrBlank()) {
-                    fallbackTexts.add(t)
+                if (secondaryText.isNullOrBlank()) {
+                    secondaryText = fallbackTexts.firstOrNull { it.contains("@") }
+                }
+                if (primaryText.isNullOrBlank()) {
+                    primaryText = fallbackTexts.firstOrNull { !it.contains("@") }
                 }
             }
 
-            val resolvedSecondary = secondaryText?.ifBlank { null }
-                ?: fallbackTexts.firstOrNull { it.contains("@") }.orEmpty()
-            val resolvedPrimary = primaryText?.ifBlank { null }
-                ?: fallbackTexts.firstOrNull { !it.contains("@") }.orEmpty()
-
             rowNode to GeminiAccountNodeCandidate(
-                primaryText = resolvedPrimary,
-                secondaryText = resolvedSecondary,
+                primaryText = primaryText.orEmpty(),
+                secondaryText = secondaryText.orEmpty(),
                 contentDescription = rowNode.contentDescription?.toString().orEmpty()
             )
         }
     }
 
-    fun findBentoScrollableNode(nodes: Sequence<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
-        var generalScrollable: AccessibilityNodeInfo? = null
-        for (node in nodes) {
-            if (!node.isScrollable) continue
-            val id = node.viewIdResourceName
-            if (id != null) {
-                if (labels.bentoScrollContainerIds.contains(id) || labels.accountsListContainerIds.contains(id)) {
-                    return node
-                }
-            }
-            if (generalScrollable == null) {
-                generalScrollable = node
-            }
-        }
-        return generalScrollable
+    fun findBentoScrollableNode(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        findAllNodesByViewIds(roots, bentoScrollableIds)
+            .firstOrNull { it.isScrollable }
+            ?.let { return it }
+        return allNodesFrom(roots).firstOrNull { it.isScrollable }
     }
 
-    fun findBentoCloseButtonNode(nodes: Sequence<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
-        var fallbackClose: AccessibilityNodeInfo? = null
-        for (node in nodes) {
-            val id = node.viewIdResourceName
-            if (id != null && labels.bentoCloseButtonIds.contains(id)) {
-                return node
-            }
-            if (fallbackClose == null) {
-                val desc = node.contentDescription?.toString()?.trim().orEmpty()
-                if (labels.bentoCloseButtonCandidates.any { desc.equals(it, ignoreCase = true) }) {
-                    fallbackClose = node
-                }
-            }
-        }
-        return fallbackClose
+    fun findBentoCloseButtonNode(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        findFirstNodeByViewIds(roots, labels.bentoCloseButtonIds)?.let { return it }
+        return findFirstExactDescriptionByCandidates(roots, labels.bentoCloseButtonCandidates)
     }
 
     fun isRowSufficientlyVisible(
@@ -425,33 +332,17 @@ internal class GeminiAccountSwitchNodeFinder(
     }
 
     // region [LEGACY FALLBACK: 구형 Gemini UI 사이드바 열기·하단 프로필 카드·툴바 폴백 탐색 — 추후 구형 UI 제거 시 이 region 통째로 삭제 가능]
-    fun findSidebarProfileNode(nodes: Sequence<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
-        val nodeList = nodes.toList()
-        if (nodeList.isEmpty()) return null
-
-        var drawerNode: AccessibilityNodeInfo? = null
-        var isSidebarOpen = false
-        for (node in nodeList) {
-            val viewId = node.viewIdResourceName?.trim().orEmpty()
-            if (drawerNode == null && viewId.isNotEmpty() &&
-                labels.sidebarDrawerContainerIds.any { it.equals(viewId, ignoreCase = true) }
-            ) {
-                drawerNode = node
-                isSidebarOpen = true
-            }
-            if (!isSidebarOpen) {
-                val desc = node.contentDescription?.toString()?.trim().orEmpty()
-                if (desc.isNotEmpty() && labels.closeSidebarCandidates.any { desc.equals(it, ignoreCase = true) }) {
-                    isSidebarOpen = true
-                }
-            }
-        }
+    fun findSidebarProfileNode(
+        roots: List<AccessibilityNodeInfo>,
+        drawerNode: AccessibilityNodeInfo? = findSidebarDrawerNode(roots)
+    ): AccessibilityNodeInfo? {
+        val isSidebarOpen = isSidebarCurrentlyOpen(roots, drawerNode = drawerNode)
         if (!isSidebarOpen) return null
 
         val searchNodes: List<AccessibilityNodeInfo> = if (drawerNode != null) {
             AccessibilityNodeTraversal.lazyTraverse(drawerNode, ::isGeminiPackage).toList()
         } else {
-            nodeList
+            allNodesFrom(roots).toList()
         }
 
         val scrollableBoundsList = searchNodes
@@ -534,38 +425,23 @@ internal class GeminiAccountSwitchNodeFinder(
         return tapX to tapY
     }
 
-    fun findOpenSidebarNode(nodes: Sequence<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
-        var toolbarNode: AccessibilityNodeInfo? = null
-        for (node in nodes) {
-            val desc = node.contentDescription?.toString()?.trim().orEmpty()
-            if (desc.isNotBlank() && labels.openSidebarCandidates.any { desc.equals(it, ignoreCase = true) }) {
-                return node
-            }
-            val text = node.text?.toString()?.trim().orEmpty()
-            if (text.isNotBlank() && labels.openSidebarCandidates.any { text.equals(it, ignoreCase = true) }) {
-                return node
-            }
-            if (toolbarNode == null && node.viewIdResourceName != null && labels.toolbarViewIds.contains(node.viewIdResourceName)) {
-                toolbarNode = node
-            }
+    fun findOpenSidebarNode(
+        roots: List<AccessibilityNodeInfo>,
+        toolbarNode: AccessibilityNodeInfo? = findToolbarNode(roots)
+    ): AccessibilityNodeInfo? {
+        findFirstExactLabelByCandidates(roots, labels.openSidebarCandidates)?.let { return it }
+
+        val targetToolbar = toolbarNode ?: return null
+        val toolbarBounds = targetToolbar.nodeBounds() ?: return null
+        return AccessibilityNodeTraversal.lazyTraverse(targetToolbar, ::isGeminiPackage).firstOrNull { node ->
+            val b = node.nodeBounds()
+            b != null && b.left < toolbarBounds.left + 250 && (node.isClickable || node.isFocusable)
         }
-        if (toolbarNode != null) {
-            val toolbarBounds = toolbarNode.nodeBounds()
-            if (toolbarBounds != null) {
-                return AccessibilityNodeTraversal.lazyTraverse(toolbarNode).firstOrNull { node ->
-                    val b = node.nodeBounds()
-                    b != null && b.left < toolbarBounds.left + 250 && (node.isClickable || node.isFocusable)
-                }
-            }
-        }
-        return null
     }
 
-    fun findToolbarSidebarTapPoint(nodes: Sequence<AccessibilityNodeInfo>): Pair<Float, Float>? {
-        val toolbarNode = nodes.firstOrNull { node ->
-            node.viewIdResourceName != null && labels.toolbarViewIds.contains(node.viewIdResourceName)
-        } ?: return null
-        val toolbarBounds = toolbarNode.nodeBounds() ?: return null
+    fun findToolbarSidebarTapPoint(toolbarNode: AccessibilityNodeInfo?): Pair<Float, Float>? {
+        val targetToolbar = toolbarNode ?: return null
+        val toolbarBounds = targetToolbar.nodeBounds() ?: return null
 
         val toolbarHeight = (toolbarBounds.bottom - toolbarBounds.top).toFloat()
         val tapX = toolbarBounds.left + (toolbarHeight / 2f)
@@ -573,14 +449,12 @@ internal class GeminiAccountSwitchNodeFinder(
         return tapX to tapY
     }
 
-    fun findToolbarProfileTapPoint(nodes: Sequence<AccessibilityNodeInfo>): Pair<Float, Float>? {
-        val toolbarNode = nodes.firstOrNull { node ->
-            node.viewIdResourceName != null && labels.toolbarViewIds.contains(node.viewIdResourceName)
-        } ?: return null
-        val toolbarBounds = toolbarNode.nodeBounds() ?: return null
+    fun findToolbarProfileTapPoint(toolbarNode: AccessibilityNodeInfo?): Pair<Float, Float>? {
+        val targetToolbar = toolbarNode ?: return null
+        val toolbarBounds = targetToolbar.nodeBounds() ?: return null
 
         // 대화방 상단에 '옵션 더보기'가 존재하면 프로필 아바타가 없는 화면이므로 오클릭 방지를 위해 즉시 null 반환
-        val hasMoreOptions = AccessibilityNodeTraversal.lazyTraverse(toolbarNode, ::isGeminiPackage).any { node ->
+        val hasMoreOptions = AccessibilityNodeTraversal.lazyTraverse(targetToolbar, ::isGeminiPackage).any { node ->
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
             val text = node.text?.toString()?.trim().orEmpty()
             labels.moreOptionsCandidates.any { candidate ->
@@ -590,7 +464,7 @@ internal class GeminiAccountSwitchNodeFinder(
         if (hasMoreOptions) return null
 
         // 1순위: 툴바 내부의 '새 채팅' 버튼과 그 우측 그룹 컨테이너를 이용해 프로필 아바타 중심 좌표 산출
-        val newChatNode = AccessibilityNodeTraversal.lazyTraverse(toolbarNode).firstOrNull { node ->
+        val newChatNode = AccessibilityNodeTraversal.lazyTraverse(targetToolbar, ::isGeminiPackage).firstOrNull { node ->
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
             val text = node.text?.toString()?.trim().orEmpty()
             labels.newChatCandidates.any { candidate ->
@@ -614,10 +488,10 @@ internal class GeminiAccountSwitchNodeFinder(
             return tapX to tapY
         }
 
-        findZeroStateToolbarProfileTapPointFromToolbar(toolbarNode, toolbarBounds)?.let { return it }
+        findZeroStateToolbarProfileTapPointFromToolbar(targetToolbar, toolbarBounds)?.let { return it }
 
         // 2순위: 툴바 내부 우측 끝 액션 컨테이너의 오른쪽 정사각형 영역 중심 좌표 산출
-        val rightContainerBounds = AccessibilityNodeTraversal.lazyTraverse(toolbarNode)
+        val rightContainerBounds = AccessibilityNodeTraversal.lazyTraverse(targetToolbar, ::isGeminiPackage)
             .mapNotNull { it.nodeBounds() }
             .filter { bounds ->
                 val height = bounds.bottom - bounds.top
@@ -697,18 +571,82 @@ internal class GeminiAccountSwitchNodeFinder(
         )
     }
 
-    private fun isInsideChatModeToggle(node: AccessibilityNodeInfo): Boolean {
-        var current: AccessibilityNodeInfo? = node
-        var depth = 0
-        while (current != null && depth < MAX_CHAT_MODE_TOGGLE_ANCESTOR_DEPTH) {
-            val viewId = current.viewIdResourceName?.trim().orEmpty()
-            if (viewId.isNotEmpty() && labels.chatModeToggleIds.any { it.equals(viewId, ignoreCase = true) }) {
-                return true
+    private fun findFirstNodeByViewIds(
+        roots: List<AccessibilityNodeInfo>,
+        viewIds: List<String>
+    ): AccessibilityNodeInfo? {
+        for (viewId in viewIds) {
+            for (root in roots) {
+                val found = runCatching { root.findAccessibilityNodeInfosByViewId(viewId) }
+                    .getOrNull()
+                    ?.firstOrNull { isGeminiPackage(it.packageName) }
+                if (found != null) return found
             }
-            current = current.parent
-            depth++
         }
-        return false
+        return null
+    }
+
+    private fun findAllNodesByViewIds(
+        roots: List<AccessibilityNodeInfo>,
+        viewIds: List<String>
+    ): List<AccessibilityNodeInfo> {
+        val result = mutableListOf<AccessibilityNodeInfo>()
+        for (viewId in viewIds) {
+            for (root in roots) {
+                val found = runCatching { root.findAccessibilityNodeInfosByViewId(viewId) }
+                    .getOrNull()
+                    ?.filter { isGeminiPackage(it.packageName) }
+                    .orEmpty()
+                result.addAll(found)
+            }
+        }
+        return result
+    }
+
+    private fun findNodesByTextNative(
+        roots: List<AccessibilityNodeInfo>,
+        query: String
+    ): List<AccessibilityNodeInfo> {
+        val result = mutableListOf<AccessibilityNodeInfo>()
+        for (root in roots) {
+            val found = runCatching { root.findAccessibilityNodeInfosByText(query) }
+                .getOrNull()
+                ?.filter { isGeminiPackage(it.packageName) }
+                .orEmpty()
+            result.addAll(found)
+        }
+        return result
+    }
+
+    private fun findFirstExactDescriptionByCandidates(
+        roots: List<AccessibilityNodeInfo>,
+        candidates: List<String>
+    ): AccessibilityNodeInfo? {
+        for (candidate in candidates) {
+            findNodesByTextNative(roots, candidate)
+                .firstOrNull { it.matchesExactDescription(candidate) }
+                ?.let { return it }
+        }
+        val normalized = candidates.map { it.trim().lowercase() }.toSet()
+        return allNodesFrom(roots).firstOrNull { node ->
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase()
+            desc != null && desc in normalized
+        }
+    }
+
+    private fun findFirstExactLabelByCandidates(
+        roots: List<AccessibilityNodeInfo>,
+        candidates: List<String>
+    ): AccessibilityNodeInfo? {
+        for (candidate in candidates) {
+            findNodesByTextNative(roots, candidate)
+                .firstOrNull { it.matchesExactTextOrDescription(candidate) }
+                ?.let { return it }
+        }
+        val normalized = candidates.map { it.trim().lowercase() }.toSet()
+        return allNodesFrom(roots).firstOrNull { node ->
+            node.matchesExactCandidateSet(normalized)
+        }
     }
 
     fun isGeminiPackage(packageName: CharSequence?): Boolean {

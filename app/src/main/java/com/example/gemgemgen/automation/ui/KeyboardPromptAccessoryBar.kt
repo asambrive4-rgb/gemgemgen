@@ -11,13 +11,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,7 +24,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.gemgemgen.automation.domain.AutomationMode
 import com.example.gemgemgen.automation.domain.AutomationRunState
@@ -38,7 +34,6 @@ import com.example.gemgemgen.ui.theme.NeuButton
 internal fun KeyboardPromptAccessoryBar(
     uiState: AutomationUiState,
     automationBarUiState: AutomationBarUiState,
-    promptTemplateState: TextFieldState,
     actions: AutomationScreenActions,
     modifier: Modifier = Modifier
 ) {
@@ -139,48 +134,15 @@ internal fun KeyboardPromptAccessoryBar(
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        // 중앙 및 우측: [CoT] · [변주] · [문단 편집] 섬 + [복사] · [가져오기] 섬 (상단/하단 삽입 제외)
+        // 중앙 및 우측: [문단 편집] + [복사] · [가져오기] (AI 도구, 상단/하단 삽입 제외)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            ActionIsland(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (uiState.automationMode != AutomationMode.RECEIVER) {
-                    CotCopyButton(
-                        isCopyingCot = uiState.isCopyingCot,
-                        enabled = uiState.canCopyCot,
-                        onClick = {
-                            actions.onClearFocus()
-                            actions.onRunGeminiCotDebug()
-                        },
-                        onLongClick = actions::openCotDebugPromptConfigDialog
-                    )
-
-                    PebbleButton(
-                        onClick = {
-                            actions.onClearFocus()
-                            actions.onRunVariation(promptTemplateState.selectedTextOrNull())
-                        },
-                        onLongClick = actions::openVariationPromptConfigDialog,
-                        enabled = uiState.canInteractWithVariation,
-                        isHighlighted = false,
-                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 2.dp),
-                        modifier = Modifier.semantics { contentDescription = "변주" }
-                    ) {
-                        Text(
-                            text = if (uiState.variationAutomationState is AutomationRunState.Running) "변주 중" else "변주",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = AppTheme.colors.textPrimary
-                        )
-                    }
-                }
-
-                ParagraphSelectionModeButton(
-                    selected = uiState.editor.isParagraphSelectionMode,
-                    onClick = actions.promptEditor::toggleParagraphSelectionMode
-                )
-            }
+            ParagraphSelectionModeButton(
+                selected = uiState.editor.isParagraphSelectionMode,
+                onClick = actions.promptEditor::toggleParagraphSelectionMode
+            )
 
             PromptEditorActionGroup(
                 canCopyPrompt = uiState.hasPromptTemplate,
